@@ -2,6 +2,14 @@
 
 ## Status: Done
 
+> **Follow-up.** The design deliverable of this task was subsequently revised by
+> `docs/tasks/047-followup-architecture-decision-resolution.md`, which resolved
+> this task's open decisions O1-O11 and replaced the KV persistence
+> recommendation. The deliverable
+> (`docs/architecture/stock-research-architecture-design.md`) now contains both
+> revisions: Part I is this task's record, Part II is the revised proposal and
+> is authoritative on conflict. This task's status remains `Done`.
+
 ## Goal
 
 Design the Stock Research capability for Watchlist V4 before implementing production code. Extend the existing quantitative valuation and savings-allocation workspace with independent qualitative investment monitoring, historical fundamental reviews and deterministic fiscal-period scheduling.

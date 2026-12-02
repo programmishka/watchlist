@@ -1,25 +1,70 @@
-# Stock Research — Domain Model and Architecture Design (TASK-047)
+# Stock Research — Domain Model and Architecture Design
 
-Status: **Design proposal.** No production code, schema, storage, API, or UI
-described here exists yet.
+Status: **Design proposal.** No production code, schema, storage, Worker
+configuration, API, or UI described here exists yet.
 
-This document is the deliverable of TASK-047. It is an analysis and design
-document only. Nothing in it is implemented, and nothing in it changes an
-accepted architectural decision in `ARCHITECTURE.md`.
+## Document revisions
+
+| Revision | Task | Date | Summary |
+| --- | --- | --- | --- |
+| **1** | TASK-047 | 2026-12-02 | Original design proposal. Recommended Cloudflare KV (per-symbol history + per-user summary projection) and raised 12 open decisions (O1-O11, O6b). |
+| **2** | TASK-047 follow-up | 2026-12-02 | Resolves O1-O11 against the Product Owner's baseline directions; **replaces the KV recommendation with a SQLite-backed per-user Durable Object** after applying the no-silent-lost-update requirement; corrects the earnings-anchor rule, the byte budget (measured, not estimated), pagination, and the frontend request-lifecycle model. |
+
+**Authority rule.** This document has two parts:
+
+* **Part I (§1-§12)** is the Revision 1 record, preserved unmodified except for
+  supersession markers. It remains the source of the original analysis,
+  alternatives, and reasoning.
+* **Part II (§R0-§R14)** is the Revision 2 revised proposal. **Where Part II
+  conflicts with Part I, Part II is authoritative.**
+
+Implementers should read Part II and consult Part I only for the discarded
+alternatives and their rationale.
+
+### Supersession map
+
+| Part I section | Status after Revision 2 | See |
+| --- | --- | --- |
+| §1 Existing architecture | Unchanged, still accurate | — |
+| §2 Binding decisions | Unchanged, re-confirmed | §R1 |
+| §3.1 Domain types | **Superseded** (type split, `revision`) | §R2 |
+| §3.4 `NOT_ASSESSED` | **Resolved** (O1 confirmed) + read-state distinction added | §R1, §R12.2 |
+| §3.5 Review lifecycle | Confirmed; snapshot semantics completed | §R5 |
+| §4 Fiscal scheduling | Unchanged. The 21-case matrix is preserved verbatim | §R3 |
+| §5.2 Ordering / earnings anchor | **Superseded** — anchor is now highest `(fiscalYear, checkpoint)`, not review order | §R3 |
+| §5.4-§5.5 Derivation and override matrix | **Revised** (T1-T10 rescoped to the *current* review; backdated-append rule added) | §R4 |
+| §5.6-§5.7 Snapshots and corrections | **Revised** (snapshot semantics defined precisely) | §R5 |
+| §6 Persistence (all of it) | **Superseded** — KV + projection is no longer the recommendation | §R7, §R8 |
+| §6.4 Capacity | **Revised** — enforced atomically; limits unchanged | §R9 |
+| §6.6-§6.7 Projection repair, partial-success warning, idempotency | **Removed/replaced** — the failure mode no longer exists | §R7.6, §R8 |
+| §7 API contracts | **Superseded** | §R11 |
+| §8.2 Validation matrix | **Revised** (malformed Unicode, URL normalization, timezone) | §R10 |
+| §8.3-§8.4 Byte budget | **Superseded** — estimates replaced by measured values; the 3-byte-per-code-unit argument was insufficient | §R10 |
+| §8.5-§8.6 Security | Unchanged + extended (diagnostic reason codes, key bounds) | §R10.5 |
+| §9 Frontend | **Revised** (loading strategy, three request generations, no inert control) | §R12 |
+| §10 Tests, risks, sequence | **Superseded** | §R13 |
+| §11 Decision register | **Superseded** | §R14 |
+| §12 Acceptance trace | Superseded by §R15 | §R15 |
 
 **How to read this document.** Every statement is labelled:
 
 | Label | Meaning |
 | --- | --- |
-| **Binding** | Already decided by the Product Owner in TASK-047 §1-§6. Not open for redesign here. |
+| **Binding** | Decided by the Product Owner (TASK-047 §1-§6, or the follow-up's baseline directions). Not open for redesign here. |
 | **Current** | Verified fact about code that exists today, with a file reference. |
+| **Verified** | Fact confirmed against official platform documentation or by direct measurement, with a source/date. |
 | **Proposed** | This document's recommendation. Not approved. |
-| **Open** | A decision this document cannot make. Listed in §11 (PO decision register). |
+| **Open** | A decision this document cannot make. Listed in §R14. |
 
 Verification date for all external-platform claims: **2026-12-02**. Sources
-are listed in §6.8.
+are listed in §6.8 and §R7.8.
 
 ---
+
+# Part I — Revision 1 record (TASK-047)
+
+> Preserved as the original analysis. Read the supersession map above before
+> treating any part of this as current. Part II (§R0 onward) wins on conflict.
 
 ## 1. Existing architecture and integration points
 
@@ -427,6 +472,11 @@ then `EVENT_DRIVEN` on 2027-11-20, then `EVENT_DRIVEN` on 2027-12-05 →
 
 ### 5.2 Ordering, current review, and the earnings anchor
 
+> **Superseded by §R3.** The *current review* rule below is retained unchanged.
+> The *earnings anchor* rule below (maximal under review order) was **rejected**
+> by the Product Owner in favour of the highest `(fiscalYear, checkpoint)` among
+> EARNINGS reviews, regardless of review date.
+
 **Proposed.** One deterministic total order over a symbol's reviews:
 
 ```text
@@ -584,6 +634,15 @@ reviews are only ever appended or edited in place, and the capacity limits
 ---
 
 ## 6. Persistence
+
+> **Superseded by §R7/§R8.** The platform facts in §6.1 remain verified and
+> correct. The *recommendation* (Option 2: per-symbol KV history plus a per-user
+> summary projection) was rejected once the follow-up applied an explicit
+> no-silent-lost-update requirement, which KV cannot satisfy because it offers
+> no compare-and-swap. §6.2's option comparison is retained as the original
+> analysis; §R7.2 re-runs it against the new requirement and adds the Durable
+> Object options. The projection-repair machinery and the partial-success
+> warning in §6.6 are **removed** from the revised design, not merely revised.
 
 ### 6.1 Verified platform facts (2026-12-02)
 
@@ -885,6 +944,10 @@ decision O9 (§11)**.
 
 ## 7. Application services and REST API
 
+> **Superseded by §R11.** The layer responsibilities in §7.1 survive with the
+> repository implementation changed; the routes, DTOs, status codes, cursor
+> contract, and warning set are all revised.
+
 ### 7.1 Layer responsibilities
 
 | Layer | New files (Proposed) | Responsibility | Must not |
@@ -1152,6 +1215,14 @@ limits survive. **Open decision O11 (§11).**
 
 ### 8.4 Worst-case serialized UTF-8 byte budget
 
+> **Superseded by §R10.** The 3-byte-per-code-unit argument below is **wrong as
+> a universal worst case**: measurement shows an escaped lone surrogate or a
+> rejected-class control character costs **6** bytes per code unit, which pushes
+> a maximal body to 9,917 bytes — over the proposed 8 KiB endpoint limit. The
+> budget also applied the Source URL limit to the raw input rather than to the
+> normalized `URL.href`, which can expand by up to 7.67×. §R10 replaces every
+> number below with a measured value.
+
 Method: budget **3 bytes per UTF-16 code unit** for free text. Justification:
 `JSON.stringify` emits non-ASCII characters literally as UTF-8 and escapes only
 `"`, `\`, and control characters. The maximum UTF-8 cost per UTF-16 code unit
@@ -1307,6 +1378,12 @@ and makes staleness checkable, because every request carries the identity it
 was issued for.
 
 ### 9.4 Stale-response and concurrency rules
+
+> **Superseded by §R12.3.** The single global `requestSeq` below is rejected: one
+> counter makes an unrelated history read discard a valid summary or save
+> result. §R12.3 replaces it with three independent request generations plus a
+> separate save lifecycle. The "research does not join `managementBusy`" rule is
+> retained.
 
 **Proposed.** Research does **not** join `managementBusy`. Reasons: research is
 read-mostly and must not block valuation mutations (B6), and conversely a
@@ -1597,6 +1674,10 @@ green, and each is independently reviewable.
 
 ## 11. PO decision register
 
+> **Superseded by §R14.** The register below is the Revision 1 state. Every
+> entry has since received a baseline direction from the Product Owner; §R14
+> records which are now resolved and which still require approval.
+
 | # | Decision | Recommended default | Consequence if the alternative is chosen | Blocks |
 | --- | --- | --- | --- | --- |
 | **O1** | Is `NOT_ASSESSED` a persistable `thesisStatus`? | **No** — derived UI state only (§3.4) | A fourth enum value in every validator, matrix, filter, and count, plus ambiguity between "no research" and "a review saying not assessed". If the underlying need is "I looked and chose not to assess", prefer a third `reviewType` over a fourth status. | 048 |
@@ -1638,3 +1719,1609 @@ resolved.** TASK-048 must not start until O1-O5, O8, and O11 are decided.
 | No production code or behavior changed | Only this file and a link note in `ARCHITECTURE.md` §35 |
 | Approved requirements distinguished from recommendations | The Binding/Current/Proposed/Open labelling, applied throughout |
 | Existing checks pass | Recorded in the TASK-047 completion report |
+
+---
+---
+
+# Part II — Revision 2 revised proposal (TASK-047 follow-up)
+
+## R0. What changed in Revision 2, and why
+
+| # | Change | Trigger |
+| --- | --- | --- |
+| C1 | **Earnings anchor is the highest `(fiscalYear, checkpoint)` among EARNINGS reviews**, not the latest by review date. | PO direction (O2 revised). Revision 1's rule let a late-recorded analysis of *older* earnings silently regress the regular plan. |
+| C2 | **Storage changes from KV to a SQLite-backed per-user Durable Object.** | An explicit new requirement: *a successfully acknowledged review must never be silently lost, and a stale edit must never overwrite a newer correction undetected.* KV offers no compare-and-swap (Verified, §6.1), so no amount of revision pre-checking closes the gap. |
+| C3 | **Projection repair, the `RESEARCH_SUMMARY_REFRESH_FAILED` warning, and two-phase write partial success are deleted.** | With an atomic transaction the failure mode they existed to paper over cannot occur. |
+| C4 | **Revision becomes a monotonic per-user mutation counter** plus a per-review row revision. | Revision 1's `{reviewCount, currentReviewId}` is blind to an in-place edit: neither value changes. |
+| C5 | **Byte budget is measured, not estimated.** Limits now apply to the *normalized* URL and malformed Unicode is rejected. | The 3-byte-per-code-unit heuristic was unsound (escaped lone surrogates cost 6), and the Source URL limit was applied to raw input that can expand 7.67×. |
+| C6 | **Offset pagination replaced by keyset pagination with a revision-bound cursor.** | Offsets duplicate and omit rows when a review is appended or backdated between pages. |
+| C7 | **One global request sequence replaced by three independent generations** (summaries / detail / history) plus a separate save lifecycle. | A history read must not be able to discard a valid summary or a completed save. |
+| C8 | **Summaries load when valuation rows become available**, not lazily on first Research-view activation. | The status indicator is visible in the Valuation view, so lazy-on-Research-view would leave it permanently unknown. |
+| C9 | **No inert "View history" control.** | Revision 1's TASK-051 boundary proposed shipping a non-functional button. |
+
+Everything not listed above is carried forward from Part I unchanged — in
+particular §1 (integration points), §2 (binding product decisions), §4 (the
+checkpoint model and the full 21-case matrix), and §8.5 (content safety).
+
+---
+
+## R1. Resolved baseline directions
+
+**Binding.** The follow-up supplies these directions. They supersede any
+conflicting Revision 1 recommendation.
+
+| ID | Direction | Revision 1 recommended | Outcome |
+| --- | --- | --- | --- |
+| O1 | Persist only `INTACT`, `UNDER_OBSERVATION`, `AT_RISK`. `NOT_ASSESSED` is derived **only after a successful authoritative read confirms no reviews exist**. No fabricated reviews. | Same, minus the read-confirmation clause | **Confirmed + tightened.** The new clause creates a third read state — see §R12.2. |
+| O2 | Anchor = highest fiscal year and checkpoint among EARNINGS reviews, regardless of review date. | Latest by review order | **Changed.** §R3. |
+| O3-O5 | Override lifecycle as specified in the follow-up §1. | Broadly the same, but scoped to "a new review" rather than "a new *current* review" | **Changed in scope.** §R4. |
+| O7 | Append + edit-current only; historical entries immutable; no deletion; snapshots preserved and never rewritten. | Same, snapshot semantics incomplete | **Confirmed + completed.** §R5. |
+| O8 | One client-safe pure implementation; separate domain types from storage/transport metadata; shared modules import nothing server-only; summary signature must take the symbol. | Signature took `reviews` only | **Changed.** §R2. |
+| O9 | 200 reviews/symbol, 1,000 symbols/user, page default 20 max 25, enforced atomically against authoritative storage. | Same limits, enforced against a possibly-stale projection | **Confirmed + enforcement corrected.** §R9. |
+| O10 | Date-only `YYYY-MM-DD`; backdating allowed; future rejected; needs a precise timezone policy. | Rejected `> todayUTC` | **Refined.** §R6. |
+| O11 | Monitoring Focus 250, Comment 1,000, Source URL 2,048, research bodies 8 KiB, all other endpoints stay 4 KiB. | Proposed the same as the recommended option | **Confirmed, conditional.** The 8 KiB limit only holds if malformed Unicode and control characters are rejected — §R10. |
+| O6/O6b | **Open.** Reassess persistence against the no-silent-lost-update requirement. | KV + projection | **Changed.** §R7. |
+
+---
+
+## R2. Domain, storage, and transport type split (O8)
+
+**Proposed.** Three layers of type, so no shared pure module ever needs a
+storage or transport concept:
+
+```ts
+// src/lib/shared/research.ts  — pure domain, no storage/transport metadata
+export interface ResearchReviewCore {
+  readonly reviewedAt: ReviewDate;                   // 'YYYY-MM-DD'
+  readonly reviewType: ReviewType;
+  readonly reportingPeriod?: FiscalPeriod;           // required iff EARNINGS
+  readonly thesisStatus: ThesisStatus;
+  readonly reviewFrequency?: ReviewFrequency;
+  readonly nextReviewPeriodOverride?: FiscalPeriod;
+  readonly monitoringFocus?: string;
+  readonly comment?: string;
+  readonly sourceUrl?: string;
+}
+
+/** The minimum a pure function needs to establish a deterministic total order. */
+export interface IdentifiedResearchReview extends ResearchReviewCore {
+  readonly id: string;
+  readonly createdAt: string;                        // ISO-8601 UTC instant
+}
+```
+
+```ts
+// src/lib/server/research/StoredResearchReview.ts — server only
+export interface StoredResearchReview extends IdentifiedResearchReview {
+  readonly revision: number;                 // mutation version of this row
+  readonly effectivePlannedPeriod?: FiscalPeriod;    // snapshot (§R5)
+  readonly clientRequestId?: string;
+  readonly lastRequestId?: string;
+  readonly lastRequestHash?: string;
+  readonly updatedAt: string;
+  readonly seq: number;                      // per-object insert order
+}
+```
+
+Corrected pure signatures (O8):
+
+```ts
+// src/lib/shared/researchSchedule.ts
+export function checkpointOf(period: FiscalPeriodLabel): 1 | 2 | 3 | 4;
+export function nextAutomaticReviewPeriod(
+  anchor: FiscalPeriod | undefined,
+  frequency: ReviewFrequency | undefined
+): FiscalPeriod | undefined;
+
+// src/lib/shared/researchSummary.ts
+export function selectCurrentReview<T extends IdentifiedResearchReview>(
+  reviews: readonly T[]
+): T | undefined;
+
+export function selectEarningsAnchor<T extends IdentifiedResearchReview>(
+  reviews: readonly T[]
+): T | undefined;
+
+export function effectiveReviewFrequency(
+  reviews: readonly IdentifiedResearchReview[]
+): ReviewFrequency | undefined;
+
+/** `symbol` is an explicit parameter — it is deliberately absent from the review types. */
+export function deriveResearchSummary(
+  symbol: string,
+  reviews: readonly IdentifiedResearchReview[]
+): ResearchSummary | undefined;
+```
+
+`ResearchSummary` keeps the Revision 1 shape (§5.4) with `revision: number`
+added and `reviewCount` retained. **Rule:** nothing under `src/lib/shared/`
+imports from `src/lib/server/`, and the shared modules are importable by the
+browser, the SvelteKit Worker, **and** the Durable Object Worker — which is how
+one scheduling implementation serves all three.
+
+---
+
+## R3. Earnings anchor, corrected (O2)
+
+### R3.1 The two selections are now independent
+
+| Concept | Selection rule | Changed? |
+| --- | --- | --- |
+| **Current review** (and therefore current thesis, current override) | Maximal under `(reviewedAt DESC, createdAt DESC, id DESC)` | No — unchanged from §5.2 |
+| **Earnings anchor** | Among reviews with `reviewType = 'EARNINGS'` and a `reportingPeriod`: maximal under `(fiscalYear DESC, checkpointOf(period) DESC)`; ties broken by `(reviewedAt DESC, createdAt DESC, id DESC)` purely to decide **which stored label to report** | **Yes** |
+
+**Binding rules preserved:** the stored period label is never rewritten
+(`Q4` stays `Q4`), EVENT_DRIVEN contextual periods never enter anchor
+selection, and scheduling consumes only the anchor's `(fiscalYear, checkpoint)`
+— so the 21-case matrix in §4.2 is untouched and remains authoritative.
+
+### R3.2 Worked examples
+
+**(a) The PO's example — a later analysis of older earnings.**
+
+```text
+EARNINGS  Q3 FY2026   reviewedAt 2026-11-24
+EARNINGS  Q1 FY2026   reviewedAt 2026-12-02      <- current review
+
+current thesis   = from the 2026-12-02 review
+anchor candidates= (2026, cp3) from Q3 ; (2026, cp1) from Q1
+anchor           = Q3 FY2026                      (highest year+checkpoint)
+next (quarterly) = FY2026                         (matrix row "Q3", quarterly)
+```
+
+Under Revision 1's rejected rule the anchor would have regressed to `Q1 FY2026`
+and the quarterly plan would have become `Q2 FY2026` — a silent backwards step.
+
+**(b) Equivalent checkpoints, different labels.**
+
+```text
+EARNINGS  Q4 FY2026   reviewedAt 2027-02-01
+EARNINGS  FY2026      reviewedAt 2027-03-01
+
+both map to (2026, cp4) -> tie broken by review order -> anchor label "FY 2026"
+reported anchor  = FY 2026   (the stored label of the winning row, never rewritten)
+schedule         = identical either way, because only cp4 feeds the matrix
+```
+
+**(c) The anchor can never regress.** Appending an EARNINGS review whose
+`(fiscalYear, checkpoint)` is lower than the current anchor changes the current
+thesis (if it becomes current) but leaves the anchor and the automatic plan
+untouched.
+
+**(d) A backdated append *can* advance the anchor.** This is the case the
+follow-up asks to explain explicitly:
+
+```text
+existing:  EARNINGS Q1 FY2026  reviewedAt 2026-05-10   <- current, anchor
+append:    EARNINGS Q3 FY2026  reviewedAt 2026-02-01   <- backdated; NOT current
+
+current review   : unchanged (2026-05-10 is still the greatest reviewedAt)
+current thesis   : unchanged
+current override : unchanged  (it lives on the current review — §R4)
+anchor           : advances Q1 FY2026 -> Q3 FY2026     (highest year+checkpoint)
+
+=> if the live plan is AUTOMATIC: it recomputes from Q3 FY2026
+   (quarterly: Q2 FY2026 -> FY2026)
+=> if the live plan is an OVERRIDE: the plan is unchanged, because an override
+   on the current review always wins over the automatic result
+```
+
+So a backdated append is never able to reset the override or change the thesis,
+yet it *is* able to move the automatic plan forward — which is correct, because
+the anchor is a statement about which earnings have been assessed, not about
+when the assessment was typed in.
+
+**(e) A correction of the current review may legitimately move the anchor.**
+Editing the current review's `reviewType` from `EARNINGS` to `EVENT_DRIVEN`, or
+changing its `reportingPeriod`, re-derives the anchor from the remaining valid
+history — possibly lowering it. This is intended (the user is correcting the
+underlying evidence), and the drawer must show the resulting anchor and plan
+**before** saving (§R12.5).
+
+---
+
+## R4. Override lifecycle (O3-O5)
+
+### R4.1 Where the override lives
+
+**Proposed, unchanged from Revision 1 and still the key simplification:** the
+override is a field **on a review**, and only the **current** review's override
+is consulted. Every rule below follows from that plus the append/edit
+distinction.
+
+```text
+nextReviewPeriod       = currentReview.nextReviewPeriodOverride
+                      ?? nextAutomaticReviewPeriod(anchor, effectiveFrequency)
+nextReviewPeriodSource = override ? 'override' : (automatic ? 'automatic' : undefined)
+```
+
+### R4.2 Transition matrix (rescoped)
+
+The decisive correction over Revision 1: each rule applies to a **new current**
+review. A backdated append that does not become current carries no lifecycle
+effect at all.
+
+| # | Situation | Behaviour | Resulting plan |
+| --- | --- | --- | --- |
+| T1 | New **current EARNINGS** review, override field absent | Previous override is **not** inherited | `automatic` from the authoritative anchor (which may be an *older* review — §R3.2a) |
+| T2 | New **current EVENT_DRIVEN** review, effective frequency **unchanged**, override field absent | Previous effective override **is** inherited (copied onto the new review inside the write transaction) | the inherited override |
+| T3 | New **current EVENT_DRIVEN** review, effective frequency **changed**, override field absent | Override **cleared**. The drawer must display the previous override *and* the newly calculated automatic result, and allow explicit re-entry before saving | `automatic` from the unchanged anchor |
+| T4 | **Edit current review**, override field `null` | Explicit reset | `automatic`, or **no plan** if there is no anchor |
+| T5 | **Edit current review**, override field present | Replaces the override | the new override |
+| T6 | **Edit current review** changing frequency and/or thesis, override field present and unchanged | Override **survives** | the surviving override |
+| T7 | **Backdated append that does not become current** (any type) | No lifecycle effect: override, thesis, and effective frequency are all read from the still-unchanged current review. May still advance the anchor (§R3.2d) | unchanged if override; recomputed if automatic |
+| T8 | No anchor, or no effective frequency | No automatic plan. A manual override is still permitted and becomes the entire plan | the override, or nothing |
+| T9 | Override at the **same** checkpoint as automatic (e.g. automatic `FY2026`, override `Q4 FY2026`) | Permitted, stored verbatim, reported as `source: 'override'`. Explicitly **not** rejected — this is the FY-follow-up-after-Q4-only case | the override |
+| T10 | Override at an **earlier** checkpoint than the automatic result | Permitted; the drawer warns before saving | the override |
+| T11 | Override outside `1900..2100` | `400 INVALID_REQUEST` | unchanged |
+
+### R4.3 Three-state field semantics
+
+**Proposed.** Two fields are genuinely three-state. Their encoding differs
+between create and edit, deliberately:
+
+| Field | `POST` (create) | `PUT` (edit current) |
+| --- | --- | --- |
+| `nextReviewPeriodOverride` | absent → apply T1/T2/T3 · `null` → explicit clear · object → explicit set | **must be present**: `null` → clear (T4) · object → set (T5). Absent → `400 INVALID_REQUEST` |
+| `reviewFrequency` | absent → this review declares no frequency, so the effective frequency falls back to the most recent earlier review that declared one · `null` → same as absent · value → set | **must be present**: `null` → this review declares no frequency · value → set. Absent → `400 INVALID_REQUEST` |
+
+Rationale for the asymmetry: `POST` legitimately means "I am not stating
+anything about the plan, apply the default rule", whereas `PUT` is a
+full-representation correction of one specific review, where an absent field
+would be indistinguishable from an incompletely-implemented client silently
+wiping a deliberate choice. Requiring explicit presence on `PUT` makes
+accidental clearing impossible. This is the "do not silently drop" rule of the
+follow-up §4 applied at the request boundary.
+
+### R4.4 Frequency suggestion rule
+
+**Binding** (unchanged): Intact → Annually, Under observation → Semi-annually,
+At risk → Quarterly; suggestions never silently overwrite a deliberate
+selection.
+
+**Proposed, extended for the opening case** the follow-up calls out: the
+drawer's `frequencyTouched` flag is initialised to **`true` when opening an
+existing review that already declares a frequency**, and to `false` only for a
+genuinely new review form with no declared frequency. Consequence: opening an
+existing `AT_RISK` review that deliberately declares `ANNUALLY` and changing
+the thesis to `INTACT` leaves `ANNUALLY` alone, because the stored frequency is
+itself evidence of a deliberate past choice. `frequencyTouched` remains pure
+draft state: never persisted, never transmitted.
+
+---
+
+## R5. History and snapshot semantics (O7)
+
+**Binding:** append + edit-current only; historical entries immutable; no
+deletion; snapshots preserved; current planning derives from current rules.
+
+**Proposed — the precise snapshot rule** the follow-up asks for:
+
+> `effectivePlannedPeriod` on review *R* records **the plan that was in force
+> immediately after the mutation that created or last corrected *R***.
+
+| Event | Effect on snapshots |
+| --- | --- |
+| Append (becomes current) | The new review's snapshot = the plan derived immediately after the append. No other snapshot changes. |
+| **Backdated append (does not become current)** | The new review's snapshot = the plan in force immediately after the append — which is derived from the *current* review, not from the backdated one. It reads as "after I recorded this, the plan was X", which is the honest statement. No other snapshot changes. |
+| **Edit current review** | That review's snapshot is **recomputed** to the plan in force after the correction, because the correction replaces the decision that the snapshot documents. No other snapshot changes. |
+| Any mutation | **No older snapshot is ever rewritten.** |
+
+Two separations that follow, and that the UI must respect:
+
+* **Snapshots are a record, never an input.** `nextAutomaticReviewPeriod` is
+  always evaluated from the current history under current rules. A future
+  change to the scheduling rules therefore changes the live plan but rewrites
+  no history.
+* **The UI labels them as a record**: "Plan after this entry: H1 FY2027" in the
+  history list, never "Next review" (which is reserved for the live plan).
+
+---
+
+## R6. Date-only and timezone policy (O10)
+
+**Binding:** `reviewedAt` is a real calendar `YYYY-MM-DD`, stored and
+transported as a string with no timezone conversion; backdating allowed; future
+reviews rejected; fiscal years 1900-2100; rollover past 2100 produces no
+automatic period.
+
+**The problem the follow-up identifies.** Revision 1 rejected
+`reviewedAt > todayUTC`. The maximum real UTC offset is **UTC+14**
+(Pacific/Kiritimati), so a user there at 10:00 local on the 3rd is at 20:00 UTC
+on the **2nd** — their legitimate "today" would be rejected.
+
+### R6.1 Options
+
+| Option | Mechanism | Precision | Trust | Cost |
+| --- | --- | --- | --- | --- |
+| **A** Explicit user timezone | A persisted per-user IANA zone; validate against that zone's current date | Exact | The zone is still client-supplied at first entry, and can be set to a forward zone | A new user-settings concept, new persistence, new UI, new migration question |
+| **B** Documented UTC convention | Reject `> todayUTC` | Exact only for UTC±0 | None needed | Rejects legitimate entries for roughly half the world for part of each day |
+| **C** Bounded tolerance (**recommended**) | Reject `> todayUTC + 1 day` | ±1 day | None — server clock only | One constant, one comparison, fully testable |
+| **D** Client-declared offset | Client sends its UTC offset; server validates it is within ±14h and derives the local date | Exact if honest | **Trusts client time**, which can be spoofed to permit a future date | Extra field, extra validation, same worst case as C |
+
+### R6.2 Recommended policy
+
+```text
+reviewedAt is rejected when  reviewedAt > utcDatePlusOneDay(serverNow)
+```
+
+* The server clock is the only clock consulted. No client-supplied time, no
+  inference of timezone from IP/location, no `Intl` guess.
+* Because no real zone is more than +14:00 from UTC, a local calendar date can
+  exceed the UTC date by at most one day. Option C therefore **never rejects a
+  legitimate local today**.
+* The cost is bounded and documented: a user can deliberately record a date up
+  to one day in the future. That is strictly preferable to rejecting real
+  entries, and it cannot be escalated — two days ahead is always rejected.
+* The clock lives in the application service, never in the pure validator, so
+  every pure function stays deterministic and `Date.now()`-free.
+* The drawer's `<input type="date">` defaults to the browser's local today,
+  which is always inside the tolerance, so the common path never trips it.
+
+**Open (O10b, §R14):** whether the ±1 day tolerance is acceptable, or whether
+the PO prefers Option A's exactness at the cost of a user-settings concept.
+
+### R6.3 Boundary cases to test
+
+| Case | Expectation |
+| --- | --- |
+| `2028-02-29` | Valid (leap year) |
+| `2027-02-29`, `2027-04-31`, `2027-13-01`, `2027-00-10` | `400` |
+| `2026-1-5`, `26-01-05`, `2026-01-05T00:00:00Z` | `400` (shape) |
+| Server at `2026-12-02T23:59:59Z`, `reviewedAt = 2026-12-03` | Accepted (tolerance) |
+| Server at `2026-12-02T00:00:01Z`, `reviewedAt = 2026-12-04` | `400` |
+| `1899-12-31` / `2101-01-01` | `400` (bounds) |
+| Round-trip under `TZ=Pacific/Kiritimati` and `TZ=Pacific/Niue` | Stored string identical; no day shift |
+
+---
+
+## R7. Persistence decision (O6/O6b)
+
+### R7.1 The requirement that changes the answer
+
+**Binding.**
+
+> A successfully acknowledged Research Review must not be silently lost through
+> a concurrent create or edit. A stale edit must not overwrite a newer accepted
+> correction without detection. UI single-flight guards, eventual consistency,
+> revision pre-checks and retry IDs alone do not provide this guarantee.
+
+This is a *correctness* requirement, not a performance one, and Revision 1's
+own analysis already concedes KV cannot meet it: **Verified** (Cloudflare,
+2026-12-02) — "KV is not ideal for applications where you need support for
+atomic operations or where values must be read and written in a single
+transaction", and Cloudflare's own recommendation for write-after-write
+consistency is Durable Objects.
+
+A revision pre-check on KV is read-then-write with no atomicity between the
+two steps, so two writers that both read before either writes both pass the
+check and the second silently wins. No KV feature closes that window.
+
+### R7.2 Options re-evaluated against R7.1
+
+| | **1. KV history + projection** (Rev 1) | **2. Per-user SQLite DO** (recommended) | **3. Per-symbol DO** | **4. D1** |
+| --- | --- | --- | --- | --- |
+| No silent lost update | **Fails.** Read-modify-write with no CAS | **Meets.** Single-threaded object + `transactionSync` | **Meets** per symbol | **Meets** via `UPDATE … WHERE revision = ?` / `batch()` |
+| Stale edit detected | Best-effort only | **Guaranteed** (revision checked and bumped in one transaction) | Guaranteed | Guaranteed |
+| Authoritative user-wide capacity (1,000 symbols) | Only against a possibly-stale projection | **Exact** (`COUNT(*)` in the transaction) | **Cannot** — no object sees the whole user without a coordinator | Exact |
+| Overview read cost | 2 KV reads | **1 DO request, ≤1,000 summary rows** | **Up to 1,000 DO requests** → ~100 page loads/day on the account-wide 100k/day limit. Disqualifying | 1 query |
+| History pagination | Whole document per page | Index-backed keyset, ≤25 rows | Index-backed | Index-backed |
+| Partial-field rewrite safety | Whole-document rewrite can drop unknown newer fields | **Column-level `UPDATE`** cannot | Same | Same |
+| Projection divergence | Real; needs repair machinery | **Impossible** (same transaction) | n/a | Impossible |
+| Backup / recovery | **None** for KV | **PITR, 30 days** (Verified) | PITR | Time Travel |
+| Architectural fit | Reuses the only existing primitive | New primitive; SQL enters the project | New primitive | New primitive **and** a relational DBMS service, which `ARCHITECTURE.md` §4.2 excludes |
+| Free-plan eligible | Yes | Yes (SQLite backend only) | Yes | Yes |
+| Operational complexity | Lowest | **Moderate**: a second Worker script, a migration tag, two dev processes | Moderate | Higher: schema migrations as a deployment artifact |
+
+**Recommendation: Option 2 — one SQLite-backed Durable Object per authenticated
+user, holding all of that user's research.**
+
+Option 3 is rejected on the same read-fan-out argument that disqualified
+Revision 1's KV Option 1, plus its inability to enforce a user-wide symbol cap
+authoritatively. Option 4 is technically capable and must not be dismissed as
+incapable — it is excluded by an *accepted architectural constraint* (no
+relational DBMS) and by schema-migration overhead, which is a PO decision, not
+a technical verdict.
+
+**Honest tension to resolve (O6c, §R14).** `ARCHITECTURE.md` §4.2 says "no
+relational DBMS". A SQLite database embedded in a Durable Object *is* SQL, so
+adopting Option 2 means the project starts running SQL — while still adding no
+separate database service to operate, no connection management, and no external
+schema deployment. Whether that honours §4.2's intent is the PO's call, and
+Option 2 must not be treated as approved until it is answered.
+
+### R7.3 Recommended design — per-user SQLite Durable Object
+
+**Object identity.**
+
+```ts
+const id = env.RESEARCH_STORE.idFromName(userId);   // userId from requireUserId() only
+const stub = env.RESEARCH_STORE.get(id);
+```
+
+* `idFromName` is deterministic, so the same user always reaches the same
+  object with no mapping table and no extra storage.
+* `userId` is the verified Access `sub` (`ARCHITECTURE.md` §8.2), never a
+  client-supplied value; `assertValidUserId` runs first, as in the existing
+  repositories.
+* Isolation is structural: one user's research lives in a different object from
+  every other user's, so a cross-user read is not merely forbidden, it has no
+  code path.
+
+**Schema** (created once per object, `CREATE TABLE IF NOT EXISTS` inside
+`ctx.blockConcurrencyWhile` in the constructor so no request can observe a
+half-migrated database):
+
+```sql
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);  -- 'schema_version' = '1', 'revision' = monotonic counter, initial '0'
+
+CREATE TABLE IF NOT EXISTS review (
+  id                  TEXT PRIMARY KEY,
+  symbol              TEXT NOT NULL,
+  reviewed_at         TEXT NOT NULL,      -- 'YYYY-MM-DD', compared lexicographically
+  review_type         TEXT NOT NULL,      -- 'EARNINGS' | 'EVENT_DRIVEN'
+  period_label        TEXT,               -- stored verbatim; never rewritten
+  period_fiscal_year  INTEGER,
+  period_checkpoint   INTEGER,            -- derived from period_label on write
+  thesis_status       TEXT NOT NULL,
+  review_frequency    TEXT,
+  override_label      TEXT,
+  override_year       INTEGER,
+  planned_label       TEXT,               -- effectivePlannedPeriod snapshot
+  planned_year        INTEGER,
+  monitoring_focus    TEXT,
+  comment             TEXT,
+  source_url          TEXT,
+  created_at          TEXT NOT NULL,      -- ISO-8601 UTC, immutable
+  updated_at          TEXT NOT NULL,
+  seq                 INTEGER NOT NULL,   -- per-object insert order
+  revision            INTEGER NOT NULL,   -- mutation version of this row
+  client_request_id   TEXT,               -- create idempotency key
+  last_request_id     TEXT,               -- most recent accepted mutation key
+  last_request_hash   TEXT                -- canonical payload hash of that mutation
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS review_client_request
+  ON review (client_request_id) WHERE client_request_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS review_symbol_order
+  ON review (symbol, reviewed_at DESC, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS review_symbol_anchor
+  ON review (symbol, review_type, period_fiscal_year DESC, period_checkpoint DESC);
+
+CREATE INDEX IF NOT EXISTS review_symbol_frequency
+  ON review (symbol, reviewed_at DESC, created_at DESC) WHERE review_frequency IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS symbol_summary (
+  symbol              TEXT PRIMARY KEY,
+  revision            INTEGER NOT NULL,
+  review_count        INTEGER NOT NULL,
+  current_review_id   TEXT NOT NULL,
+  thesis_status       TEXT NOT NULL,
+  review_frequency    TEXT,
+  last_reviewed_at    TEXT NOT NULL,
+  anchor_label        TEXT,
+  anchor_year         INTEGER,
+  next_label          TEXT,
+  next_year           INTEGER,
+  next_source         TEXT                -- 'automatic' | 'override' | NULL
+);
+```
+
+Column-count check: `review` has 23 columns, well inside the **Verified** limit
+of 100 columns per table. Every free-text value is far inside the 8 MB
+string/row limit (§R10).
+
+`period_checkpoint` is stored because it is the anchor's sort key; it is derived
+from `period_label` by the shared `checkpointOf()` at write time, so SQL never
+reimplements the mapping and the stored label stays authoritative.
+
+### R7.4 Summary: direct query or maintained table?
+
+**Proposed: a transactionally maintained `symbol_summary` table.** The decisive
+arguments:
+
+1. **The 100-bound-parameter limit is real** (Verified). A 1,000-symbol
+   Watchlist cannot be filtered with `WHERE symbol IN (?, …×1000)`. The design
+   therefore reads **all** of the user's summary rows (bounded by the 1,000
+   symbol cap) in one unparameterised query and intersects with the Watchlist's
+   symbols in the Worker. No chunking, no 10 round-trips.
+2. **Rows read stay independent of history depth.** One row per researched
+   symbol (≤1,000) regardless of whether each symbol has 1 or 200 reviews.
+   Deriving the overview from `review` directly would scan far more rows as
+   history grows.
+3. **It is not the KV projection problem.** The summary row is written in the
+   *same* `transactionSync` as the review row. There is no window in which they
+   can disagree, so there is **no divergence, no detection, no repair, and no
+   partial-success warning** — all of that machinery is deleted (§R7.6).
+
+Maintenance is a full recompute of the affected symbol's row, inside the
+transaction, from four index-backed `LIMIT 1`/`COUNT` queries:
+
+```sql
+-- current review (index review_symbol_order)
+SELECT * FROM review WHERE symbol = ?
+ ORDER BY reviewed_at DESC, created_at DESC, id DESC LIMIT 1;
+
+-- earnings anchor (index review_symbol_anchor) — highest year+checkpoint (§R3)
+SELECT period_label, period_fiscal_year FROM review
+ WHERE symbol = ? AND review_type = 'EARNINGS' AND period_fiscal_year IS NOT NULL
+ ORDER BY period_fiscal_year DESC, period_checkpoint DESC,
+          reviewed_at DESC, created_at DESC, id DESC LIMIT 1;
+
+-- effective frequency (index review_symbol_frequency)
+SELECT review_frequency FROM review
+ WHERE symbol = ? AND review_frequency IS NOT NULL
+ ORDER BY reviewed_at DESC, created_at DESC, id DESC LIMIT 1;
+
+-- authoritative count for capacity and reviewCount
+SELECT COUNT(*) AS n FROM review WHERE symbol = ?;
+```
+
+`nextAutomaticReviewPeriod()` is then applied **in TypeScript inside the
+transaction callback**, using the shared pure module. The 21-case matrix is
+never expressed in SQL.
+
+### R7.5 RPC boundary, dependency direction, error mapping
+
+```text
+researchHandlers / routes            (HTTP)
+  -> ResearchService                 (use cases, validation, clock, hashing)
+       -> ResearchRepository         (interface, server-side)
+            -> DurableObjectResearchRepository   (infrastructure)
+                 -> stub.appendReview(...) / editReview(...) / readSummaries(...)
+                      ====== RPC boundary ======
+                      -> ResearchStore extends DurableObject   (separate Worker)
+                           -> src/lib/shared/*  (pure: checkpointOf, schedule, summary)
+```
+
+* Dependency direction never inverts: the DO depends only on pure shared
+  modules; the application depends on the repository interface; only the
+  infrastructure class knows a Durable Object exists.
+* RPC is available because `compatibility_date` is `2026-09-03`, comfortably
+  past the `2024-04-03` threshold for Durable Object RPC.
+* **Errors do not cross the RPC boundary as exceptions.** Error serialization
+  across RPC is not something this design should depend on, so every method
+  returns a discriminated result and the repository translates it:
+
+```ts
+type ResearchStoreResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly code: ResearchStoreErrorCode };
+
+type ResearchStoreErrorCode =
+  | 'REVISION_CONFLICT'       -> ResearchConflictError          -> 409 RESEARCH_CONFLICT
+  | 'REVIEW_NOT_FOUND'        -> ResearchReviewNotFoundError    -> 404 RESEARCH_REVIEW_NOT_FOUND
+  | 'REVIEW_NOT_CURRENT'      -> ResearchReviewNotEditableError -> 409 RESEARCH_REVIEW_NOT_EDITABLE
+  | 'HISTORY_LIMIT_REACHED'   -> ResearchHistoryLimitError      -> 409 RESEARCH_HISTORY_LIMIT_REACHED
+  | 'SYMBOL_LIMIT_REACHED'    -> ResearchSymbolLimitError       -> 409 RESEARCH_SYMBOL_LIMIT_REACHED
+  | 'RETRY_KEY_REUSED'        -> ResearchRetryKeyReuseError     -> 409 RESEARCH_RETRY_KEY_REUSED
+  | 'INVALID_CURSOR'          -> InvalidRequestError            -> 400 INVALID_REQUEST
+```
+
+A genuine infrastructure failure (object unreachable, storage error) surfaces as
+a thrown error from the stub and is mapped to the **existing**
+`PERSISTENCE_ERROR` (500) — the research feature introduces no new
+infrastructure error code, and no storage detail, key, or SQL text ever reaches
+the client (§R10.5).
+
+### R7.6 What Revision 1 machinery is deleted
+
+| Deleted | Why it no longer exists |
+| --- | --- |
+| `user:<userId>:research:<symbol>` and `user:<userId>:research-summaries` KV keys | Replaced by the DO. **The existing `watchlists` and `target-prices` KV repositories are untouched, and no existing data is migrated.** |
+| Two-phase write (history then projection) | One atomic transaction |
+| `RESEARCH_SUMMARY_REFRESH_FAILED` warning | The partial-success state it reported cannot occur |
+| Lazy projection repair, divergence detection, O6b | No divergence is possible |
+| `{reviewCount, currentReviewId}` as the revision | Replaced by a monotonic counter (§R8) |
+| "Write returns success with a warning when the projection write fails" | A failed transaction writes nothing and returns an error |
+
+**O6b is therefore resolved by removal, not by decision.**
+
+### R7.7 SvelteKit / Worker integration — verified findings and what remains open
+
+This is the highest-risk part of the recommendation, so the evidence is
+separated into what was confirmed by inspection and what was not.
+
+**Verified by code inspection (installed versions):**
+
+| Finding | Evidence |
+| --- | --- |
+| `@sveltejs/adapter-cloudflare` **7.2.9**, `@sveltejs/kit` **2.70.3**, `wrangler` **4.128.0**, `vite` **8.2.2**, generated runtime types from `workerd@1.20260831.1` | `node_modules/*/package.json`, `worker-configuration.d.ts` header |
+| The generated Worker exports **only** `default` | `node_modules/@sveltejs/adapter-cloudflare/files/worker.js` ends with `export { worker_default as default }` |
+| The adapter **overwrites** the file at `wrangler.jsonc`'s `main` on every build | `index.js`: `if (wrangler_config.main) { worker_dest = wrangler_config.main; }` then `builder.copy(files/worker.js, worker_dest, …)`. A hand-written entry placed at `main` would be destroyed by `npm run build`. |
+| There is no adapter option to add Worker exports | `AdapterOptions` in `index.d.ts` exposes only `config`, `fallback`, `routes`, `platformProxy` |
+| The project has no `svelte.config.js`; the adapter is configured inside `vite.config.ts` | `vite.config.ts` |
+
+**Verified against official Cloudflare / SvelteKit documentation (2026-12-02):**
+
+| Finding | Source |
+| --- | --- |
+| "Durable Objects and Workflows, which require custom classes to be exported from your worker, are **not currently supported**." | SvelteKit `adapter-cloudflare` docs |
+| `durable_objects.bindings[].script_name` = "The name of the Worker where the Durable Object is defined, if it is external to this Worker"; usable in local and remote development; local development requires running the external Worker in a separate process | Wrangler configuration docs |
+| `getPlatformProxy` supports Durable Object bindings, and "To use a Durable Object binding with `getPlatformProxy`, **always specify a `script_name`**"; the class must be declared in another Worker | Wrangler API docs |
+| `migrations: [{ new_sqlite_classes: [...] }]` selects the SQLite backend | Wrangler configuration docs |
+| `ctx.storage.transactionSync(callback)` wraps synchronous SQL in a transaction; storage methods are "atomic and isolated from all other storage operations" | Durable Objects Storage API docs |
+| PITR restores to any point in the past **30 days** | Durable Objects Storage API docs |
+
+**The two constraints converge rather than conflict.** The adapter *cannot*
+export a DO class, and `getPlatformProxy` *requires* the class to live in
+another Worker. The only shape either tool supports is therefore also the shape
+this design needs:
+
+```text
+Worker A: "watchlist"               (unchanged; adapter-generated)
+  wrangler.jsonc
+    durable_objects.bindings: [
+      { name: "RESEARCH_STORE", class_name: "ResearchStore",
+        script_name: "watchlist-research-store" }      <- script_name mandatory
+    ]
+
+Worker B: "watchlist-research-store"  (new, hand-written, ~1 file + shared imports)
+  wrangler.research-store.jsonc
+    main: "src/research-store/worker.ts"
+    migrations: [{ tag: "v1", new_sqlite_classes: ["ResearchStore"] }]
+  exports: ResearchStore (and a default fetch handler that rejects all requests)
+```
+
+Worker B is deliberately not reachable from the internet as an application
+surface: its `fetch` returns `405` for everything, and it is invoked only
+through the DO binding. It must **not** be given a route or `workers_dev`
+hostname.
+
+**Not established by inspection — must be proven by a spike before TASK-049:**
+
+| # | Unresolved | Why it matters |
+| --- | --- | --- |
+| U1 | Whether `wrangler types` emits a usefully-typed `DurableObjectNamespace<ResearchStore>` for a **cross-script** binding, or an untyped `DurableObjectNamespace` requiring a local type import | Decides whether the repository gets compile-time RPC typing or needs a hand-written stub interface |
+| U2 | Whether `getPlatformProxy` (used by the adapter's `emulate()`) resolves a cross-script DO binding during `npm run dev`, and whether **RPC** (not just `fetch`) works across that boundary locally | Decides whether local development works at all, and whether `npm run dev` becomes two processes |
+| U3 | Whether `String.prototype.isWellFormed()` exists in `workerd@1.20260831.1` (**verified present in Node 24**; the regex fallback in §R10.2 is dependency-free and needs no confirmation) | Only a code-style choice; not a blocker |
+| U4 | Whether `@cloudflare/vitest-pool-workers` is acceptable as a new devDependency for real workerd/storage integration tests | A fake `sql` object cannot prove transaction guarantees (§R13.2) |
+| U5 | Whether a second Worker script is acceptable operationally (two `wrangler deploy` invocations, two configs, deploy ordering: Worker B before Worker A's first use) | Deployment process change |
+
+**Proposed spike — TASK-048a (narrow, time-boxed, no production provisioning).**
+
+Success criteria, all verifiable locally and on a throwaway preview name:
+
+1. A minimal `ResearchStore` DO class with one `CREATE TABLE` and one RPC method
+   deploys as Worker B and is callable from Worker A through a `script_name`
+   binding.
+2. `wrangler types` on the main config produces a `RESEARCH_STORE` property on
+   `Env` (record its exact generated type → resolves U1).
+3. `npm run dev` reaches the DO through `getPlatformProxy`, with the exact
+   commands and process count documented (resolves U2).
+4. `npm run build` still succeeds and the adapter does not clobber Worker B's
+   entry (they are different files and different configs).
+5. Two concurrent conflicting edits against one object are demonstrated under
+   real `workerd`, with exactly one rejected (resolves the central correctness
+   claim, not just the plumbing).
+6. `npm run test`, `check`, `lint`, `build` stay green; `test:e2e` is unaffected
+   because the suite mocks `/api/*` in the browser and never reaches storage.
+
+If criterion 1, 3, or 5 fails, the fallback is **Option 4 (D1)** or a
+PO-approved relaxation of the R7.1 requirement — not a silent return to
+Revision 1's KV design, which is already known to fail R7.1.
+
+### R7.8 Cost, quotas, capacity, and recovery
+
+**All limits below are account-wide, not per-user** — the distinction the
+follow-up explicitly requires. Verified 2026-12-02.
+
+| Resource | Free plan | Paid |
+| --- | --- | --- |
+| DO requests | 100,000 / day | 1M/month included |
+| DO duration | 13,000 GB-s / day | 400,000 GB-s/month included |
+| SQLite rows read | 5,000,000 / day | 25B/month included |
+| SQLite rows written | 100,000 / day | 50M/month included |
+| SQL stored data | 5 GB total | 5 GB included, then $0.20/GB-month |
+| Storage per single object | 10 GB | 10 GB |
+| DO classes per account | 100 | 500 |
+| Key + value / string / row | 8 MB | 8 MB |
+| Bound parameters per query | 100 | 100 |
+| SQL statement length | 100 KB | 100 KB |
+| PITR window | 30 days | 30 days |
+
+**Per-operation accounting** (one DO request each):
+
+| Operation | Rows read | Rows written |
+| --- | --- | --- |
+| Research Overview / Valuation indicators | ≤ 1,000 (one `symbol_summary` row per researched symbol) | 0 |
+| Research detail for one symbol | ~4 (summary + three `LIMIT 1` lookups) | 0 |
+| History page (≤ 25) | ≤ 26 | 0 |
+| Append a review | ~6 | ~6 (1 review row + 3 index entries + 1 summary row + 1 `meta` row) |
+| Edit the current review | ~7 | ~6 |
+
+**Assumption flagged as unverified:** Cloudflare's DO pricing page does not
+state whether index updates are billed as additional rows written. The table
+above assumes they are (one write per index per row), matching D1's documented
+behaviour. This is the conservative direction; if indexes are free the figures
+improve.
+
+Daily headroom at the free tier, account-wide:
+
+```text
+100,000 DO requests/day       -> ~100,000 page loads or research operations
+100,000 rows written/day ÷ 6  -> ~16,600 review appends/day
+5,000,000 rows read/day ÷ 1000-> ~5,000 worst-case overview loads/day
+```
+
+Against an expected handful of reviews per week and a single-digit user count,
+every dimension has three to four orders of magnitude of headroom. **This is
+not a promise of zero cost**: the free tier's daily limits are account-wide and
+reset at 00:00 UTC, exceeding one causes that operation type to fail for the
+rest of the day, and SQLite storage billing became active in January 2026 with
+5 GB included.
+
+**Aggregate storage, measured** (row sizes from §R10.1; the 5 GB free allowance
+is account-wide, so the final column is the honest capacity statement):
+
+| Scenario | Per user | Users within 5 GB |
+| --- | --- | --- |
+| Realistic: 300 symbols × 20 reviews × 479 B | **2.9 MB** | ~1,739 |
+| Heavy: 1,000 symbols × 40 reviews × 1 KB | **40.0 MB** | ~125 |
+| At the caps, realistic text: 1,000 × 200 × 479 B | **95.8 MB** | ~52 |
+| At the caps, worst-case text: 1,000 × 200 × 6,340 B | **1,268 MB** | **~3** |
+
+The worst-case row is reachable only if every one of 200,000 reviews carries
+maximal non-ASCII text in every field. Per-object headroom is comfortable in
+every case (1,268 MB against the 10 GB per-object limit). **No additional
+byte-budget control is necessary for the intended single-digit-user operation**;
+if the PO ever wants many users on one account, the lever is the per-user
+symbol cap, not the text limits (O9b, §R14).
+
+**Backup / export / recovery.** PITR (30 days) is a genuine improvement over
+KV, which has none. Two caveats to record: PITR is per object (restoring one
+user does not affect others, which is also a benefit), and it is a Cloudflare
+platform feature, so this design makes **no durability promise beyond
+Cloudflare's own guarantees**. A read-only `exportAll()` RPC method for
+user-initiated export is an obvious later addition and is explicitly **out of
+scope** for V4.
+
+**Data residency.** DO supports `eu`/`us`/`fedramp` jurisdictions, and a
+jurisdiction is chosen when deriving the object ID
+(`idFromName` on a jurisdictional subnamespace). **This must be decided before
+the first write**, because changing it later changes every object ID and
+orphans existing data. Flagged as **O12 (§R14)**; the default if unanswered is
+no jurisdiction constraint, matching how KV is used today.
+
+---
+
+## R8. Revision, atomicity, and idempotency
+
+### R8.1 Revision model
+
+| Property | Value |
+| --- | --- |
+| Scope | **Per user** (= per Durable Object), stored in `meta.revision` |
+| Type | Monotonically increasing integer |
+| Initial value | `0` for an object with no mutations; the first accepted mutation produces `1` |
+| Incremented | Exactly once per **accepted content mutation** (append or edit). Never on a read, never on a rejected or replayed mutation |
+| Per-row copy | `review.revision` and `symbol_summary.revision` record the revision at which that row last changed |
+| Edit precondition | `expectedRevision` is **mandatory** on `PUT` and must equal the addressed review row's current `revision` |
+| Create precondition | `expectedRevision` is **optional** on `POST`; if supplied it must equal the user-level `meta.revision`, otherwise `409`. Appends are not overwrites, so two tabs appending different reviews must both be able to succeed by default |
+| Exposed | On every read and write response, so a client can detect "nothing changed" and build a correct reload prompt |
+
+This directly fixes the Revision 1 defect: an in-place edit changes neither
+`reviewCount` nor `currentReviewId`, so `{reviewCount, currentReviewId}` could
+not detect a stale edit at all.
+
+### R8.2 Transaction boundary
+
+```ts
+// inside the Durable Object — the entire mutation is one synchronous transaction
+appendReview(input: AppendReviewInput): ResearchStoreResult<AppendReviewOutput> {
+  // payloadHash was computed by the caller BEFORE the transaction, because
+  // crypto.subtle is async and transactionSync must complete synchronously.
+  return this.ctx.storage.transactionSync(() => {
+    // 1. idempotent replay?            SELECT … WHERE client_request_id = ?
+    // 2. retry-key reuse with different content? -> RETRY_KEY_REUSED
+    // 3. capacity (authoritative)      COUNT(*) per symbol; COUNT(*) of symbol_summary
+    // 4. optional expectedRevision check against meta.revision
+    // 5. revision := meta.revision + 1 ; UPDATE meta
+    // 6. resolve the override lifecycle (T1/T2/T3) from the CURRENT review
+    // 7. INSERT the review row (seq, revision, hashes)
+    // 8. recompute this symbol's summary (4 bounded queries + pure schedule fn)
+    // 9. UPDATE the review's planned_* snapshot to the post-mutation plan (§R5)
+    // 10. UPSERT symbol_summary
+    // -> any throw here rolls the whole thing back: nothing is written
+  });
+}
+```
+
+Two independent mechanisms make this safe, and both are **Verified**:
+
+1. A Durable Object processes requests for one object serially on a single
+   thread, so two mutations for the same user are never interleaved.
+2. `transactionSync` makes the multi-statement body atomic and isolated, so a
+   throw at step 7 cannot leave step 5's revision bump behind.
+
+### R8.3 Sequences
+
+**(1) Two stale concurrent edits — the central requirement.**
+
+```text
+meta.revision = 10 ; review R.revision = 10
+
+Tab A  GET  /api/research/AAPL        -> R.revision = 10
+Tab B  GET  /api/research/AAPL        -> R.revision = 10
+
+Tab A  PUT  expectedRevision = 10
+       [DO txn] R.revision(10) == 10  -> accept
+                meta.revision := 11 ; R.revision := 11
+       <- 200 { revision: 11 }
+
+Tab B  PUT  expectedRevision = 10
+       [DO txn] R.revision(11) != 10  -> reject, write nothing
+       <- 409 RESEARCH_CONFLICT { currentRevision: 11 }
+            UI keeps B's draft, offers "Reload to see the newer version"
+```
+
+Tab B's stale correction can never overwrite Tab A's accepted one, and B is
+*told*.
+
+**(2) Concurrent appends for the same symbol — both must succeed.**
+
+```text
+Tab A  POST {reviewedAt: 2026-11-03, …}   [DO txn] -> revision 11, review X
+Tab B  POST {reviewedAt: 2026-11-04, …}   [DO txn] -> revision 12, review Y
+
+Serialized by the object. Neither is lost. The current review is now Y
+(greatest reviewedAt). Summary recomputed in B's transaction.
+```
+
+Under Revision 1's KV design both tabs would have read the same history
+document and the second `put` would have silently destroyed the first review.
+That is precisely the failure R7.1 forbids.
+
+**(3) Append / edit race.**
+
+```text
+Tab A  PUT  review X, expectedRevision = 11     (X is currently the current review)
+Tab B  POST a newer review Y
+
+If B commits first (revision 12), X is no longer the current review:
+  A's txn: X.revision(11) == 11 -> precondition passes
+           but X is not current -> REVIEW_NOT_CURRENT -> 409, nothing written
+If A commits first (revision 12), B's append proceeds normally (revision 13).
+```
+
+The "only the current review is editable" rule is therefore enforced
+atomically, not as an advisory check against a stale read.
+
+**(4) Different-symbol writes.**
+
+```text
+Tab A  POST /api/research/AAPL/reviews   -> revision 11
+Tab B  POST /api/research/MSFT/reviews   -> revision 12
+```
+
+Both succeed. They serialize on the same object (one user) but touch disjoint
+rows and disjoint summary rows. The only coupling is the shared `meta.revision`
+counter, which is intentional: it also serves as a coarse "something changed"
+signal for the summaries response.
+
+**(5) Timeout and retry.**
+
+```text
+Tab A  POST clientRequestId = K, hash = H
+       [DO txn] commits: review X, revision 11
+       <- response lost (client timeout). The client does NOT know it succeeded.
+
+Tab A  POST clientRequestId = K, hash = H       (retry, identical payload)
+       [DO txn] SELECT … WHERE client_request_id = K -> found X
+                hash matches -> no insert, no revision bump
+       <- 200 { review: <X AS IT IS NOW>, revision: <current>, idempotentReplay: true }
+```
+
+Note the authoritative-result requirement: the replay re-reads row X **at
+current state** rather than returning a stored snapshot, so if X was edited
+between the original call and the retry, the retry returns the *edited* review
+and the current revision. The response status is `200` with
+`idempotentReplay: true`, distinct from the original `201`, so the client never
+double-counts a creation.
+
+**(6) Retry-key reuse with different content.**
+
+```text
+Tab A  POST clientRequestId = K, hash = H1   -> 201, review X
+Tab A  POST clientRequestId = K, hash = H2   -> 409 RESEARCH_RETRY_KEY_REUSED
+```
+
+Reusing a key for a different logical request is an error, never a silent
+second append and never a silent overwrite. The `UNIQUE` partial index on
+`client_request_id` makes the detection atomic rather than a check-then-insert
+race.
+
+**(7) Rollback.**
+
+```text
+POST with a validated body that nevertheless fails an invariant at step 7
+  (e.g. a UUID collision on the primary key)
+  [DO txn] throws -> SQLite rolls back
+           meta.revision is NOT bumped, no review row, no summary change
+  <- 500 PERSISTENCE_ERROR (generic message; no SQL text, no key, no stack)
+```
+
+### R8.4 Retry identity and payload hashing
+
+| Aspect | Rule |
+| --- | --- |
+| Scope | Per user (the object) — the `UNIQUE` index is object-wide. Reusing a create key for a *different symbol* is therefore also rejected |
+| Required? | Optional. Without it a retry may legitimately create a second review, which is why the client always sends one |
+| Format | ≤ 36 characters, `[A-Za-z0-9-]` only |
+| Content comparison | SHA-256 of the **canonical** serialization of the validated, normalized request fields (not the raw body), computed with `crypto.subtle.digest` in the service **before** entering `transactionSync` |
+| Edits | The same key/hash pair is recorded on the row as `last_request_id`/`last_request_hash`, so an edit retry replays identically |
+| "PUT is idempotent" | **Not claimed.** A second `PUT` with the same body but a fresh key would bump `updated_at` and `revision`. Idempotency comes from the recorded key, never from the HTTP method |
+| Retention | No pruning table and no expiry: the keys live on the review rows they created (~36 B each, inside the §R10 budget) |
+
+---
+
+## R9. Capacity and pagination (O9)
+
+### R9.1 Capacity, enforced atomically
+
+| Limit | Value | Enforcement |
+| --- | --- | --- |
+| `MAX_REVIEWS_PER_SYMBOL` | 200 | `SELECT COUNT(*) FROM review WHERE symbol = ?` inside the append transaction |
+| `MAX_RESEARCHED_SYMBOLS_PER_USER` | 1,000 | `SELECT COUNT(*) FROM symbol_summary` inside the append transaction, checked only when the symbol is new |
+| History page size | default 20, max 25 | Route-level validation |
+| Cursor length | ≤ 256 characters | Route-level validation |
+
+Both counts are read from authoritative storage **in the same transaction that
+would perform the insert**, so a concurrent append cannot push the user past a
+cap. At a cap, existing data stays fully readable and the current review stays
+editable; nothing is truncated or deleted. A document that somehow already
+exceeds a cap remains readable and editable and simply refuses new appends —
+the same defensive rule as `MAX_STOCKS_PER_WATCHLIST`.
+
+### R9.2 Keyset pagination replaces offsets
+
+**Proposed.** Offsets are rejected: with newest-first ordering, an append
+shifts every subsequent row by one, so page 2 repeats page 1's last item, and a
+deletion-free backdated insert can omit a row entirely.
+
+Ordering is the same deterministic total order used for the current review:
+`(reviewed_at DESC, created_at DESC, id DESC)`, served directly by
+`review_symbol_order`.
+
+```sql
+SELECT … FROM review
+ WHERE symbol = ?
+   AND ( reviewed_at < :d
+      OR (reviewed_at = :d AND created_at <  :c)
+      OR (reviewed_at = :d AND created_at = :c AND id < :i) )
+ ORDER BY reviewed_at DESC, created_at DESC, id DESC
+ LIMIT :n;
+```
+
+Cursor contract:
+
+```text
+cursor = base64url(JSON.stringify({ v: 1, d: reviewed_at, c: created_at, i: id, r: revision }))
+```
+
+* `v` is a cursor format version, so the encoding can change without breaking
+  clients mid-session.
+* `r` is the user-level `meta.revision` at which the page was produced.
+* **Measured size: 143 characters** for a maximal cursor, bounded at 256.
+* Validation: base64url charset, decoded length ≤ 512 bytes, exact shape,
+  `d` matches the date grammar, `c` matches the ISO-instant grammar, `i` matches
+  the UUID charset, `r` is a non-negative integer. Anything else →
+  `400 INVALID_REQUEST`. A cursor is never trusted as a row offset and never
+  interpolated into SQL — it only supplies three bound parameters.
+
+### R9.3 Mutation-between-pages behaviour
+
+| Event between page *n* and page *n+1* | Offset pagination | Keyset (chosen) |
+| --- | --- | --- |
+| Newer review appended (sorts before page 1) | Page *n+1* **repeats** page *n*'s last row | No duplicate, no omission. The new row is simply not shown until reload |
+| Backdated review inserted **after** the cursor | Row appears on a later page | Appears correctly |
+| Backdated review inserted **before** the cursor (already paged past) | Shifts rows, causing a duplicate | **Omitted** until reload — unavoidable without a storage snapshot |
+| Current review's `reviewedAt` edited | Duplicate or omission | Possible single omission/reorder; detected by `r` |
+| Review content edited, order unchanged | Stale content | Stale content on already-loaded pages only |
+
+Because two of these are genuinely unavoidable without snapshot isolation, the
+response carries the detection signal instead of pretending otherwise:
+
+```json
+{ "revision": 14, "cursorRevision": 11, "historyChanged": true, "reviews": [], "nextCursor": "…" }
+```
+
+`historyChanged` is **not** an error — a reader must not be blocked. The UI
+shows a non-blocking "History changed · Reload" affordance and keeps the
+already-loaded pages visible. Reload restarts from a null cursor.
+
+---
+
+## R10. Byte budgets (measured) and security (O11)
+
+### R10.1 Measured per-character cost
+
+Measured with Node 24 using `JSON.stringify` plus `TextEncoder`, i.e. exactly
+the serializer the client uses:
+
+| Character class | Escaped as | **Bytes per UTF-16 code unit** |
+| --- | --- | --- |
+| ASCII, and `U+007F` | literal | 1.00 |
+| `"` , `\` , LF, TAB | `\"` `\\` `\n` `\t` | 2.00 |
+| BMP U+0080-U+07FF (e.g. `ÿ`) | literal UTF-8 | 2.00 |
+| Astral / emoji (surrogate **pair**) | literal UTF-8 (4 B over 2 units) | 2.00 |
+| **BMP U+0800-U+FFFF** (e.g. `一`, `￿`) | literal UTF-8 | **3.00** |
+| **C0 control (e.g. U+0001)** | `` | **6.00** |
+| **Lone surrogate (U+D800-U+DFFF unpaired)** | `\ud800` | **6.00** |
+
+**This invalidates Revision 1's 3-byte assumption.** `JSON.stringify` is
+well-formed (ES2019+): it escapes unpaired surrogates to a 6-byte sequence
+rather than emitting invalid UTF-8.
+
+### R10.2 Decision: reject malformed Unicode and control characters
+
+**Proposed.** Free-text fields reject:
+
+* **lone surrogates** (malformed Unicode) — `400 INVALID_REQUEST`;
+* **all C0/C1 control characters except LF** in `comment`; **all** control
+  characters in `monitoringFocus` and `sourceUrl`. CR and CRLF are normalized
+  to LF before length measurement.
+
+Detection primitive (both measured as correct):
+
+```ts
+// Universally available, zero-risk:
+const LONE_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+// Simpler, available in Node 24 (verified); confirm in workerd (U3, §R7.7):
+value.isWellFormed();
+```
+
+`JSON.parse('"\\ud800"')` really does yield a lone surrogate (measured), so this
+check is required on the **parsed** value and cannot be delegated to the JSON
+parser.
+
+With these rejections in force, the worst legal cost is **3 bytes per code
+unit**, which is what makes the 8 KiB endpoint limit sound.
+
+### R10.3 Measured payload sizes
+
+Baseline limits: Monitoring Focus 250, Comment 1,000, Source URL 2,048 code
+units. All values are actual `JSON.stringify` + UTF-8 byte counts of a complete
+maximal create body including `clientRequestId` and `expectedRevision`:
+
+| Content of all free-text fields | Create body | vs 4,096 | vs 8,192 |
+| --- | --- | --- | --- |
+| ASCII | **3,667** | fits | fits |
+| `"` / `\` / LF only | **4,917** | over | fits |
+| BMP 2-byte (`ÿ`), astral emoji | **4,917** | over | fits |
+| **BMP 3-byte (`￿`) — worst legal** | **6,167** | over | **fits (2,025 B headroom)** |
+| Lone surrogates (**rejected** by R10.2) | 9,917 | over | **over** |
+| C0 controls (**rejected** by R10.2) | 9,917 | over | **over** |
+
+| Artifact | Measured bytes |
+| --- | --- |
+| Fixed create-body overhead (empty free text) | **369** |
+| Fixed stored-row overhead (empty free text) | **542** (Revision 1's hand count said 524; it omitted `revision`) |
+| Maximal stored review row, worst legal text | **6,340** |
+| Realistic stored review row | **479** |
+| Maximal summary entry | **391** |
+| 1,000 summary entries (overview response) | **392,015** (~392 KB) |
+| Maximal cursor | **143** |
+| History page, 25 maximal rows | **158,697** (~159 KB) |
+| History page, 25 realistic rows | **12,172** (~12 KB) |
+
+**Conclusion: the baseline O11 limits are compatible with an 8 KiB research
+endpoint limit — but only because §R10.2 rejects the 6-byte classes.** Without
+those rejections the limits would need to drop to roughly
+`monitoringFocus 250 / comment 500 / sourceUrl 1,024` to fit even 4 KiB
+(measured: 3,643 B), or to ~1,350 code units of comment to fit 8 KiB.
+
+### R10.4 Canonical serialization versus wire encoding
+
+**Measured and important.** The same logical value can be sent in wildly
+different numbers of bytes:
+
+```text
+{"comment":"aaa…"}            canonical           1,014 bytes
+{"comment":"aa…"}   fully escaped       6,014 bytes   (identical parsed value)
+```
+
+The 8 KiB limit is a **raw transport byte cap** applied by the existing bounded
+streaming reader *before* parsing (`readBoundedRequestBytes`, which already
+accepts a `maxBytes` argument). Therefore:
+
+* Every **canonical** maximal payload fits (6,167 ≤ 8,192) — and the
+  application's own client always produces canonical JSON via `JSON.stringify`.
+* A deliberately inflated but semantically small payload may be rejected with
+  `413`. That is correct and must be **documented in the API contract** rather
+  than worked around, since the alternative (parse first, then measure) is
+  exactly the unbounded-parse weakness TASK-039 closed.
+* Boundary tests must therefore assert on **byte counts**, not field lengths:
+  a body of exactly 8,192 bytes is accepted; 8,193 bytes is `413`; and the same
+  pair is tested for the 4,096-byte default on an existing endpoint to prove it
+  is unchanged.
+
+### R10.5 Source URL: normalize first, then measure
+
+**Measured.** `new URL(...).href` is **always ASCII** — IDN hosts become
+punycode (`exämple.com` → `xn--exmple-cua.com`), and non-ASCII path, query, and
+fragment characters are percent-encoded. But normalization **expands**:
+
+| Input | Raw units | Normalized units | Expansion |
+| --- | --- | --- | --- |
+| ASCII path | 120 | 120 | 1.00× |
+| Latin-1 path | 120 | 620 | 5.17× |
+| Emoji path | 120 | 620 | 5.17× |
+| **CJK path** | 120 | 920 | **7.67×** |
+| 2,048-unit CJK URL | 2,048 | **18,272** | 8.92× |
+
+**Proposed rule, correcting Revision 1:**
+
+```text
+1. parse with new URL(value)                     -> reject on throw
+2. reject unless protocol is 'http:' or 'https:'
+3. reject if url.username !== '' || url.password !== ''
+   (measured: 'https://user:pass@example.com/a' does NOT throw and keeps credentials)
+4. normalized := url.href
+5. reject if normalized.length > MAX_SOURCE_URL_LENGTH   <- the limit applies HERE
+6. persist and return `normalized`, not the raw input
+```
+
+Applying the limit to the raw input (Revision 1's implicit behaviour) would
+have allowed a 2,048-unit CJK URL to become an 18 KB stored value and blow both
+the row budget and the body budget. Because step 5 measures the ASCII
+normalized form, `sourceUrl` costs exactly 1 byte per code unit — which is what
+§R10.3's numbers assume. The UI must show the normalized URL, so a user whose
+pasted link is rejected for length sees why.
+
+### R10.6 Remaining security rules
+
+Carried forward unchanged from §8.5: plain text only, never `{@html}`,
+`white-space: pre-wrap` for newlines, `rel="noopener noreferrer nofollow"`
+links, and **no server-side fetching of a user-supplied URL** under any
+circumstance.
+
+Added or corrected by Revision 2:
+
+| Rule | Detail |
+| --- | --- |
+| **Diagnostic reason codes, not messages** | `DiagnosticLogger` context carries only values from a closed allowlist: `symbol`, `reviewType`, `thesisStatus`, `reviewCount`, `revision`, and a `reason` enum (`revision_conflict`, `capacity_symbol`, `capacity_user`, `retry_key_reuse`, `review_not_current`, `invalid_cursor`, `store_unavailable`, `schema_init_failed`). **No raw exception message is logged for research**, because a storage exception can embed row content; this is stricter than the existing `describeProviderError()` (which is bounded but still a message) and is deliberately so |
+| **Never logged** | review text, `monitoringFocus`, `sourceUrl`, user ID, email, Access JWT/cookie material, full payloads, cursors, DO IDs, storage keys, SQL text |
+| **Error bodies** | Existing `{ error: { code, message } }` with generic messages. A `409` additionally returns `currentRevision` (a plain integer), which leaks nothing |
+| **Path/query validation** | `symbol` via `parseStockSymbol`; `reviewId` ≤ 64 chars, charset-checked; `limit` integer 1-25; `cursor` per §R9.2. All validated **before** any storage call |
+| **Unknown request fields** | Ignored, matching the existing `requireStringField`/`requireNumberField` style |
+| **Unknown persisted fields** | Structurally impossible to drop: an edit issues a column-level `UPDATE` of named columns, so a column added by a newer deployment is untouched by an older one. This is a concrete advantage over Revision 1's whole-document JSON rewrite |
+| **Pre-existing gap, reported not silently fixed** | `assertValidUserId` (`src/lib/server/persistence/UserId.ts:18`) bounds the user ID only as non-empty. Access `sub` lengths are *observed*, not *guaranteed*, and an over-long `sub` would produce a KV key beyond the **Verified** 512-byte key limit for the two existing documents. `idFromName` makes the research store itself insensitive to this. **Recommendation:** add an explicit `MAX_USER_ID_LENGTH` (256) at the authentication boundary. This touches existing authentication code, so it is proposed as its own small task rather than folded into research work (**O13, §R14**) |
+
+---
+
+## R11. Revised API contract
+
+### R11.1 Routes
+
+| Method | Path | Success | Notes |
+| --- | --- | --- | --- |
+| `GET` | `/api/watchlists/{watchlistId}/research-summaries` | `200` | Ownership-verified; `404 WATCHLIST_NOT_FOUND` otherwise |
+| `GET` | `/api/research/{symbol}` | `200` | Returns `assessed: false` for **confirmed** absence; never `404` for "no research" |
+| `GET` | `/api/research/{symbol}/reviews` | `200` | `?limit=` 1-25 (default 20), `?cursor=` keyset (§R9.2) |
+| `POST` | `/api/research/{symbol}/reviews` | `201`, or `200` on idempotent replay | |
+| `PUT` | `/api/research/{symbol}/reviews/{reviewId}` | `200` | `expectedRevision` **mandatory** |
+
+Removed from Revision 1: nothing route-wise, but the
+`RESEARCH_SUMMARY_REFRESH_FAILED` warning and every projection-related response
+field are gone.
+
+**Authorization (unchanged, §7.5):** authentication plus a syntactically valid
+canonical symbol. Watchlist membership is **not** required, because research
+identity is user + symbol and retained history for removed symbols must stay
+reachable. No research endpoint makes a market-data or FX provider call.
+
+### R11.2 Confirmed absence versus unavailable
+
+**Binding (O1).** The distinction the follow-up requires:
+
+| Server state | Response | Client renders |
+| --- | --- | --- |
+| Read succeeded, no reviews | `200 { symbol, assessed: false, revision }` | **Not assessed** |
+| Read succeeded, reviews exist | `200 { symbol, assessed: true, summary, currentReview, revision }` | the thesis |
+| Store unreachable / storage error | `500 PERSISTENCE_ERROR` | **Research unavailable** + retry, never "Not assessed" |
+
+### R11.3 Example payloads
+
+`GET /api/research/AAPL` — confirmed absence:
+
+```json
+{ "symbol": "AAPL", "assessed": false, "revision": 0 }
+```
+
+`POST /api/research/AAPL/reviews`:
+
+```json
+{
+  "reviewedAt": "2026-11-03",
+  "reviewType": "EARNINGS",
+  "reportingPeriod": { "fiscalYear": 2026, "period": "FY" },
+  "thesisStatus": "INTACT",
+  "reviewFrequency": "SEMI_ANNUALLY",
+  "monitoringFocus": "Watch gross margin trend",
+  "comment": "FY2026 met guidance. Thesis unchanged.",
+  "sourceUrl": "https://example.com/fy2026",
+  "clientRequestId": "b9a1c7d2-77f0-4de4-8f4d-2b6b6b6b6b6b"
+}
+```
+
+→ `201`:
+
+```json
+{
+  "review": {
+    "id": "e1f2a3b4-0000-4aaa-9bbb-ccccdddd0001",
+    "revision": 11,
+    "reviewedAt": "2026-11-03",
+    "reviewType": "EARNINGS",
+    "reportingPeriod": { "fiscalYear": 2026, "period": "FY" },
+    "thesisStatus": "INTACT",
+    "reviewFrequency": "SEMI_ANNUALLY",
+    "effectivePlannedPeriod": { "fiscalYear": 2027, "period": "H1" },
+    "monitoringFocus": "Watch gross margin trend",
+    "comment": "FY2026 met guidance. Thesis unchanged.",
+    "sourceUrl": "https://example.com/fy2026",
+    "createdAt": "2026-11-03T09:41:12.000Z",
+    "updatedAt": "2026-11-03T09:41:12.000Z"
+  },
+  "summary": {
+    "symbol": "AAPL",
+    "thesisStatus": "INTACT",
+    "reviewFrequency": "SEMI_ANNUALLY",
+    "lastFundamentalReviewDate": "2026-11-03",
+    "lastReviewedEarningsPeriod": { "fiscalYear": 2026, "period": "FY" },
+    "nextReviewPeriod": { "fiscalYear": 2027, "period": "H1" },
+    "nextReviewPeriodSource": "automatic",
+    "currentReviewId": "e1f2a3b4-0000-4aaa-9bbb-ccccdddd0001",
+    "reviewCount": 3,
+    "revision": 11
+  },
+  "revision": 11
+}
+```
+
+`PUT /api/research/AAPL/reviews/e1f2…0001` — note both three-state fields are
+explicitly present (§R4.3):
+
+```json
+{
+  "expectedRevision": 11,
+  "reviewedAt": "2026-11-03",
+  "reviewType": "EARNINGS",
+  "reportingPeriod": { "fiscalYear": 2026, "period": "FY" },
+  "thesisStatus": "UNDER_OBSERVATION",
+  "reviewFrequency": "QUARTERLY",
+  "nextReviewPeriodOverride": null,
+  "monitoringFocus": "Margin trend now the main risk",
+  "comment": "Correcting thesis after re-reading the segment detail.",
+  "sourceUrl": null,
+  "clientRequestId": "4d2a0f31-5ac9-4e2e-9f54-8aa1b2c3d4e5"
+}
+```
+
+Conflict response:
+
+```json
+{
+  "error": { "code": "RESEARCH_CONFLICT", "message": "This review changed elsewhere." },
+  "currentRevision": 12
+}
+```
+
+`GET /api/research/AAPL/reviews?limit=20`:
+
+```json
+{
+  "symbol": "AAPL",
+  "reviews": [],
+  "nextCursor": "eyJ2IjoxLCJkIjoiMjAyNi0wOC0wNCIsImMiOiIyMDI2LTA4LTA0VDE4OjIyOjA5LjQxMVoiLCJpIjoiMGI3YTJmNjYtNWYzZS00YzJhLTliMGQtMWEyYjNjNGQ1ZTZmIiwicjoxMX0",
+  "reviewCount": 43,
+  "revision": 11,
+  "cursorRevision": 11,
+  "historyChanged": false
+}
+```
+
+### R11.4 Error and warning codes
+
+| Code | Status | When |
+| --- | --- | --- |
+| `RESEARCH_CONFLICT` | 409 | `expectedRevision` mismatch |
+| `RESEARCH_REVIEW_NOT_FOUND` | 404 | Unknown `reviewId` for this user+symbol |
+| `RESEARCH_REVIEW_NOT_EDITABLE` | 409 | The review exists but is not the current review |
+| `RESEARCH_HISTORY_LIMIT_REACHED` | 409 | 200 reviews for this symbol |
+| `RESEARCH_SYMBOL_LIMIT_REACHED` | 409 | 1,000 researched symbols |
+| `RESEARCH_RETRY_KEY_REUSED` | 409 | Same `clientRequestId`, different content |
+
+Reused unchanged: `UNAUTHENTICATED` 401, `INVALID_REQUEST` 400,
+`INVALID_STOCK_SYMBOL` 400, `WATCHLIST_NOT_FOUND` 404, `PAYLOAD_TOO_LARGE` 413,
+`PERSISTENCE_ERROR` 500, `INTERNAL_ERROR` 500.
+**No new warning codes.** `MARKET_DATA_UNAVAILABLE` can never be returned by a
+research endpoint.
+
+---
+
+## R12. Frontend corrections
+
+### R12.1 Loading strategy (C8)
+
+**Proposed, replacing Revision 1's lazy-on-Research-view load.** Summaries are
+loaded for the active Watchlist **when its valuation rows become available**,
+because the status indicator is visible in the Valuation view (the default).
+
+```text
++page.svelte
+  $effect: when workspace.activeWatchlistId is set
+           and workspace.activeViewStatus === 'loaded'
+    -> research.loadSummariesFor(workspace.activeWatchlistId)
+       (no-op if already loaded or loading for that exact id — no duplicate request)
+```
+
+* Composition-level observation only. `WatchlistWorkspace` is **not** modified,
+  gains no research knowledge, and exposes no new callback; the effect reads
+  only the two public fields it already has. There is no
+  workspace-to-workspace dependency in either direction.
+* Switching Valuation ↔ Research **reuses** the loaded summaries and issues no
+  request.
+* A research failure never blocks or degrades the Valuation table.
+
+| Event | Research behaviour |
+| --- | --- |
+| Tab switch / create / delete replacement | Summaries invalidated, drawer closed, filters reset, generations bumped; reload triggered by the same effect once the new valuation view loads |
+| Same-Watchlist stock **add** | The new symbol's status is unknown until summaries are refetched. **Proposed:** refetch summaries for the active Watchlist after a successful stock add (1 DO request) rather than leaving one row permanently unknown |
+| Same-Watchlist stock **remove** | Row disappears from both views. Research is retained server-side; no research request |
+| **Re-add** of a symbol with retained research | The refetch above restores its status, demonstrating retention in the UI |
+| Empty Watchlist | No summaries request at all |
+| Watchlist with no researched symbols | One request, empty result, all rows render Not assessed |
+| Retry | The "Research unavailable" banner carries a Retry action that re-issues the summaries load for the current Watchlist only |
+
+**Stale-Watchlist protection:** every summaries response is scoped to the
+`watchlistId` it was issued for and discarded if that is no longer active, so a
+status from another Watchlist can never render.
+
+### R12.2 Three read states (O1)
+
+```ts
+type ResearchRowState =
+  | { kind: 'unknown' }                      // not loaded yet, or load failed
+  | { kind: 'not-assessed' }                 // load succeeded, no entry for this symbol
+  | { kind: 'assessed'; summary: ResearchSummary };
+```
+
+| State | Indicator | Counted in status filters? |
+| --- | --- | --- |
+| `unknown` | `—` with accessible name `Research status unavailable — AAPL` | **No** |
+| `not-assessed` | `Not assessed` cue | Yes |
+| `assessed` | thesis cue | Yes |
+
+Status counts are computed **only** from a successfully loaded summaries map, so
+an unknown entry is never silently counted as unassessed. When the state is
+`unknown`, the Research Overview shows the unavailable banner plus Retry instead
+of a misleading "9 Not assessed" chip.
+
+### R12.3 Independent asynchronous lifecycles (C7)
+
+**Proposed, replacing the single `requestSeq` of §9.4.** Three independent
+generation counters plus a separate save lifecycle:
+
+```ts
+class ResearchWorkspace {
+  #summariesGen = 0;   // guards loadSummariesFor
+  #detailGen    = 0;   // guards openDrawer / loadDetail
+  #historyGen   = 0;   // guards loadHistoryPage
+  // saves are NOT generation-gated for correctness — see below
+}
+```
+
+Each async read captures its own generation **and** its identity scope, and
+applies its result only if both still match:
+
+| Operation | Guard |
+| --- | --- |
+| `loadSummariesFor(watchlistId)` | `gen === #summariesGen && watchlistId === activeWatchlistId` |
+| `loadDetail(symbol)` | `gen === #detailGen && symbol === openSymbol` |
+| `loadHistoryPage(symbol, cursor)` | `gen === #historyGen && symbol === openSymbol` |
+
+Because the counters are independent, **a history page request can no longer
+discard a valid summaries result or a completed save** — the specific defect
+the follow-up identifies.
+
+**Save lifecycle (the hard case).** A save's server effect is authoritative and
+may already have committed, so it must never be reported as cancelled:
+
+```text
+save(symbol, draft):
+  if (saveStatus === 'saving') return            // single-flight
+  saveStatus = 'saving'; saveError = undefined
+  const scope = { watchlistId: activeWatchlistId, symbol }
+  try {
+    const result = await api.saveReview(symbol, draft)
+
+    // 1. ALWAYS merge the returned summary into the summaries map keyed by
+    //    symbol. A summary is Watchlist-independent, so this is correct even
+    //    if the user switched Watchlists mid-flight.
+    summaries.set(symbol, result.summary)
+
+    // 2. If the Watchlist changed, additionally invalidate so the next
+    //    activation refetches rather than trusting a partially-updated map.
+    if (scope.watchlistId !== activeWatchlistId) invalidateSummaries()
+
+    // 3. Apply detail/history ONLY if the drawer is still on this symbol.
+    if (openSymbol === symbol) { applyDetail(result); bumpHistoryGen() }
+
+    // 4. Report success regardless of 2 and 3 — the mutation DID succeed.
+    return { ok: true, review: result.review }
+  } catch (e) {
+    saveError = toApiError(e)                    // draft preserved; drawer stays open
+    return { ok: false, error: saveError }
+  } finally {
+    saveStatus = 'idle'                          // busy state always cleaned up
+  }
+}
+```
+
+| Scenario | Behaviour |
+| --- | --- |
+| Save completes after the drawer closed | Summary merged; detail/history not applied; reported as success, never cancelled |
+| Save completes after the symbol changed | Same; the other symbol's drawer is untouched |
+| Save completes after a Watchlist switch | Summary merged **and** summaries invalidated for a clean reload |
+| Save fails | Draft preserved, drawer open, inline error, no state mutated |
+| Second save while one is in flight | Ignored (single-flight) |
+| Conflict (`409`) | Draft preserved + "Reload to see the newer version", using `currentRevision` from the body |
+
+**Unit tests use deferred promises**, not timers: a fake `ResearchApi` returns
+promises the test resolves manually, so every interleaving above
+(resolve-after-close, resolve-out-of-order, two generations in flight) is
+deterministic with no DOM and no `matchMedia`.
+
+### R12.4 Presentation corrections
+
+| Item | Revision 2 position |
+| --- | --- |
+| Research indicator in `Actions` | Retained, with separate thesis colour tokens and a non-colour cue |
+| **Table fit** | **Measure before widening.** Land the §1.5 characterization test (table container `scrollWidth`/`clientWidth` across 768-1600px) *first*, then re-measure after the indicator is added and update `STOCK_CARD_PRESENTATION_BREAKPOINT_PX` if it actually moved. No horizontal page or table scrolling at the chosen breakpoint |
+| **Research Overview breakpoint** | **Measured independently**, not assumed equal to 1120px. The Overview's seven columns are narrower than the Valuation table's ten, so its own Table/Card threshold is likely lower; it gets its own measured constant and its own pure width→mode function |
+| **No inert controls (C9)** | The "View history" control is introduced **in the phase that implements history**, never earlier |
+| Drawer | Native `<dialog>` + `showModal()`; CSS-only responsive shape; focus to the heading on open and restored to the triggering control on close; `Escape`/backdrop/Cancel all route through one close handler; dirty close confirms via `window.confirm()` |
+| Accessible states | `role="alert"` for save/load errors; `role="status"` for "Research unavailable"; `aria-busy` on Save; the unavailable state is announced, not silent |
+| Valuation untouched | No change to any existing financial column, formatter, or formula |
+
+### R12.5 Pre-save consequence preview
+
+**Proposed, required by O2/O7.** When an edit to the current review changes
+`reviewType` or `reportingPeriod`, the drawer shows, before Save, the resulting
+earnings anchor and next review period derived by the shared pure functions
+from the draft plus the loaded history — so a correction that moves the anchor
+is never a surprise. The server result remains authoritative and replaces the
+preview on success.
+
+---
+
+## R13. Test matrix, spike, and revised sequence
+
+### R13.1 Matrix by layer
+
+| # | Area | Cases | Layer |
+| --- | --- | --- | --- |
+| 1 | **All 21 schedule combinations** | Table-driven, 7 periods × 3 frequencies, exact §4.2 cells | Unit (pure) |
+| 2 | Equivalent checkpoints | `Q2`≡`H1`, `Q4`≡`H2`≡`FY` for each frequency; cp4 always emits `FY` | Unit (pure) |
+| 3 | Rollover & bounds | +1 year, lowest allowed checkpoint, 1900 anchor, 2100 rollover → `undefined`, invalid input → `undefined` | Unit (pure) |
+| 4 | **Anchor = highest (year, checkpoint)** | §R3.2 a-e, including no-regression and the equivalent-checkpoint label tie-break | Unit (pure) |
+| 5 | Event-driven | Contextual period never advances the anchor; thesis still from the current review | Unit (pure) |
+| 6 | **Override transitions** | T1-T11 of §R4.2 | Unit (pure + service) |
+| 7 | **Backdated append** | Not current ⇒ thesis/override unchanged; anchor may advance; automatic plan recomputes, override wins | Unit (pure) |
+| 8 | Current corrections | Each row of §5.7 plus anchor-moving edits (§R3.2e) | Unit (pure) |
+| 9 | **Snapshots** | Append, backdated append, edit-recompute, older snapshots never rewritten, snapshots never feed live planning | Unit (pure + store) |
+| 10 | **Timezone boundaries** | Every row of §R6.3, plus `TZ=Pacific/Kiritimati` / `Pacific/Niue` round-trips | Unit |
+| 11 | **Maximal payloads** | Exactly 8,192 B accepted / 8,193 B → `413`; 4,096/4,097 on an existing endpoint unchanged; lone surrogate → `400`; control char → `400`; CJK URL whose normalized href exceeds the limit → `400`; credentials in URL → `400`; non-`http(s)` → `400` | Unit + route |
+| 12 | **Authoritative limits** | 200th append succeeds, 201st → `409`; 1,000th symbol succeeds, 1,001st → `409`; at cap, reads and current-review edits still work | **Integration (real storage)** |
+| 13 | **Concurrent writes** | All seven sequences of §R8.3 | **Integration (real workerd)** |
+| 14 | **Idempotency** | Replay returns `200 idempotentReplay` with current state; key reuse with different content → `409`; replay after a later edit returns the edited review | **Integration** |
+| 15 | **Pagination** | Keyset across pages with no duplicate/omission under append; `historyChanged` on mutation; cursor shape/length/charset validation; stale cursor; `limit` bounds | Unit (cursor codec) + Integration |
+| 16 | **User isolation** | Two user IDs → two objects; user B cannot observe user A's rows; `idFromName` derived only from the authenticated ID | **Integration** |
+| 17 | **Frontend lifecycles** | Deferred-promise tests for all rows of §R12.3; two independent workspace instances; unknown ≠ not-assessed counting | Unit (workspace) |
+| 18 | **Unchanged allocation** | A research save leaves `investmentAllocation`, Target Price, filter, and sort untouched | Unit (workspace) + Playwright |
+| 19 | Accessibility / responsive | Drawer focus in/out, `Escape`, dirty-close confirm, status cues without colour, measured Table/Card thresholds, no horizontal scrolling | Playwright |
+| 20 | Existing suites | Every current Vitest and Playwright spec stays green at every phase | all |
+
+### R13.2 Why a fake is not enough
+
+**Binding-adjacent finding.** Cases 12-16 above are marked *Integration* because
+a hand-written fake `ctx.storage.sql` **cannot** prove:
+
+* that `transactionSync` actually rolls back a partially applied mutation;
+* that a Durable Object really serializes concurrent requests to one object;
+* that a `UNIQUE` partial index really rejects a duplicate atomically;
+* that `COUNT(*)` inside the transaction really sees a concurrent insert.
+
+These are platform guarantees, and only real `workerd` plus real DO storage can
+demonstrate them. Two routes exist — `@cloudflare/vitest-pool-workers` (a new
+devDependency, **O14 §R14**) or a scripted `wrangler dev` check in the spike.
+Unit tests against a fake remain valuable for the pure logic *inside* the store
+(override lifecycle, summary recomputation, cursor codec) and should still
+exist; they must simply not be presented as evidence of atomicity.
+
+### R13.3 Revised implementation sequence
+
+| Task | Scope | Depends on | Independently reviewable because |
+| --- | --- | --- | --- |
+| **048** | Shared pure domain: `fiscalPeriod`, `research`, `researchSchedule`, `researchSummary`, `researchValidation` (incl. Unicode/URL/date rules) | — (**can start now**, parallel to the spike) | Pure modules, no storage, no routes, no UI, nothing wired into a production path |
+| **048a** | **Durable Object compatibility spike** (§R7.7), success criteria 1-6 | — | A throwaway proof with a written verdict; no production provisioning, no committed config |
+| **049** | `ResearchStore` DO + Worker B + `ResearchRepository` + `DurableObjectResearchRepository` + composition-root wiring + the real-storage integration tests | 048, **048a verdict**, PO approval of O6/O6c | Storage layer with no HTTP surface; proven by integration tests |
+| **050** | `ResearchService`, validation, DTOs, routes, error codes, 8 KiB endpoint limit | 048, 049 | Complete REST API, no UI; existing valuation contracts proven unchanged |
+| **051** | `researchApi`, `ResearchWorkspace`, `ResearchDrawer`, Valuation indicator, **table-fit measurement first** | 050 | Research reachable and writable from Valuation; drawer shows the current review only — **no history control yet** |
+| **052** | Valuation\|Research switching, Research Overview Table/Cards with its **own measured breakpoint**, status filters, `researchSort` | 051 | Overview complete |
+| **053** | History list, keyset pagination wiring, `historyChanged` reload affordance, snapshot presentation, **introduces the history control** | 051 (052 optional) | History complete and functional from the moment its control appears |
+
+**Reordering flags:**
+
+1. **048a is a new blocking gate before 049** and did not exist in Revision 1.
+   It must complete before any storage code is written, because a negative
+   verdict changes the storage choice.
+2. **048 is not blocked by the spike** and can proceed immediately — it is the
+   one phase whose output is valid under *every* storage option.
+3. **053 does not depend on 052.** Both depend only on 051 and can be swapped.
+4. Do not split 050; its routes are ~25 lines each and a service with no caller
+   is not independently reviewable.
+5. If the PO rejects O6/O6c, re-plan 049 for D1 (Option 4) — 048, 050, 051, 052,
+   and 053 are unaffected, because every one of them depends on the repository
+   *interface*, not on its implementation.
+
+---
+
+## R14. Decision register (Revision 2)
+
+### Resolved — baseline directions received
+
+| # | Decision | Resolution |
+| --- | --- | --- |
+| O1 | `NOT_ASSESSED` | **Resolved.** Derived only after a successful authoritative read; never persisted. Third read state added (§R11.2, §R12.2) |
+| O2 | Earnings anchor | **Resolved.** Highest `(fiscalYear, checkpoint)` among EARNINGS reviews (§R3) |
+| O3-O5 | Override lifecycle | **Resolved**, rescoped to the *current* review; T1-T11 (§R4.2) |
+| O6b | Projection repair | **Resolved by removal** — the failure mode no longer exists (§R7.6) |
+| O7 | History lifecycle & snapshots | **Resolved** (§R5) |
+| O8 | Shared pure scheduling & type split | **Resolved**, summary signature corrected to take `symbol` (§R2) |
+| O9 | Capacity & page sizes | **Resolved**; enforcement corrected to atomic (§R9.1) |
+| O10 | Date-only | **Resolved** except the tolerance width — see O10b |
+| O11 | Input limits | **Resolved, conditional** on rejecting malformed Unicode and control characters; otherwise the 8 KiB limit does not hold (§R10.2, §R10.3) |
+
+### Open — require Product Owner approval before TASK-049
+
+| # | Decision | Recommendation | Consequence of the alternative | Blocks |
+| --- | --- | --- | --- | --- |
+| **O6** | Storage primitive | **SQLite-backed per-user Durable Object** (§R7.2) | KV cannot meet the no-silent-lost-update requirement; D1 can, but adds a relational DBMS and schema migrations | 049 |
+| **O6c** | Does a SQLite database embedded in a Durable Object honour `ARCHITECTURE.md` §4.2 ("no relational DBMS")? | **Yes** — no separate database service, no connections, no external schema deployment; but the project does start running SQL | A "no" forces Option 1 (accepting silent lost updates, needing R7.1 to be relaxed) or a different design entirely | 049 |
+| **O10b** | Future-date tolerance | **`todayUTC + 1 day`** (bounded, no client trust, §R6.2) | Exact per-user timezone requires a new user-settings concept and still trusts a client-supplied zone; strict UTC rejects legitimate entries for much of the world | 050 |
+| **O9b** | Keep caps at 200/symbol and 1,000 symbols/user | **Keep** — worst case 1,268 MB/user fits the 10 GB per-object limit; only ~3 such users fit the account-wide 5 GB free tier, but realistic usage is 2.9 MB/user (~1,739 users) | Lower caps shrink the implausible worst case; higher caps approach the per-object limit | 049 |
+| **O12** | Durable Object **jurisdiction** (`eu` / `us` / none) | **Decide before the first write.** Default if unanswered: none, matching current KV usage | Changing it later changes every object ID and orphans existing research. This is effectively irreversible | 049 |
+| **O13** | Add `MAX_USER_ID_LENGTH` (256) at the authentication boundary | **Yes, as a separate small task** — a pre-existing gap (an over-long Access `sub` can exceed KV's 512-byte key limit for the two *existing* documents) | Leaving it means an unbounded `sub` is still a latent failure for watchlists/target-prices; research itself is unaffected via `idFromName` | — (independent) |
+| **O14** | Add `@cloudflare/vitest-pool-workers` as a devDependency for real workerd/storage tests | **Yes** — cases 12-16 (§R13.1) are unprovable without it; the alternative is a scripted `wrangler dev` check with weaker CI value | Without it, transaction and isolation guarantees stay untested in CI | 049 |
+| **O15** | Accept a **second Worker script** (`watchlist-research-store`) and a two-process `npm run dev` | **Yes** — it is the only shape `adapter-cloudflare` and `getPlatformProxy` support (§R7.7) | Avoiding it means abandoning Durable Objects under this adapter, or migrating the build to a different Cloudflare/SvelteKit integration | 048a, 049 |
+
+**Nothing in Part II is approved.** "Done" for this follow-up means the analysis
+and documentation are complete. TASK-048 may begin only for the pure-domain
+scope once O1-O11 are confirmed; **TASK-049 must not begin until O6, O6c, O12,
+and O15 are decided and the 048a spike has returned a positive verdict.**
+
+---
+
+## R15. Follow-up acceptance trace
+
+| Follow-up completion criterion | Where addressed |
+| --- | --- |
+| All product rules and the 21-case matrix preserved, with the corrected highest-checkpoint anchor | §R1, §R3, §4.2 (unmodified), §R13.1 cases 1-4 |
+| Persistence compared against the no-silent-lost-update requirement, with a concrete transactional design and verified or explicitly unresolved runtime integration | §R7.1, §R7.2, §R7.3, §R7.7 (U1-U5 + spike) |
+| Revision, retry, capacity, summary and pagination semantics coherent and testable | §R8, §R9, §R7.4, §R13.1 cases 12-15 |
+| Byte budgets empirically checked; security boundaries explicit | §R10.1-§R10.6 (all measured) |
+| Date-only timezone policy proposed with trade-offs | §R6 |
+| Frontend loading states and independent request lifecycles unambiguous | §R12.1-§R12.3 |
+| Shared domain types and API contracts internally consistent | §R2, §R11 |
+| Revised task sequence and test strategy documented | §R13.1-§R13.3 |
+| Remaining decisions and blockers explicitly presented | §R14 |
+| No production code, storage schema, Worker configuration, API or UI changed | Only this file, `ARCHITECTURE.md` §35's reference, and the two task files were touched |

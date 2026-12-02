@@ -2888,10 +2888,24 @@ The core architectural principles are:
 
 TASK-047 produced a design proposal for a qualitative Stock Research
 capability (documented fundamental reviews, fiscal-period review scheduling,
-and a research overview alongside the existing Valuation workspace). See
-`docs/architecture/stock-research-architecture-design.md`.
+and a research overview alongside the existing Valuation workspace). Its
+TASK-047 follow-up revised that proposal (Revision 2). See
+`docs/architecture/stock-research-architecture-design.md`, whose Part II is the
+current proposal and whose Part I is preserved as the original record.
 
 Nothing in that document is implemented. No research domain model, repository,
-KV key, API endpoint, or UI exists in this application, and several of its
-design decisions remain open pending Product Owner approval. Every section of
-this document above continues to describe the complete current architecture.
+storage schema, API endpoint, or UI exists in this application.
+
+In particular, the revised proposal recommends a **new storage primitive** (a
+SQLite-backed Durable Object per authenticated user, in a second Worker script)
+in place of Cloudflare KV for research data. That recommendation is **not
+approved and not accepted architecture**: the technology table in §5, the
+persistence model in §10, and the "no relational DBMS" constraint in §4.2 all
+continue to describe this application as KV-only, which is accurate. Adopting
+the proposal would require explicit Product Owner approval, a compatibility
+spike, and a subsequent update to those sections. The existing Watchlist and
+Target Price KV repositories are unaffected by the proposal either way, and no
+migration of existing data is proposed.
+
+Every section of this document above continues to describe the complete
+current architecture.
