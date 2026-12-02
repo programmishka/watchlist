@@ -2881,3 +2881,17 @@ The core architectural principles are:
 > **Business calculations are pure and unit-testable wherever possible.**
 
 > **Infrastructure remains intentionally small and should operate within free usage tiers.**
+
+---
+
+## 35. Planned Capability: Stock Research (design only, not implemented)
+
+TASK-047 produced a design proposal for a qualitative Stock Research
+capability (documented fundamental reviews, fiscal-period review scheduling,
+and a research overview alongside the existing Valuation workspace). See
+`docs/architecture/stock-research-architecture-design.md`.
+
+Nothing in that document is implemented. No research domain model, repository,
+KV key, API endpoint, or UI exists in this application, and several of its
+design decisions remain open pending Product Owner approval. Every section of
+this document above continues to describe the complete current architecture.
