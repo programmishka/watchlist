@@ -12,6 +12,7 @@ storage, schema, Worker configuration, API, or UI described here exists yet.
 | **1** | TASK-047 | 2026-12-02 | Original design proposal. Recommended Cloudflare KV (per-symbol history + per-user summary projection) and raised 12 open decisions (O1-O11, O6b). |
 | **2** | TASK-047 follow-up | 2026-12-02 | Resolves O1-O11 against the Product Owner's baseline directions; **replaces the KV recommendation with a SQLite-backed per-user Durable Object** after applying the no-silent-lost-update requirement; corrects the earnings-anchor rule, the byte budget (measured, not estimated), pagination, and the frontend request-lifecycle model. |
 | **2a** | TASK-048 | 2026-12-03 | Implementation notes (§R16). The shared pure domain is **implemented**. Supersedes Revision 2 on three points: resolved-frequency semantics (with explicit-`null` clearing), the pure/versioned summary separation, and the Source URL canonical-byte rule. Persistence, API and UI remain unimplemented and unapproved. |
+| **2b** | TASK-048a | 2026-12-03 | Spike verdict (§R17): **PASS (local feasibility)** for the per-user SQLite Durable Object in a separate Worker. Resolves U1-U5 locally; changes the O14 recommendation; records remote deployment gates. Nothing is approved or deployed. |
 
 **Authority rule.** This document has two parts:
 
@@ -3541,3 +3542,38 @@ sufficient. No endpoint or transport shape is decided here.
 | **O16** | Reject a normalized Source URL containing `\` (implemented to keep every accepted payload within 8 KiB) versus raising the research cap by a few hundred bytes, or counting the URL limit in canonical JSON bytes | **New.** Implemented as the least invasive option; confirm or choose an alternative before TASK-050 |
 | **O17** | Explicit `null` clears the frequency; `PUT` must state frequency and override explicitly | Implemented as the task's proposed clarification; confirm |
 | O6, O6c, O9b, O12, O13, O14, O15 | Persistence and infrastructure decisions | Unchanged, still open; **not** acted on |
+
+---
+
+# Part IV — TASK-048a spike verdict (Revision 2b)
+
+Full report: [`durable-object-compatibility-spike.md`](./durable-object-compatibility-spike.md)
+(verbatim fixtures: [`durable-object-compatibility-spike-fixtures.md`](./durable-object-compatibility-spike-fixtures.md)).
+Parts I-III are preserved unchanged. Nothing below approves any decision.
+
+## R17. Spike verdict
+
+**PASS (local feasibility).** On the installed toolchain (wrangler 4.128.0, workerd 1.20260831.1,
+adapter-cloudflare 7.2.9, SvelteKit 2.70.3) a SQLite-backed Durable Object in a separate Worker was
+called through a `script_name` binding via typed RPC from the real application in `npm run dev`
+(`getPlatformProxy`, separate `wrangler dev` process required) and in the built app under local
+workerd. Conflict detection, rollback, unique retry key, atomic capacity, user isolation, read-after-write
+and persistence all passed on real SQLite (50 repetitions per concurrency case, in each runtime).
+Remote deployment is **not** verified.
+
+| §R7.7 item | Outcome |
+| --- | --- |
+| U1 typed namespace | `wrangler types -c wrangler.jsonc -c <storage-worker config>` emits `DurableObjectNamespace<import(...).ResearchStore>`; a single `-c` yields an untyped namespace. `npm run gen` must pass both; `check`/`build` need no change |
+| U2 `getPlatformProxy` | RPC works; second process required; thrown-error text is unreliable in this path (map all thrown errors generically) |
+| U3 `isWellFormed()` | Present in workerd 1.20260831.1 |
+| U4 test tooling | **O14 recommendation changed:** `@cloudflare/vitest-pool-workers@0.23.0` is deprecated and its workerd rejects the project's compatibility date; `@cloudflare/vitest-plugin@1.10.2` works (single and cross-script), but bundles its own beta miniflare/workerd and was not tried inside the repository's Vitest projects |
+| U5 two Workers | Local supervised workflow demonstrated; remote deploy order, migrations and "no public URL" unverified |
+
+**Corrections to Revision 2 figures.** (1) Local cursor metrics show index writes are counted in `rowsWritten` and
+`COUNT(*)` reads O(N) rows, so the §R7.8 "~6 rows read per append" holds only for small N; billing equivalence is
+unverified. (2) Cloudflare's limits page is internally inconsistent about the Free per-object storage limit (10 GB vs 1 GB);
+the §R7.8 worst case (1,268 MB) is above 1 GB. (3) Workerd cannot emulate jurisdictions locally.
+
+**Still open (PO):** O6, O6c, O9b, O10b, O12, O13, O14, O15; **O16** and **O17** are recommended and awaiting explicit
+confirmation. TASK-049 must not start before the PO approves storage, the SQLite exception, jurisdiction, test strategy and
+two-Worker operations, and acknowledges gates G1-G3 of the spike report.

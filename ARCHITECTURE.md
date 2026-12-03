@@ -2939,8 +2939,15 @@ in place of Cloudflare KV for research data. That recommendation is **not
 approved**: the technology table in §5, the persistence model in §10, and the
 "no relational DBMS" constraint in §4.2 all continue to describe this
 application as KV-only, which is accurate. Adopting it requires explicit Product
-Owner approval, a compatibility spike (TASK-048a), and a subsequent update to
-those sections. Likewise unapproved or deferred: the future-date policy
+Owner approval and a subsequent update to those sections. The compatibility
+spike (TASK-048a, `docs/architecture/durable-object-compatibility-spike.md`)
+returned **PASS (local feasibility)**: cross-script RPC, real SQLite
+transactions, concurrency, isolation and persistence were demonstrated under
+local workerd in both `npm run dev` and the built application. That proves
+*feasibility only* — nothing was deployed, jurisdiction/PITR/billing/public-URL
+behaviour are unverified, and the production architecture remains KV-only until
+the Product Owner approves the storage, SQLite exception, jurisdiction, test
+dependency and two-Worker operations. Likewise unapproved or deferred: the future-date policy
 (O10b, deferred to TASK-050), atomic capacity enforcement (TASK-049), the
 8 KiB research transport cap and DTOs (TASK-050), and the rejection of a
 normalized Source URL containing a backslash (O16, implemented in the pure
