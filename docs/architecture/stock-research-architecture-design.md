@@ -1,7 +1,9 @@
 # Stock Research — Domain Model and Architecture Design
 
-Status: **Design proposal.** No production code, schema, storage, Worker
-configuration, API, or UI described here exists yet.
+Status: **Design proposal, with one implemented slice.** The shared pure
+domain (fiscal scheduling, current-review/anchor selection, lifecycle,
+validation) was implemented by TASK-048 and is described in Part III. No
+storage, schema, Worker configuration, API, or UI described here exists yet.
 
 ## Document revisions
 
@@ -9,6 +11,7 @@ configuration, API, or UI described here exists yet.
 | --- | --- | --- | --- |
 | **1** | TASK-047 | 2026-12-02 | Original design proposal. Recommended Cloudflare KV (per-symbol history + per-user summary projection) and raised 12 open decisions (O1-O11, O6b). |
 | **2** | TASK-047 follow-up | 2026-12-02 | Resolves O1-O11 against the Product Owner's baseline directions; **replaces the KV recommendation with a SQLite-backed per-user Durable Object** after applying the no-silent-lost-update requirement; corrects the earnings-anchor rule, the byte budget (measured, not estimated), pagination, and the frontend request-lifecycle model. |
+| **2a** | TASK-048 | 2026-12-03 | Implementation notes (§R16). The shared pure domain is **implemented**. Supersedes Revision 2 on three points: resolved-frequency semantics (with explicit-`null` clearing), the pure/versioned summary separation, and the Source URL canonical-byte rule. Persistence, API and UI remain unimplemented and unapproved. |
 
 **Authority rule.** This document has two parts:
 
@@ -45,6 +48,9 @@ alternatives and their rationale.
 | §10 Tests, risks, sequence | **Superseded** | §R13 |
 | §11 Decision register | **Superseded** | §R14 |
 | §12 Acceptance trace | Superseded by §R15 | §R15 |
+| §R2 `ResearchSummary` with `revision` | **Superseded by TASK-048** — pure summary has no revision | §R16.2 |
+| §5.3, §R4.2 T7, §R4.3 `reviewFrequency` rows | **Superseded by TASK-048** — resolved frequency stored per review; explicit `null` clears | §R16.1 |
+| §R10.3 worst-legal payload, §R10.5 "1 byte per code unit" | **Corrected by TASK-048** — a literal `\` in a normalized URL costs 2 bytes | §R16.3 |
 
 **How to read this document.** Every statement is labelled:
 
@@ -1833,6 +1839,11 @@ export function deriveResearchSummary(
 ): ResearchSummary | undefined;
 ```
 
+> **Superseded by TASK-048 (§R16.2).** The sentence below that adds
+> `revision: number` to `ResearchSummary` no longer applies: the implemented
+> `ResearchSummary` is pure and carries **no** revision. A
+> `VersionedResearchSummary` belongs to the later storage/transport boundary.
+
 `ResearchSummary` keeps the Revision 1 shape (§5.4) with `revision: number`
 added and `reviewCount` retained. **Rule:** nothing under `src/lib/shared/`
 imports from `src/lib/server/`, and the shared modules are importable by the
@@ -1956,6 +1967,13 @@ effect at all.
 | T11 | Override outside `1900..2100` | `400 INVALID_REQUEST` | unchanged |
 
 ### R4.3 Three-state field semantics
+
+> **`reviewFrequency` rows superseded by TASK-048 (§R16.1).** The "falls back
+> to the most recent earlier review that declared one" rule, `null` meaning the
+> same as absent, and the dynamic lookup in §5.3 are replaced by *resolved
+> frequency stored on each review*; explicit `null` now **clears** the
+> frequency. The `nextReviewPeriodOverride` row is unchanged. T7 of §R4.2 as
+> originally worded (a frequency lookup) is likewise replaced; see §R16.1.
 
 **Proposed.** Two fields are genuinely three-state. Their encoding differs
 between create and edit, deliberately:
@@ -2811,6 +2829,12 @@ maximal create body including `clientRequestId` and `expectedRevision`:
 | History page, 25 maximal rows | **158,697** (~159 KB) |
 | History page, 25 realistic rows | **12,172** (~12 KB) |
 
+> **Corrected by TASK-048 (§R16.3).** The worst-legal row above assumed the
+> normalized Source URL costs one JSON byte per character. A literal `\`
+> survives `URL.href` in a query or fragment and costs two bytes, which makes a
+> worst-case body **8,197** bytes (over the cap). TASK-048 closes this by
+> rejecting a normalized URL that contains `\` or `"`.
+
 **Conclusion: the baseline O11 limits are compatible with an 8 KiB research
 endpoint limit — but only because §R10.2 rejects the 6-byte classes.** Without
 those rejections the limits would need to drop to roughly
@@ -2872,7 +2896,9 @@ Applying the limit to the raw input (Revision 1's implicit behaviour) would
 have allowed a 2,048-unit CJK URL to become an 18 KB stored value and blow both
 the row budget and the body budget. Because step 5 measures the ASCII
 normalized form, `sourceUrl` costs exactly 1 byte per code unit — which is what
-§R10.3's numbers assume. The UI must show the normalized URL, so a user whose
+§R10.3's numbers assume. *(Corrected by TASK-048, §R16.3: ASCII does not imply
+one JSON byte per character — a backslash in a query or fragment costs two — so
+a normalized URL containing `\` or `"` is now rejected.)* The UI must show the normalized URL, so a user whose
 pasted link is rejected for length sees why.
 
 ### R10.6 Remaining security rules
@@ -3325,3 +3351,193 @@ and O15 are decided and the 048a spike has returned a positive verdict.**
 | Revised task sequence and test strategy documented | §R13.1-§R13.3 |
 | Remaining decisions and blockers explicitly presented | §R14 |
 | No production code, storage schema, Worker configuration, API or UI changed | Only this file, `ARCHITECTURE.md` §35's reference, and the two task files were touched |
+
+---
+
+# Part III — TASK-048 implementation notes (Revision 2a)
+
+**Status: the pure domain below is implemented. Nothing else is.** There is no
+storage, repository, Durable Object, API, UI, or production wiring, and no
+unapproved infrastructure decision (O6, O6c, O12, O15) has been acted on.
+Where this part conflicts with Part II, **this part is authoritative**; the
+original TASK-047 history in Parts I and II is preserved unmodified apart from
+the supersession markers.
+
+## R16. What is implemented, and what changed
+
+### R16.0 Module map (`src/lib/shared/`, pure, client-safe)
+
+| Module | Responsibility |
+| --- | --- |
+| `fiscalPeriod.ts` | `FiscalPeriod`, labels, 1900–2100 bounds, runtime guards, defensive copy |
+| `research.ts` | Domain types (`ResearchReviewCore`, `IdentifiedResearchReview`, `ResearchReviewRecord`, drafts, `ResearchSummary`), limits and capacity/pagination *policy constants*, typed result and error codes |
+| `researchSchedule.ts` | `checkpointOf`, `nextAutomaticReviewPeriod`, `compareFiscalCheckpoints`, `compareOverrideToAutomatic`, `suggestedReviewFrequency` |
+| `researchSummary.ts` | `compareReviewOrder`, `selectCurrentReview`, `selectEarningsAnchor`, `effectiveReviewFrequency`, `deriveResearchSummary(symbol, reviews)` |
+| `researchLifecycle.ts` | `appendReview`, `editCurrentReview` — the single implementation of the lifecycle rules |
+| `researchValidation.ts` | Date, text, URL, fiscal-period, symbol, id, instant, and draft validation with typed results |
+
+Nothing here imports Svelte, SvelteKit, `$lib/server`, KV, SQL, a provider, or
+a clock, and nothing keeps module state. The identity of a review (`id`) and its
+creation instant (`createdAt`) are **injected** by the caller. The only
+existing code reused is `parseStockSymbol` (no second symbol grammar).
+
+### R16.1 Resolved-frequency semantics (supersedes §5.3, §R4.2 T7, §R4.3)
+
+Revision 2 had two rules that cannot both hold: §R4.2 T7 says a backdated
+append must not change the live frequency, while §5.3/§R4.3 define the live
+frequency as the newest review *anywhere in history* that declares one. Example:
+August annual review, November current event-driven review with the frequency
+omitted, then a backdated October quarterly review — the lookup rule would flip
+the live frequency to quarterly.
+
+**Replacement rule.** A review's frequency is **resolved when the review is
+constructed and stored on it**. The **current review alone** is authoritative
+for the live frequency; derivation never searches older reviews.
+
+| Situation | Resolved frequency stored on the new review |
+| --- | --- |
+| Append, field **omitted** | The chronological predecessor's resolved frequency (the previous current review for a new current review; the immediately preceding review for a backdated one). None if there is no predecessor |
+| Append, field **`null`** | None — explicitly cleared |
+| Append, a value | That value |
+| Edit current | The draft **must** state `null` or a value (the UI echoes the existing value to preserve it). Omission is rejected as `REQUIRED` |
+| Edit demotes the current review | The newly current review supplies its own stored frequency; the edited review keeps its own |
+
+**Clarification recorded (proposed in TASK-048 §5, implemented):** explicit
+`null` **clears** the frequency and is distinct from omission (which inherits).
+This replaces Revision 2's "`null` is the same as absent, falling back to the
+last declared frequency". It also applies to `POST`, not only `PUT`. No binding
+requirement conflicts with it. Because a stored value is already resolved, no
+review ever depends on another review's frequency, so editing one review cannot
+silently change another.
+
+Thesis-based frequency suggestions remain input assistance only
+(`suggestedReviewFrequency`); no domain function applies them.
+
+### R16.2 Pure summary, versioned summary later (supersedes §R2's `revision` field)
+
+`ResearchSummary` is pure domain information and has **no** `revision`.
+`deriveResearchSummary(symbol, reviews)` returns `undefined` for an empty
+history and never fabricates a revision. A `VersionedResearchSummary`
+(`ResearchSummary` plus the storage revision) is a storage/transport concern for
+TASK-049/050. Business plan snapshots (`effectivePlannedPeriod`) are domain data
+on `ResearchReviewRecord` and are unrelated to storage revision metadata.
+
+Summary fields: `symbol`, `thesisStatus`, `reviewFrequency?`,
+`lastFundamentalReviewDate`, `lastReviewedEarningsPeriod?` (the anchor, original
+stored label), `nextReviewPeriod?`, `nextReviewPeriodSource?`
+(`'automatic' | 'override'`), `currentReviewId`, `reviewCount`. The caller must
+supply the **complete** history; a paginated subset yields a wrong summary.
+
+### R16.3 Source URL canonical byte cost (corrects §R10.3, §R10.5)
+
+Measured with `JSON.stringify` + `TextEncoder` (Node 24): `URL.href` is always
+ASCII, **but** a literal `\` survives normalization in a query or fragment
+(`https://a.com/#\` stays `…#\`) and costs **two** JSON bytes. A 2,048-character
+backslash fragment therefore costs 4,083 bytes, and a maximal create body
+(3-byte BMP Monitoring Focus and Comment plus that URL) measures **8,197 bytes —
+five over the 8 KiB cap**. §R10.3's "worst legal 6,167 with 2,025 B headroom"
+did not hold for that input.
+
+**Implemented rule (needs Product Owner confirmation — see R16.7):** after
+normalization, a Source URL containing `\` or `"` is rejected
+(`URL_UNSAFE_CHARACTER`). `"` cannot occur in a normalized href; `\` essentially
+never occurs in real URLs (the encoded `%5C` is accepted; a backslash in the
+*path* is already normalized to `/`). With that rule every accepted URL costs
+exactly one byte per character plus the two quotes (asserted over a sweep of
+awkward URLs), and the worst legal body is **6,164 bytes** with the
+representative create body (2,028 B headroom).
+
+Measured representative create body (all fields, UUID `clientRequestId`,
+7-digit `expectedRevision`; the real DTO is TASK-050):
+
+| Content | Bytes | Fits 4,096 | Fits 8,192 |
+| --- | --- | --- | --- |
+| Empty free text (fixed overhead) | 366 | yes | yes |
+| ASCII maximal (250 / 1,000 / 2,048) | 3,664 | yes | yes |
+| `"`, `\`, `ÿ`, or astral pairs (2 B per unit) | > 4,096 | no | yes |
+| BMP U+0800–U+FFFF text (3 B per unit), ASCII URL | 6,164 | no | yes |
+| Same, with a backslash fragment URL (**now rejected**) | 8,197 | no | **no** |
+| Lone surrogates or C0 controls (**rejected**) | 9,914 | no | no |
+
+Tests that must await the DTO/route contract (TASK-050): an exactly 8,192-byte
+body accepted and 8,193 rejected with `413`; the 4,096/4,097 pair on an existing
+endpoint unchanged; and the documented fact that a non-canonical escaped
+encoding of a small value is subject to the raw byte cap. No request-body limit
+was changed.
+
+### R16.4 Validation behavior (exact)
+
+* **Order for free text:** type check → (URL only) raw-length guard of 8,192 →
+  scan the **raw** value for lone surrogates and controls → (comment only) CR and
+  CRLF → LF *before* the scan → trim → measure → store. Scanning precedes
+  trimming because `trim()` strips `\t \n \v \f \r` and would hide edge controls.
+* **Rejected:** lone surrogates; C0 (U+0000–U+001F), DEL, C1 (U+0080–U+009F),
+  **including TAB**. LF is allowed only in the comment.
+* **Lengths** are UTF-16 code units after normalization and trimming: Monitoring
+  Focus 250, Comment 1,000, Source URL 2,048 **after `URL.href`**. No NFC/NFKC
+  normalization; no HTML interpretation.
+* **Absence:** `undefined`, `null`, or text that is empty after trimming all
+  normalize to an absent value.
+* **Source URL:** absolute `http`/`https` only, no credentials (`user@`, `:pw@`),
+  never fetched; the stored value is the normalized href, never the raw input.
+  The 8,192-character raw guard equals the future transport cap and exists only
+  to keep this pure validator bounded.
+* **Review date:** strict `YYYY-MM-DD`, real calendar date (1900/2100 are not
+  leap years, 2000 is), 1900–2100, pure string arithmetic, no `Date`.
+* **Caller-supplied identity:** `id` is 1–64 characters of `[A-Za-z0-9_-]`;
+  `createdAt` must be the canonical `toISOString()` form so string comparison is
+  chronological.
+* **Future dates (O10b) are deliberately not checked here.** They depend on a
+  clock. The proposed (still **unapproved**) rule is: reject `reviewedAt` after
+  `todayUTC + 1 day` using the server clock only; authoritative enforcement is
+  deferred to TASK-050, where the clock is injected into the application service.
+* **Capacity** (200 reviews/symbol, 1,000 symbols/user, page 20/max 25) exists
+  only as policy constants. Atomic enforcement is TASK-049; the pure lifecycle
+  does **not** enforce or simulate it.
+
+### R16.5 Lifecycle, overrides and snapshots (as implemented)
+
+* `appendReview` and `editCurrentReview` are the one implementation of §R4.2
+  T1–T11 with the frequency correction above. The future transactional store and
+  the client preview must call them rather than duplicate the rules.
+* **New current review, override omitted:** EARNINGS clears the previous override
+  (T1); EVENT_DRIVEN inherits it only if the resolved frequency is unchanged
+  (T2), otherwise clears it (T3). Explicit period sets; explicit `null` clears.
+* **Non-current append:** never changes the current review's thesis, frequency or
+  override; its own explicit override is retained as history only. It may
+  advance the anchor and therefore recompute an *automatic* live plan (§R3.2d).
+* **Edit current:** only the current review may be edited; `id` and `createdAt`
+  are preserved; both `reviewFrequency` and `nextReviewPeriodOverride` must be
+  stated explicitly (`null` or a value). Anything else is `REVIEW_NOT_CURRENT` /
+  `REVIEW_NOT_FOUND`.
+* **Overrides** at the same or an earlier checkpoint than the automatic result
+  are valid; `compareOverrideToAutomatic` classifies them for a future warning.
+* **Snapshots:** `effectivePlannedPeriod` on the appended or corrected review is
+  the live plan immediately after that mutation (for a backdated append: derived
+  from the unchanged current review). No other review's snapshot is ever
+  rewritten, and snapshots are never read by scheduling or summary derivation.
+* Existing reviews are returned by reference; inputs are never mutated; results
+  carry no storage metadata.
+
+### R16.6 Information a later detail endpoint needs to preview a correction
+
+A correction of the current review can change which review is current (editing
+`reviewedAt`) and the earnings anchor (editing `reviewType` or `reportingPeriod`).
+Both are re-derived by running the shared functions over the history with the
+draft applied, which needs the **complete** history of the symbol reduced to
+`id`, `createdAt`, `reviewedAt`, `reviewType`, `reportingPeriod`, `thesisStatus`,
+`reviewFrequency`, `nextReviewPeriodOverride` (free text is not required). A
+server may instead return two derived alternatives computed over the history
+**without** the current review: the review that becomes current if it is demoted
+(`selectCurrentReview(rest)`) and the anchor that remains if it stops
+contributing (`selectEarningsAnchor(rest)`). A loaded history *page* is never
+sufficient. No endpoint or transport shape is decided here.
+
+### R16.7 Decisions still requiring the Product Owner
+
+| # | Decision | State |
+| --- | --- | --- |
+| O10b | Future-date tolerance (`todayUTC + 1 day`) | Open; deferred to TASK-050 |
+| **O16** | Reject a normalized Source URL containing `\` (implemented to keep every accepted payload within 8 KiB) versus raising the research cap by a few hundred bytes, or counting the URL limit in canonical JSON bytes | **New.** Implemented as the least invasive option; confirm or choose an alternative before TASK-050 |
+| **O17** | Explicit `null` clears the frequency; `PUT` must state frequency and override explicitly | Implemented as the task's proposed clarification; confirm |
+| O6, O6c, O9b, O12, O13, O14, O15 | Persistence and infrastructure decisions | Unchanged, still open; **not** acted on |

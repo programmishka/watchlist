@@ -2884,28 +2884,69 @@ The core architectural principles are:
 
 ---
 
-## 35. Planned Capability: Stock Research (design only, not implemented)
+## 35. Stock Research (shared pure domain implemented; everything else proposed)
 
 TASK-047 produced a design proposal for a qualitative Stock Research
 capability (documented fundamental reviews, fiscal-period review scheduling,
-and a research overview alongside the existing Valuation workspace). Its
-TASK-047 follow-up revised that proposal (Revision 2). See
-`docs/architecture/stock-research-architecture-design.md`, whose Part II is the
-current proposal and whose Part I is preserved as the original record.
+and a research overview alongside the existing Valuation workspace), and its
+follow-up revised that proposal (Revision 2). See
+`docs/architecture/stock-research-architecture-design.md`: Part II is the
+revised proposal, Part I the original record, and Part III the TASK-048
+implementation notes, which are authoritative where they differ.
 
-Nothing in that document is implemented. No research domain model, repository,
-storage schema, API endpoint, or UI exists in this application.
+### 35.1 Implemented (TASK-048): the shared pure domain
 
-In particular, the revised proposal recommends a **new storage primitive** (a
+TASK-048 implemented only the pure, deterministic, client-safe domain under
+`src/lib/shared/`:
+
+* `fiscalPeriod.ts` — fiscal period vocabulary and runtime guards;
+* `research.ts` — domain types, limits, typed results and error codes;
+* `researchSchedule.ts` — fixed-checkpoint scheduling
+  (`nextAutomaticReviewPeriod`) and the override-comparison helper;
+* `researchSummary.ts` — current-review and earnings-anchor selection and
+  `deriveResearchSummary(symbol, reviews)`;
+* `researchLifecycle.ts` — `appendReview` and `editCurrentReview`;
+* `researchValidation.ts` — date, free-text, Source URL and draft validation.
+
+Boundaries that hold today:
+
+* The modules import no Svelte, SvelteKit, server-only module, KV, SQL, provider,
+  or clock, and keep no module state. Identity (`id`) and the creation instant
+  (`createdAt`) are injected by the caller.
+* Research identity is the authenticated user plus a canonical stock symbol
+  (reusing `parseStockSymbol`); a review holds no Watchlist ID, price, currency,
+  Target Price, investment factor or savings amount. The pure modules do not
+  enforce identity; that belongs to later layers.
+* Scheduling uses fixed fiscal checkpoints, never elapsed calendar time. The
+  current review and the earnings anchor are two independent selections; a
+  review's frequency is resolved when it is constructed and stored on it, and
+  only the current review is authoritative for the live frequency. Explicit
+  `null` clears a frequency; omission inherits.
+* `ResearchSummary` is pure and carries no storage revision.
+* This shared implementation follows the `stockSymbol.ts` / `targetPrice.ts`
+  precedent of one client-safe module used by both server and browser. It
+  introduces no investment calculation and does not touch Valuation.
+* Nothing is wired into a production path: no repository, API route, UI, Worker
+  configuration, or dependency was added, and existing Valuation behavior,
+  Watchlist/Target Price persistence, and data are unchanged.
+
+### 35.2 Still proposed — not implemented and not accepted architecture
+
+No research repository, storage schema, API endpoint, or UI exists in this
+application. The revised proposal recommends a **new storage primitive** (a
 SQLite-backed Durable Object per authenticated user, in a second Worker script)
 in place of Cloudflare KV for research data. That recommendation is **not
-approved and not accepted architecture**: the technology table in §5, the
-persistence model in §10, and the "no relational DBMS" constraint in §4.2 all
-continue to describe this application as KV-only, which is accurate. Adopting
-the proposal would require explicit Product Owner approval, a compatibility
-spike, and a subsequent update to those sections. The existing Watchlist and
-Target Price KV repositories are unaffected by the proposal either way, and no
-migration of existing data is proposed.
+approved**: the technology table in §5, the persistence model in §10, and the
+"no relational DBMS" constraint in §4.2 all continue to describe this
+application as KV-only, which is accurate. Adopting it requires explicit Product
+Owner approval, a compatibility spike (TASK-048a), and a subsequent update to
+those sections. Likewise unapproved or deferred: the future-date policy
+(O10b, deferred to TASK-050), atomic capacity enforcement (TASK-049), the
+8 KiB research transport cap and DTOs (TASK-050), and the rejection of a
+normalized Source URL containing a backslash (O16, implemented in the pure
+validator and awaiting confirmation). The existing Watchlist and Target Price
+KV repositories are unaffected either way, and no migration of existing data is
+proposed.
 
-Every section of this document above continues to describe the complete
-current architecture.
+Sections 1–34 above continue to describe the complete wired application
+architecture; the research domain in §35.1 is not yet connected to it.
