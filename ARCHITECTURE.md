@@ -2955,5 +2955,40 @@ validator and awaiting confirmation). The existing Watchlist and Target Price
 KV repositories are unaffected either way, and no migration of existing data is
 proposed.
 
+TASK-048b (`docs/architecture/durable-object-remote-operational-verification.md`) extended that
+spike without any remote action and returned **CONDITIONAL**. Established locally only: the
+`@cloudflare/vitest-plugin@1.10.2` test tooling works alongside the existing Vitest setup, a
+maintained-counter append costs a constant number of SQL rows, and an atomic storage-budget admission
+check is feasible. Remote deployment, private access to the storage Worker, plan entitlements,
+EU jurisdiction, billing equivalence and point-in-time recovery remain **unverified and proposed**; a
+500 MB per-user technical storage budget is a proposal, not an approved rule. The architecture above is
+unchanged: it remains KV-only and TASK-049 requires explicit PO release.
+
+TASK-048b continuation (2026-12-11, report Part B) executed the authorized remote steps on two
+temporary Free-plan Workers and recorded Product Owner decisions O6, O6c, O14, O15, O16 and O17 as
+**approved**, O12 as **EU preferred (condition met on this account; final confirmation outstanding)**,
+and a **500,000,000-byte per-user Durable Object storage budget** with atomic admission and no automatic
+deletion. Verified remotely: ordered deployment with a SQLite migration, cross-script RPC, compatible
+redeployment, 30/30 transactional correctness repetitions, `jurisdiction('eu')` accepted with stable and
+distinct IDs, SQL counters identical to local, and the storage Worker returning the platform's error 1042
+(as for a nonexistent Worker) on its workers.dev and short preview URL. Still unverified: PITR restoration,
+billing equivalence, the per-object 1 GB vs 10 GB limit, and cleanup of the temporary Workers. §4.2, §5 and
+§10 are **not** changed by this task and continue to describe the KV-only application; they will be updated
+when TASK-049 is released. Verdict remains **CONDITIONAL**.
+
+TASK-048b final phase (2026-12-11, report Part C): the Product Owner approved **EU** as the final
+production jurisdiction for Research Durable Objects (`jurisdiction("eu")` exclusively, no silent
+fallback to the default namespace; any later change requires an explicit migration strategy). The
+500,000,000-byte per-user storage budget and atomically maintained counters are retained, with the
+conservative 1 GB per-object planning ceiling (the 1 GB vs 10 GB documentation discrepancy remains
+unresolved and is accepted under that policy). Logical data size (application-computed, decides
+storage-neutral/reducing corrections) is distinct from physical `databaseSize` (page-granular, index
+and overhead included, transaction-consistent). The approved PITR experiment succeeded on a synthetic
+object (restore to a bookmark rewinds records, revisions and counters consistently; retry keys issued after
+the bookmark are forgotten). Both temporary Workers were deleted and verified unreachable. Verdict:
+**CONDITIONAL** with residual limitations listed in the report (§28): billing equivalence and dashboard
+usage unverified, residency is a documented guarantee only. Sections 4.2, 5 and 10 still describe the
+KV-only application; they change when TASK-049 is released, which has **not** happened.
+
 Sections 1–34 above continue to describe the complete wired application
 architecture; the research domain in §35.1 is not yet connected to it.

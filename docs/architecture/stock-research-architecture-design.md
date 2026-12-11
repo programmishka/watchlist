@@ -3577,3 +3577,29 @@ the §R7.8 worst case (1,268 MB) is above 1 GB. (3) Workerd cannot emulate juris
 **Still open (PO):** O6, O6c, O9b, O10b, O12, O13, O14, O15; **O16** and **O17** are recommended and awaiting explicit
 confirmation. TASK-049 must not start before the PO approves storage, the SQLite exception, jurisdiction, test strategy and
 two-Worker operations, and acknowledges gates G1-G3 of the spike report.
+
+### Part IV — TASK-048b operational verification (partial; supersession notes)
+
+Report: `docs/architecture/durable-object-remote-operational-verification.md` (verdict **CONDITIONAL**; no remote action was taken).
+
+- **Experimentally established (local, isolated copy of the repository):** `@cloudflare/vitest-plugin@1.10.2` coexists with the project's Vitest 4.1.11 setup, runs single-Worker and cross-script real-SQLite tests repeatably (10/10 each) and leaves existing test discovery unchanged (48 files / 1,187 tests). Local append cost with a maintained counter is 4 rows read / 5 rows written; with `COUNT(*)` it is N+~4 read. `databaseSize` updates inside a transaction and rolls back with it, so an atomic size-budget admission check is feasible.
+- **Supersedes** §R7.8's "~6 rows read per append" (use maintained counters) and the unqualified 10 GB per-object assumption (the limits FAQ states 1 GB on Free; keep 1 GB as the planning ceiling). The 1,000 × 200 cap worst case (~1.27 GB) exceeds that ceiling, so a technical storage budget (proposed 500 MB, **not** an approved rule) is needed in addition to the business caps.
+- **Still not established:** account entitlements (G1), EU jurisdiction (G2), remote deployment and private-access evidence (G3/G7), remote/billing measurements (G4), PITR (G6). These are **proposed architecture, not facts**, until the PO approves and runs the remote steps.
+- O6, O6c, O12, O14-O17 remain recommendations awaiting explicit PO confirmation; TASK-049 must not start.
+
+### Part V — TASK-048b continuation: PO decisions and remote results (2026-12-11)
+
+Authoritative detail: `docs/architecture/durable-object-remote-operational-verification.md` Part B (still **CONDITIONAL**).
+
+- **Decisions recorded as approved:** O6, O6c (Watchlists and Target Prices stay in KV; no migration), O14 (`@cloudflare/vitest-plugin@1.10.2`), O15, O16, O17, a 500,000,000-byte per-user DO storage budget (atomic, never auto-deleting; storage-neutral/reducing corrections must stay possible) and atomically maintained counters (no independent mutable projection). **O12:** EU preferred; condition met on the Free account; final confirmation still required before any production Research write. O10b and O13 remain open.
+- **Remote facts (supersede the "unverified" statements in Part III/IV):** two-Worker ordered deployment, cross-script RPC, compatible redeployment, 30/30 correctness repetitions, EU namespace acceptance, remote SQL counters equal to local, and atomic size-budget admission all verified on Free. Worker-level private access shows the platform error 1042 for the storage Worker's workers.dev/short preview URLs.
+- **Still not facts:** PITR restoration, billing equivalence of counters, the per-object 1 GB vs 10 GB limit (1 GB remains the planning ceiling), and cleanup.
+
+### Part VI — TASK-048b final phase (2026-12-11)
+
+Authoritative detail: `docs/architecture/durable-object-remote-operational-verification.md` Part C (verdict **CONDITIONAL**).
+
+- **O12 decided:** EU jurisdiction is the final production jurisdiction; production Research Durable Objects use `jurisdiction("eu")` exclusively with no fallback to the default namespace; changing it later needs an explicit migration strategy (a different jurisdiction is a different, empty object). Local development is the only place the default namespace may be used, through an explicit dev-only switch.
+- **Storage rules retained:** 500,000,000-byte budget; 1 GB planning ceiling (discrepancy accepted); atomic maintained counters. Storage-neutral and reducing corrections must stay possible: decide by **logical** size delta; use physical `databaseSize` as the budget gate for growth only.
+- **PITR verified experimentally** (Free account, synthetic object): restore to a `getCurrentBookmark()` bookmark returned records, revisions and counters to the earlier consistent state, writes resumed, and an unrelated object was unaffected. Post-bookmark retry keys are forgotten and revisions move backwards. Time-based bookmarks failed with "no history" and the undo path and 30-day retention are untested; recovery stays an operator-only procedure.
+- **Resources:** temporary Workers deleted and verified unreachable (platform error 1042). Residual limitations (billing equivalence, dashboard usage, residency as documented guarantee only) are listed in report §28. TASK-049 is not released.

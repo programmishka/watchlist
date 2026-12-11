@@ -789,3 +789,761 @@ it('cross-script RPC to a DO living in another Worker, real SQLite', async () =>
 -			adapter: adapter()
 +			adapter: adapter({ platformProxy: { persist: { path: '/tmp/spike-state/app' } } })
 ```
+
+## TASK-048b addendum — additional fixtures (isolated temp copy `/tmp/spike48b/repo`)
+
+Added by TASK-048b; the TASK-048a sections above are unchanged. Extract the 048a files with a small script that reads the `### \`path\`` headings, then add these. Paths are relative to the temporary repository copy (made with `tar --exclude=node_modules --exclude=.svelte-kit --exclude=.wrangler --exclude=.git`; then `npm ci && npm i -D --save-exact @cloudflare/vitest-plugin@1.10.2`). None of this exists in the real repository.
+
+### `spike-48b/store/wrangler.jsonc`
+
+```jsonc
+{
+	"name": "watchlist-spike-research-store",
+	"main": "src/worker.ts",
+	"compatibility_date": "2026-09-03",
+	"workers_dev": false,
+	"preview_urls": false,
+	"durable_objects": {
+		"bindings": [
+			{ "name": "SPIKE_STORE", "class_name": "SpikeStore" },
+			{ "name": "MEASURE_STORE", "class_name": "MeasureStore" }
+		]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["SpikeStore", "MeasureStore"] }]
+}
+```
+
+### `spike-48b/store/src/measure.ts`
+
+```ts
+/** TASK-048b measurement fixture. Synthetic. NOT the Research schema. */
+import { DurableObject } from 'cloudflare:workers';
+
+export interface Metrics { rowsRead: number; rowsWritten: number }
+const add = (m: Metrics, c: SqlStorageCursor<Record<string, SqlStorageValue>>) => {
+	c.toArray();
+	m.rowsRead += c.rowsRead;
+	m.rowsWritten += c.rowsWritten;
+};
+
+export class MeasureStore extends DurableObject<Env> {
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		ctx.blockConcurrencyWhile(async () => {
+			ctx.storage.sql.exec(`
+				CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+				INSERT OR IGNORE INTO meta (key, value) VALUES ('revision','0');
+				CREATE TABLE IF NOT EXISTS review (
+					id TEXT PRIMARY KEY,
+					symbol TEXT NOT NULL,
+					seq INTEGER NOT NULL,
+					body TEXT NOT NULL,
+					revision INTEGER NOT NULL
+				);
+				CREATE UNIQUE INDEX IF NOT EXISTS review_symbol_seq ON review (symbol, seq);
+				CREATE TABLE IF NOT EXISTS symbol_summary (
+					symbol TEXT PRIMARY KEY,
+					review_count INTEGER NOT NULL,
+					latest_id TEXT NOT NULL
+				);
+				CREATE TABLE IF NOT EXISTS user_counter (id INTEGER PRIMARY KEY CHECK (id=1), symbols INTEGER NOT NULL);
+				INSERT OR IGNORE INTO user_counter (id, symbols) VALUES (1,0);
+			`);
+		});
+	}
+
+	/** Bulk seed (one transaction); returns metrics for the seeding itself and size. */
+	seed(symbols: number, reviewsPerSymbol: number, bodyBytes: number): Record<string, number> {
+		const sql = this.ctx.storage.sql;
+		const m: Metrics = { rowsRead: 0, rowsWritten: 0 };
+		const body = 'é'.repeat(Math.floor(bodyBytes / 2)); // 2-byte UTF-8 chars: worst-ish text encoding
+		this.ctx.storage.transactionSync(() => {
+			for (let s = 0; s < symbols; s++) {
+				const symbol = `SYM${String(s).padStart(4, '0')}`;
+				let last = '';
+				for (let q = 1; q <= reviewsPerSymbol; q++) {
+					last = `${symbol}-${q}`;
+					add(m, sql.exec('INSERT INTO review (id,symbol,seq,body,revision) VALUES (?,?,?,?,?)', last, symbol, q, body, 1));
+				}
+				add(m, sql.exec('INSERT INTO symbol_summary (symbol,review_count,latest_id) VALUES (?,?,?)', symbol, reviewsPerSymbol, last));
+			}
+			add(m, sql.exec('UPDATE user_counter SET symbols = ? WHERE id=1', symbols));
+		});
+		return { ...m, databaseSize: sql.databaseSize };
+	}
+
+	/** Append variant A: COUNT(*) over the symbol's reviews (indexed range) to derive seq & summary. */
+	appendCount(symbol: string, bodyBytes: number): Metrics & { databaseSize: number } {
+		return this.append(symbol, bodyBytes, 'count');
+	}
+	/** Append variant B: transactionally maintained counter in symbol_summary. */
+	appendCounter(symbol: string, bodyBytes: number): Metrics & { databaseSize: number } {
+		return this.append(symbol, bodyBytes, 'counter');
+	}
+	private append(symbol: string, bodyBytes: number, mode: 'count' | 'counter') {
+		const sql = this.ctx.storage.sql;
+		const m: Metrics = { rowsRead: 0, rowsWritten: 0 };
+		this.ctx.storage.transactionSync(() => {
+			const rev = sql.exec(`SELECT value FROM meta WHERE key='revision'`);
+			const next = Number(rev.one().value) + 1;
+			add(m, rev);
+			add(m, sql.exec(`UPDATE meta SET value=? WHERE key='revision'`, String(next)));
+			let count: number;
+			if (mode === 'count') {
+				const c = sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM review WHERE symbol = ?', symbol);
+				count = c.one().n;
+				m.rowsRead += c.rowsRead;
+			} else {
+				const c = sql.exec<{ review_count: number }>('SELECT review_count FROM symbol_summary WHERE symbol = ?', symbol);
+				const r = c.toArray()[0];
+				m.rowsRead += c.rowsRead;
+				count = r ? r.review_count : 0;
+			}
+			const id = `${symbol}-${count + 1}-${next}`;
+			add(m, sql.exec('INSERT INTO review (id,symbol,seq,body,revision) VALUES (?,?,?,?,?)', id, symbol, count + 1, 'é'.repeat(bodyBytes / 2), next));
+			add(m, sql.exec(
+				`INSERT INTO symbol_summary (symbol,review_count,latest_id) VALUES (?,?,?)
+				 ON CONFLICT(symbol) DO UPDATE SET review_count = review_count + 1, latest_id = excluded.latest_id`,
+				symbol, count + 1, id));
+		});
+		return { ...m, databaseSize: sql.databaseSize };
+	}
+	editLatest(symbol: string): Metrics {
+		const sql = this.ctx.storage.sql;
+		const m: Metrics = { rowsRead: 0, rowsWritten: 0 };
+		this.ctx.storage.transactionSync(() => {
+			const l = sql.exec<{ latest_id: string }>('SELECT latest_id FROM symbol_summary WHERE symbol=?', symbol);
+			const id = l.one().latest_id;
+			add(m, l);
+			add(m, sql.exec('UPDATE review SET body = ?, revision = revision + 1 WHERE id = ?', 'e'.repeat(200), id));
+		});
+		return m;
+	}
+	summaryRead(limit: number): Metrics & { returned: number } {
+		const c = this.ctx.storage.sql.exec('SELECT symbol, review_count, latest_id FROM symbol_summary ORDER BY symbol LIMIT ?', limit);
+		const rows = c.toArray();
+		return { rowsRead: c.rowsRead, rowsWritten: c.rowsWritten, returned: rows.length };
+	}
+	historyPage(symbol: string, beforeSeq: number, limit: number): Metrics & { returned: number } {
+		const c = this.ctx.storage.sql.exec('SELECT id, seq, body FROM review WHERE symbol = ? AND seq < ? ORDER BY seq DESC LIMIT ?', symbol, beforeSeq, limit);
+		const rows = c.toArray();
+		return { rowsRead: c.rowsRead, rowsWritten: c.rowsWritten, returned: rows.length };
+	}
+	countAll(): Metrics & { n: number } {
+		const c = this.ctx.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM review');
+		const n = c.one().n;
+		return { rowsRead: c.rowsRead, rowsWritten: c.rowsWritten, n };
+	}
+	countSymbolsViaSummary(): Metrics & { n: number } {
+		const c = this.ctx.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM symbol_summary');
+		const n = c.one().n;
+		return { rowsRead: c.rowsRead, rowsWritten: c.rowsWritten, n };
+	}
+	/** Size semantics probe: databaseSize vs actual page_count*page_size, and effect of uncommitted growth. */
+	sizeProbe(): Record<string, number> {
+		const sql = this.ctx.storage.sql;
+		const out: Record<string, number> = { databaseSize: sql.databaseSize };
+		try {
+			const pc = sql.exec<{ page_count: number }>('PRAGMA page_count').one().page_count;
+			const ps = sql.exec<{ page_size: number }>('PRAGMA page_size').one().page_size;
+			out.pageCount = pc; out.pageSize = ps; out.pageCountTimesSize = pc * ps;
+		} catch (e) { out.pragmaError = 1; }
+		const before = sql.databaseSize;
+		let inside = 0;
+		try {
+			this.ctx.storage.transactionSync(() => {
+				for (let i = 0; i < 200; i++) sql.exec('INSERT INTO review (id,symbol,seq,body,revision) VALUES (?,?,?,?,1)', `probe-${i}`, 'PROBE', i, 'x'.repeat(2000));
+				inside = sql.databaseSize;
+				throw new Error('rollback probe');
+			});
+		} catch { /* expected */ }
+		out.sizeBeforeTxn = before; out.sizeInsideTxnAfter200Inserts = inside; out.sizeAfterRollback = sql.databaseSize;
+		return out;
+	}
+	/** Atomic admission experiment: reject append if databaseSize + estimated bytes exceeds budget. */
+	appendWithSizeBudget(symbol: string, bodyBytes: number, budgetBytes: number): { ok: boolean; sizeBefore: number; sizeAfter: number } {
+		const sql = this.ctx.storage.sql;
+		let result = { ok: true, sizeBefore: 0, sizeAfter: 0 };
+		this.ctx.storage.transactionSync(() => {
+			result.sizeBefore = sql.databaseSize;
+			if (sql.databaseSize + bodyBytes * 2 > budgetBytes) { result.ok = false; return; }
+			const id = crypto.randomUUID();
+			sql.exec('INSERT INTO review (id,symbol,seq,body,revision) VALUES (?,?,?,?,1)', id, symbol, Date.now() + Math.floor(Math.random()*1e6), 'é'.repeat(bodyBytes / 2));
+			result.sizeAfter = sql.databaseSize;
+		});
+		return result;
+	}
+
+	/** Boundary behaviour: a storage-reducing correction (shorter body) is still allowed when full. */
+	shrinkOne(): { updated: number; sizeBefore: number; sizeAfter: number } {
+		const sql = this.ctx.storage.sql;
+		const sizeBefore = sql.databaseSize;
+		const row = sql.exec<{ id: string }>("SELECT id FROM review WHERE symbol = 'B' LIMIT 1").toArray()[0];
+		let updated = 0;
+		if (row) updated = sql.exec("UPDATE review SET body = 'x' WHERE id = ?", row.id).rowsWritten;
+		return { updated, sizeBefore, sizeAfter: sql.databaseSize };
+	}
+}
+```
+
+### `vitest.research-store.config.ts`
+
+```ts
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { defineConfig } from 'vitest/config';
+export default defineConfig({
+	plugins: [cloudflareTest({ wrangler: { configPath: './spike-48b/store/wrangler.jsonc' } })],
+	test: { include: ['tests/integration/**/*.test.ts'], expect: { requireAssertions: true } }
+});
+```
+
+### `tests/integration/store.test.ts`
+
+```ts
+import { env } from 'cloudflare:workers';
+import { runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import type { SpikeStore } from '../../spike-48b/store/src/worker';
+import type { MeasureStore } from '../../spike-48b/store/src/measure';
+
+const e = env as unknown as {
+	SPIKE_STORE: DurableObjectNamespace<SpikeStore>;
+	MEASURE_STORE: DurableObjectNamespace<MeasureStore>;
+};
+const stubFor = (name: string) => e.SPIKE_STORE.get(e.SPIKE_STORE.idFromName(name));
+let n = 0;
+const fresh = () => `s48b-${Date.now()}-${n++}`;
+
+describe('real SQLite DO (task 048b, synthetic)', () => {
+	it('exactly one conflicting edit succeeds; independent appends both survive', async () => {
+		for (let i = 0; i < 20; i++) {
+			const s = stubFor(fresh());
+			const a = await s.append({ content: 'base' });
+			if (!a.ok) throw new Error('append failed');
+			const [r1, r2, p1, p2] = await Promise.all([
+				s.edit({ id: a.value.id, expectedRevision: a.value.revision, content: 'A', delayMs: 5 }),
+				s.edit({ id: a.value.id, expectedRevision: a.value.revision, content: 'B', delayMs: 5 }),
+				s.append({ content: 'ind1', delayMs: 2 }),
+				s.append({ content: 'ind2', delayMs: 3 })
+			]);
+			expect([r1.ok, r2.ok].filter(Boolean)).toHaveLength(1);
+			expect(p1.ok && p2.ok).toBe(true);
+			const snap = await s.read();
+			expect(snap.records).toHaveLength(3);
+			expect(snap.revision).toBe(4);
+			expect(snap.consistent).toBe(true);
+		}
+	});
+	it('rollback, retry key and isolation', async () => {
+		const s = stubFor(fresh());
+		await s.append({ content: 'keep', key: 'K1' });
+		const before = await s.read();
+		await runInDurableObject(s, async (i: SpikeStore) => {
+			await expect(i.append({ content: 'x', fault: 'throw-after-writes' })).rejects.toThrow();
+		});
+		expect(await s.read()).toEqual(before);
+		expect(await s.append({ content: 'other', key: 'K1' })).toEqual({ ok: false, code: 'RETRY_KEY_REUSED' });
+		expect((await stubFor(fresh()).read()).records).toHaveLength(0);
+	});
+	it('size probe: databaseSize semantics', async () => {
+		const m = e.MEASURE_STORE.get(e.MEASURE_STORE.idFromName(fresh()));
+		await m.seed(5, 10, 1000);
+		const probe = await m.sizeProbe();
+		console.log('SIZEPROBE', JSON.stringify(probe));
+		expect(probe.databaseSize).toBeGreaterThan(0);
+	});
+	it('measurements', async () => {
+		const out: Record<string, unknown> = {};
+		for (const [symbols, per] of [[1, 10], [1, 200], [100, 20]] as const) {
+			const m = e.MEASURE_STORE.get(e.MEASURE_STORE.idFromName(fresh()));
+			const seeded = await m.seed(symbols, per, 4000);
+			const key = `${symbols}x${per}`;
+			out[key] = {
+				seeded,
+				appendCount: await m.appendCount('SYM0000', 4000),
+				appendCounter: await m.appendCounter('SYM0000', 4000),
+				edit: await m.editLatest('SYM0000'),
+				summary: await m.summaryRead(100),
+				history20: await m.historyPage('SYM0000', 1_000_000, 20),
+				countAll: await m.countAll(),
+				countSymbols: await m.countSymbolsViaSummary()
+			};
+		}
+		console.log('MEASURE', JSON.stringify(out, null, 1));
+		expect(Object.keys(out)).toHaveLength(3);
+	});
+	it('atomic size-budget admission rejects without partial write', async () => {
+		const m = e.MEASURE_STORE.get(e.MEASURE_STORE.idFromName(fresh()));
+		const budget = 400_000;
+		const results = await Promise.all(Array.from({ length: 40 }, () => m.appendWithSizeBudget('B', 20_000, budget)));
+		const ok = results.filter((r) => r.ok).length;
+		const probe = await m.sizeProbe();
+		console.log('BUDGET', JSON.stringify({ ok, rejected: 40 - ok, finalSize: probe.databaseSize, budget }));
+		expect(ok).toBeGreaterThan(0);
+		expect(ok).toBeLessThan(40);
+	});
+});
+```
+
+### `spike-48b/scripts/deploy-ordered.mjs`
+
+```js
+// Proposed `npm run deploy` shape: deploy storage Worker first; run app deploy ONLY if it succeeded.
+import { spawnSync } from 'node:child_process';
+const store = process.env.STORE_DEPLOY_CMD ?? 'wrangler deploy -c src/research-store/wrangler.jsonc';
+const app = process.env.APP_DEPLOY_CMD ?? 'npm run build && wrangler deploy';
+const run = (label, cmd) => {
+	console.log(`[deploy] ${label}: ${cmd}`);
+	const r = spawnSync(cmd, { shell: true, stdio: 'inherit' });
+	return r.status ?? 1;
+};
+const s = run('store', store);
+if (s !== 0) { console.error(`[deploy] store deployment failed (exit ${s}); app deployment NOT started`); process.exit(s); }
+process.exit(run('app', app));
+```
+
+Note: `spike-48b/store/src/worker.ts` is the 048a `spike-do/src/worker.ts` plus one appended line: `export { MeasureStore } from './measure';`.
+
+### Cross-script variant (TASK-048b)
+
+Bundle the storage Worker first: `npx esbuild spike-48b/store/src/worker.ts --bundle --format=esm --platform=neutral --conditions=workerd --external:cloudflare:workers --outfile=dist/store.mjs` (esbuild is a transitive dependency; not a direct one).
+
+#### `wrangler.cross.jsonc`
+
+```jsonc
+{ "name": "caller", "compatibility_date": "2026-09-03" }
+```
+
+#### `vitest.research-store.cross.config.ts`
+
+```ts
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { defineConfig } from 'vitest/config';
+export default defineConfig({
+	plugins: [
+		cloudflareTest({
+			wrangler: { configPath: './wrangler.cross.jsonc' },
+			miniflare: {
+				durableObjects: { SPIKE_STORE: { className: 'SpikeStore', scriptName: 'watchlist-spike-research-store', useSQLite: true } },
+				workers: [
+					{
+						name: 'watchlist-spike-research-store',
+						modules: true,
+						scriptPath: 'dist/store.mjs',
+						compatibilityDate: '2026-09-03',
+						durableObjects: { SPIKE_STORE: { className: 'SpikeStore', useSQLite: true } }
+					}
+				]
+			}
+		})
+	],
+	test: { include: ['tests/integration-cross/**/*.test.ts'], expect: { requireAssertions: true } }
+});
+```
+
+#### `tests/integration-cross/cross.test.ts`
+
+```ts
+import { env } from 'cloudflare:workers';
+import { expect, it } from 'vitest';
+import type { SpikeStore } from '../../spike-48b/store/src/worker';
+const ns = (env as unknown as { SPIKE_STORE: DurableObjectNamespace<SpikeStore> }).SPIKE_STORE;
+it('cross-script RPC to a SQLite DO in another Worker: conflict + independent appends', async () => {
+	const s = ns.get(ns.idFromName(`cross-${Date.now()}`));
+	const a = await s.append({ content: 'x' });
+	if (!a.ok) throw new Error('append failed');
+	const [r1, r2, p1, p2] = await Promise.all([
+		s.edit({ id: a.value.id, expectedRevision: 1, content: 'A', delayMs: 5 }),
+		s.edit({ id: a.value.id, expectedRevision: 1, content: 'B', delayMs: 5 }),
+		s.append({ content: 'i1', delayMs: 2 }),
+		s.append({ content: 'i2', delayMs: 3 })
+	]);
+	expect([r1.ok, r2.ok].filter(Boolean)).toHaveLength(1);
+	expect(p1.ok && p2.ok).toBe(true);
+	const snap = await s.read();
+	expect(snap.records).toHaveLength(3);
+	expect(snap.revision).toBe(4);
+});
+```
+
+## TASK-048b continuation addendum — remote fixtures (2026-12-11)
+
+Used for the authorized remote phase. `measure.ts` above was updated in place with `shrinkOne()`. Extraction reproducibility was verified by rebuilding the temporary copy from this document after the system purged `/tmp`. The secret `SPIKE_TOKEN` is **not** in any file; it was generated locally and set with `wrangler secret put` from stdin.
+
+### `spike-48b/store/wrangler.jsonc`
+
+```jsonc
+{
+	"name": "watchlist-spike-research-store",
+	"main": "src/worker.ts",
+	"compatibility_date": "2026-09-03",
+	"workers_dev": false,
+	"preview_urls": false,
+	"durable_objects": {
+		"bindings": [
+			{ "name": "SPIKE_STORE", "class_name": "SpikeStore" },
+			{ "name": "MEASURE_STORE", "class_name": "MeasureStore" }
+		]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["SpikeStore", "MeasureStore"] }]
+}
+```
+
+### `spike-48b/app/wrangler.jsonc`
+
+```jsonc
+{
+	"name": "watchlist-spike-app",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-09-03",
+	"workers_dev": true,
+	"preview_urls": false,
+	"durable_objects": {
+		"bindings": [
+			{ "name": "SPIKE_STORE", "class_name": "SpikeStore", "script_name": "watchlist-spike-research-store" },
+			{ "name": "MEASURE_STORE", "class_name": "MeasureStore", "script_name": "watchlist-spike-research-store" }
+		]
+	}
+}
+```
+
+### `spike-48b/app/src/index.ts`
+
+```ts
+/**
+ * TASK-048b temporary app Worker. Synthetic data only.
+ * - Every response is 404 unless a valid bearer token (Worker Secret SPIKE_TOKEN) is presented.
+ * - Fails closed when the secret is missing.
+ * - Fixed, bounded scenarios only: no arbitrary SQL, no arbitrary RPC dispatch.
+ */
+import type { SpikeStore } from '../../store/src/worker';
+
+const NOT_FOUND = () => new Response('Not found', { status: 404 });
+const SCENARIOS = ['info', 'jurisdiction', 'correctness', 'persist-write', 'persist-read', 'unexpected', 'measure', 'budget', 'pitr-probe', 'pitr-baseline', 'pitr-bookmark', 'pitr-mutate', 'pitr-arm', 'pitr-restart', 'pitr-verify'] as const;
+type Scenario = (typeof SCENARIOS)[number];
+const RUN_RE = /^[a-z0-9-]{1,24}$/;
+
+function timingSafeEqual(a: string, b: string): boolean {
+	const ea = new TextEncoder().encode(a);
+	const eb = new TextEncoder().encode(b);
+	if (ea.length !== eb.length) return false;
+	return (crypto.subtle as SubtleCrypto & { timingSafeEqual(a: BufferSource, b: BufferSource): boolean }).timingSafeEqual(ea, eb);
+}
+
+type Loose = { readonly ok: boolean; readonly code?: string };
+/** Generic mapping: never expose exception text. */
+async function guarded(fn: () => PromiseLike<Loose>): Promise<Loose> {
+	try {
+		return await fn();
+	} catch {
+		return { ok: false, code: 'PERSISTENCE_ERROR' };
+	}
+}
+
+export default {
+	async fetch(request: Request, env: Env): Promise<Response> {
+		const token = (env as unknown as { SPIKE_TOKEN?: string }).SPIKE_TOKEN;
+		if (!token || token.length < 32) return NOT_FOUND(); // fail closed
+		const header = request.headers.get('authorization') ?? '';
+		const presented = header.startsWith('Bearer ') ? header.slice(7) : '';
+		if (!timingSafeEqual(presented, token)) return NOT_FOUND();
+		const url = new URL(request.url);
+		if (request.method !== 'POST' || url.pathname !== '/run') return NOT_FOUND();
+		const text = await request.text();
+		if (text.length > 512) return new Response('Bad request', { status: 400 });
+		let body: { scenario?: unknown; run?: unknown; bookmark?: unknown };
+		try {
+			body = JSON.parse(text);
+		} catch {
+			return new Response('Bad request', { status: 400 });
+		}
+		if (typeof body.scenario !== 'string' || !(SCENARIOS as readonly string[]).includes(body.scenario)) return new Response('Bad request', { status: 400 });
+		if (typeof body.run !== 'string' || !RUN_RE.test(body.run)) return new Response('Bad request', { status: 400 });
+		let result: unknown;
+		try {
+			const bookmark = typeof body.bookmark === 'string' && /^[\x21-\x7e]{1,128}$/.test(body.bookmark) ? body.bookmark : undefined;
+			result = await run(body.scenario as Scenario, body.run as string, env, bookmark);
+		} catch {
+			result = { ok: false, code: 'PERSISTENCE_ERROR' };
+		}
+		return Response.json(result);
+	}
+} satisfies ExportedHandler<Env>;
+
+const stub = (ns: DurableObjectNamespace<SpikeStore>, name: string) => ns.get(ns.idFromName(name));
+
+async function run(scenario: Scenario, runId: string, env: Env, bookmark?: string): Promise<unknown> {
+	const ns = env.SPIKE_STORE;
+	switch (scenario) {
+		case 'info':
+			return { info: await stub(ns, `info-${runId}`).runtimeInfo() };
+		case 'jurisdiction':
+			return jurisdiction(ns, runId);
+		case 'correctness':
+			return correctness(ns, runId);
+		case 'persist-write': {
+			const s = stub(ns, `persist-${runId}`);
+			const r = await s.append({ content: 'persisted', key: 'P1' });
+			return { r };
+		}
+		case 'persist-read': {
+			const s = stub(ns, `persist-${runId}`);
+			const snap = await s.read();
+			const replay = await s.append({ content: 'persisted', key: 'P1' });
+			return { revision: snap.revision, records: snap.records.length, replay };
+		}
+		case 'unexpected': {
+			const s = stub(ns, `unexpected-${runId}`);
+			await s.append({ content: 'keep' });
+			const before = await s.read();
+			const mapped = await guarded(() => s.append({ content: 'doomed', fault: 'throw-after-writes' }));
+			const after = await s.read();
+			const leaked = JSON.stringify(mapped).includes('injected');
+			return { mapped, stateUnchanged: JSON.stringify(before) === JSON.stringify(after), leaked };
+		}
+		case 'pitr-probe':
+			return { probe: await stub(ns, `pitr-${runId}`).pitrProbe() };
+		case 'pitr-baseline':
+		case 'pitr-bookmark':
+		case 'pitr-mutate':
+		case 'pitr-arm':
+		case 'pitr-restart':
+		case 'pitr-verify':
+			return pitr(env, scenario, runId, bookmark);
+		case 'measure':
+			return measure(env, runId);
+		case 'budget':
+			return budget(env, runId);
+	}
+}
+
+async function jurisdiction(ns: DurableObjectNamespace<SpikeStore>, runId: string) {
+	const name = `jur-${runId}`;
+	const out: Record<string, unknown> = {};
+	const d1 = ns.idFromName(name).toString();
+	const d2 = ns.idFromName(name).toString();
+	out.defaultStable = d1 === d2;
+	try {
+		const eu = ns.jurisdiction('eu');
+		const e1 = eu.idFromName(name);
+		const e2 = eu.idFromName(name);
+		out.euStable = e1.toString() === e2.toString();
+		out.euDiffersFromDefault = e1.toString() !== d1;
+		const s = eu.get(e1);
+		const a = await s.append({ content: 'eu-synthetic' });
+		const snap = await s.read();
+		const info = await s.runtimeInfo();
+		out.euAppendOk = a.ok;
+		out.euRecords = snap.records.length;
+		out.euObjectJurisdictionReportedByRuntime = info.jurisdiction;
+		const again = eu.get(eu.idFromName(name));
+		out.euReadAfterReacquire = (await again.read()).records.length;
+		// default namespace object of the same name is a different, empty object
+		out.defaultSameNameRecords = (await stub(ns, name).read()).records.length;
+	} catch (error) {
+		out.euError = { name: (error as Error).name, message: String((error as Error).message).slice(0, 300) };
+	}
+	return out;
+}
+
+async function correctness(ns: DurableObjectNamespace<SpikeStore>, runId: string) {
+	const reps = 10;
+	const tally = { conflictOneWinner: 0, independentAppendsKept: 0, readAfterWrite: 0, rollback: 0, retryKey: 0, capacity: 0, isolation: 0, failures: [] as string[] };
+	for (let i = 0; i < reps; i++) {
+		const name = `corr-${runId}-${i}`;
+		const s = stub(ns, name);
+		const a = await s.append({ content: 'base' });
+		if (!a.ok) { tally.failures.push('base append'); continue; }
+		const [r1, r2, p1, p2] = await Promise.all([
+			s.edit({ id: a.value.id, expectedRevision: a.value.revision, content: 'A', delayMs: 5 }),
+			s.edit({ id: a.value.id, expectedRevision: a.value.revision, content: 'B', delayMs: 5 }),
+			s.append({ content: 'ind1', delayMs: 2 }),
+			s.append({ content: 'ind2', delayMs: 3 })
+		]);
+		const snap = await s.read();
+		if ([r1.ok, r2.ok].filter(Boolean).length === 1) tally.conflictOneWinner++; else tally.failures.push(`conflict ${i}`);
+		if (p1.ok && p2.ok && snap.records.length === 3 && snap.revision === 4 && snap.consistent) tally.independentAppendsKept++; else tally.failures.push(`independent ${i}`);
+		// read-after-write
+		const w = await s.append({ content: `raw-${i}` });
+		const snap2 = await s.read();
+		if (w.ok && snap2.records.some((r) => r.id === w.value.id)) tally.readAfterWrite++; else tally.failures.push(`raw ${i}`);
+		// rollback (sentinel, expected rejection after writes) and unexpected throw
+		const before = await s.read();
+		const rej = await s.append({ content: 'x', fault: 'reject-after-writes' });
+		const thrown = await guarded(() => s.append({ content: 'y', fault: 'throw-after-writes' }));
+		const afterRb = await s.read();
+		if (!rej.ok && rej.code === 'INJECTED_DOMAIN_FAILURE' && thrown.code === 'PERSISTENCE_ERROR' && JSON.stringify(before) === JSON.stringify(afterRb)) tally.rollback++; else tally.failures.push(`rollback ${i}`);
+		// retry key
+		const k = stub(ns, `corr-key-${runId}-${i}`);
+		const ks = await Promise.all(Array.from({ length: 4 }, () => k.append({ content: 'same', key: 'K', delayMs: 2 })));
+		const reuse = await k.append({ content: 'different', key: 'K' });
+		if (ks.filter((r) => r.ok && !r.value.replay).length === 1 && ks.every((r) => r.ok) && !reuse.ok && reuse.code === 'RETRY_KEY_REUSED' && (await k.read()).records.length === 1) tally.retryKey++; else tally.failures.push(`key ${i}`);
+		// capacity
+		const c = stub(ns, `corr-cap-${runId}-${i}`);
+		const cs = await Promise.all(Array.from({ length: 8 }, (_, n) => c.append({ content: `c${n}`, capacity: 3, delayMs: n % 3 })));
+		if (cs.filter((r) => r.ok).length === 3 && (await c.read()).records.length === 3) tally.capacity++; else tally.failures.push(`cap ${i}`);
+		// isolation
+		const other = stub(ns, `corr-other-${runId}-${i}`);
+		const oSnap = await other.read();
+		const cross = await other.edit({ id: a.value.id, expectedRevision: 1, content: 'steal' });
+		if (oSnap.records.length === 0 && !cross.ok && cross.code === 'NOT_FOUND' && s.id.toString() !== other.id.toString()) tally.isolation++; else tally.failures.push(`iso ${i}`);
+	}
+	return { reps, ...tally };
+}
+
+async function measure(env: Env, runId: string) {
+	const out: Record<string, unknown> = {};
+	for (const [symbols, per] of [[1, 10], [1, 200], [100, 20]] as const) {
+		const ns = env.MEASURE_STORE;
+		const m = ns.get(ns.idFromName(`measure-${runId}-${symbols}x${per}`));
+		out[`${symbols}x${per}`] = {
+			seeded: await m.seed(symbols, per, 4000),
+			appendCount: await m.appendCount('SYM0000', 4000),
+			appendCounter: await m.appendCounter('SYM0000', 4000),
+			edit: await m.editLatest('SYM0000'),
+			summary: await m.summaryRead(100),
+			history20: await m.historyPage('SYM0000', 1_000_000, 20),
+			countAll: await m.countAll(),
+			countSymbols: await m.countSymbolsViaSummary()
+		};
+	}
+	return out;
+}
+
+async function budget(env: Env, runId: string) {
+	const ns = env.MEASURE_STORE;
+	const m = ns.get(ns.idFromName(`budget-${runId}`));
+	const budgetBytes = 400_000;
+	const results = await Promise.all(Array.from({ length: 40 }, () => m.appendWithSizeBudget('B', 20_000, budgetBytes)));
+	const ok = results.filter((r) => r.ok).length;
+	const probe = await m.sizeProbe();
+	// a storage-neutral/reducing correction (UPDATE to shorter body) must remain possible at the boundary
+	const reduce = await m.shrinkOne();
+	return { ok, rejected: 40 - ok, budgetBytes, finalSize: probe.databaseSize, probe, reduce };
+}
+
+/**
+ * TASK-048b approved PITR experiment. Fixed object names derived from the run id (only `exp-1` is approved):
+ * target `pitr-<run>`, isolation object `pitr-iso-<run>`. No production object can be addressed.
+ */
+async function pitr(env: Env, scenario: Scenario, runId: string, bookmark?: string) {
+	if (runId !== 'exp-1') return { ok: false, code: 'NOT_APPROVED' };
+	const ns = env.SPIKE_STORE;
+	const target = stub(ns, `pitr-${runId}`);
+	const iso = stub(ns, `pitr-iso-${runId}`);
+	const view = async (s: typeof target) => {
+		const snap = await s.read();
+		return { revision: snap.revision, count: snap.summary.count, consistent: snap.consistent, records: snap.records.map((r) => ({ rev: r.revision, content: r.content, key: r.createKey })) };
+	};
+	switch (scenario) {
+		case 'pitr-baseline': {
+			const r = [await target.append({ content: 'r1', key: 'K1' }), await target.append({ content: 'r2', key: 'K2' }), await target.append({ content: 'r3', key: 'K3' })];
+			const i = [await iso.append({ content: 'iso1', key: 'I1' }), await iso.append({ content: 'iso2', key: 'I2' })];
+			return { appended: r.every((x) => x.ok) && i.every((x) => x.ok), target: await view(target), iso: await view(iso) };
+		}
+		case 'pitr-bookmark':
+			return await target.bookmarks();
+		case 'pitr-mutate': {
+			const first = (await target.read()).records[0];
+			const e = await target.edit({ id: first.id, expectedRevision: first.revision, content: 'r1-EDITED' });
+			const a4 = await target.append({ content: 'r4', key: 'K4' });
+			const a5 = await target.append({ content: 'r5', key: 'K5' });
+			const isoAppend = await iso.append({ content: 'iso3-after-bookmark', key: 'I3' });
+			return { editOk: e.ok, appendsOk: a4.ok && a5.ok, isoAppendOk: isoAppend.ok, target: await view(target), iso: await view(iso) };
+		}
+		case 'pitr-arm':
+			if (!bookmark) return { ok: false, code: 'BOOKMARK_REQUIRED' };
+			return { undoBookmark: await target.armRestore(bookmark) };
+		case 'pitr-restart':
+			try {
+				await target.restart();
+				await target.read(); // not reached if restart aborts the object
+				return { restartRpc: 'returned' };
+			} catch {
+				return { restartRpc: 'failed-as-expected' };
+			}
+		case 'pitr-verify': {
+			const restored = await view(target);
+			const replayK3 = await target.append({ content: 'r3', key: 'K3' });
+			const newK4 = await target.append({ content: 'r4-again', key: 'K4' });
+			const post = await target.append({ content: 'post-restore' });
+			return {
+				restored,
+				replayK3: replayK3.ok ? { replay: replayK3.value.replay } : replayK3,
+				k4AfterRestore: newK4.ok ? { replay: newK4.value.replay, revision: newK4.value.revision } : newK4,
+				postWrite: post.ok ? { revision: post.value.revision } : post,
+				afterWrites: await view(target),
+				iso: await view(iso)
+			};
+		}
+		default:
+			return { ok: false, code: 'NOT_APPROVED' };
+	}
+}
+```
+
+### `spike-48b/tsconfig.json`
+
+```json
+{
+	"compilerOptions": { "target": "ES2024", "lib": ["ES2024"], "module": "ES2022", "moduleResolution": "bundler", "strict": true, "noEmit": true, "skipLibCheck": true, "types": [] },
+	"include": ["app/src/**/*.ts", "store/src/**/*.ts", "worker-configuration.d.ts"]
+}
+```
+
+### `spike-48b/store/src/worker.ts` — additions made after the extracted 048a content
+
+Appended at the end of the extracted file (after `export { MeasureStore } from './measure';`): a comment line `// redeploy marker: TASK-048b compatible redeployment (no schema/class change)`. Inside `SpikeStore`, immediately before `runtimeInfo()`, these methods were added (read-only probe first, then the PITR experiment methods that were **deployed and executed** on 2026-12-11 with PO approval, on the synthetic object `pitr-exp-1` only):
+
+```ts
+	/** READ-ONLY PITR capability probe (TASK-048b). Captures bookmarks only; never restores. */
+	async pitrProbe(): Promise<Record<string, string | number | boolean>> {
+		const out: Record<string, string | number | boolean> = {};
+		try {
+			const b = await this.ctx.storage.getCurrentBookmark();
+			out.currentBookmarkType = typeof b;
+			out.currentBookmarkLength = String(b).length;
+			const t = await this.ctx.storage.getBookmarkForTime(Date.now() - 1000);
+			out.timeBookmarkType = typeof t;
+			out.timeBookmarkLength = String(t).length;
+			out.available = true;
+		} catch (error) {
+			out.available = false;
+			out.errorName = (error as Error).name;
+			out.errorMessage = String((error as Error).message).slice(0, 200);
+		}
+		return out;
+	}
+
+	/** TASK-048b PITR experiment (approved, synthetic object only). */
+	async bookmarks(): Promise<{ current: string; forTime: string | null; forTimeError: string | null }> {
+		const current = await this.ctx.storage.getCurrentBookmark();
+		let forTime: string | null = null;
+		let forTimeError: string | null = null;
+		try {
+			forTime = await this.ctx.storage.getBookmarkForTime(Date.now() - 3000);
+		} catch (error) {
+			forTimeError = String((error as Error).message).slice(0, 120);
+		}
+		return { current, forTime, forTimeError };
+	}
+	/** Arms a restore at the next restart and returns the undo bookmark. */
+	async armRestore(bookmark: string): Promise<string> {
+		return await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
+	}
+	/** Restarts the object (recovery completes on the next session). The in-flight call is expected to fail. */
+	restart(): void {
+		this.ctx.abort();
+	}
+```
+
+The app Worker's PITR scenarios (`pitr-baseline`, `pitr-bookmark`, `pitr-mutate`, `pitr-arm`, `pitr-restart`, `pitr-verify`) are in `spike-48b/app/src/index.ts` above; they refuse every run id except `exp-1`. They were temporary and are **not** a production recovery API.
+
+### Remote command sequence used (account-specific values redacted)
+
+```bash
+npx wrangler deploy -c spike-48b/store/wrangler.jsonc      # storage first (migration v1: new_sqlite_classes SpikeStore, MeasureStore)
+npx wrangler deploy -c spike-48b/app/wrangler.jsonc        # then app (workers.dev, preview_urls:false)
+npx wrangler secret put SPIKE_TOKEN -c spike-48b/app/wrangler.jsonc < <0600 file holding a random 64-hex token>
+# client: curl -X POST https://watchlist-spike-app.<account-subdomain>.workers.dev/run -H "Authorization: Bearer $(cat <file>)" -d '{"scenario":"correctness","run":"c1"}'
+```

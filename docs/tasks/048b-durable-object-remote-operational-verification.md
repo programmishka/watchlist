@@ -2,7 +2,7 @@
 
 ## Status
 
-Ready
+Done — investigation and report complete; final verdict CONDITIONAL (see docs/architecture/durable-object-remote-operational-verification.md §28). TASK-049 not released.
 
 ## Context and objective
 
