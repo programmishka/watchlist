@@ -11,8 +11,20 @@ carried-forward requirements, open decisions, release gates and deferred ideas.
 - Decision states live in the [decision register](decisions/README.md#research-decision-register).
   This page refers to them and does not restate them.
 
-Current repository version: **3.2.1** (`package.json`). Planned next release: **4.0.0**, which adds
-Stock Research.
+Planned next release: **4.0.0**, which adds Stock Research.
+
+### Version evidence
+
+| Version kind | Evidence | Value |
+| --- | --- | --- |
+| Repository package version | `package.json` | **3.2.1** |
+| Local Git tags | `git tag` | `1.0.0`, `2.0.0`, `3.1.0`, `3.2.0`, `3.2.1`, `3.2.2` |
+| Tag `3.2.2` | Points to the TASK-046 / TASK-046 follow-up commit (`39abe40`, 2026-11-26), whose `package.json` still says `3.2.1` | Package metadata was not bumped for 3.2.2 |
+| GitHub release version | Not checked (no external access in TASK-059 follow-up) | Unknown |
+| Deployed production version | Not recorded in the repository; decided by the Product Owner | Unknown |
+
+A tag or a discussed release is not proof of package metadata or of a deployment. Reconciling
+version metadata is part of TASK-058.
 
 ---
 
@@ -45,6 +57,7 @@ Stock Research.
 | TASK-048a | Done, verdict **PASS (local feasibility)** |
 | TASK-048b (+ continuation) | Done, verdict **CONDITIONAL**: remote verification, Product Owner decisions, PITR experiment and cleanup |
 | TASK-059 | Done: documentation restructuring and consolidation (current architecture, target design, ADRs, roadmap) |
+| TASK-059 follow-up | Done: documentation consistency and editorial review (corrected guarantees, target-design mechanisms, roadmap consolidation) |
 
 The accepted target is described in
 [`docs/architecture/research-target-architecture.md`](architecture/research-target-architecture.md).
@@ -55,26 +68,29 @@ The accepted target is described in
 
 | Order | Task | Responsibility | Depends on |
 | ---: | --- | --- | --- |
-| 1 | 059 | Project Documentation Restructuring and Consolidation | — |
-| 2 | 054 | User Identity Boundary Hardening (O13) | 059 |
-| 3 | 049 | Transactional Research Persistence | 054; explicit Product Owner release of TASK-049 |
-| 4 | 050 | Research Application Services, Validation and REST API (O10b) | 049; O10b decided |
-| 5 | 051 | Research Workspace and Detail Drawer | 050 |
-| 6 | 052 | Responsive Research Overview | 051 |
-| 7 | 053 | Research History Presentation | 051 (agreed to run after 052) |
-| 8 | 055 | Research Security and Data Integrity Audit | 049 – 053 |
-| 9 | 056 | Research Operational Readiness and Recovery Procedures | 049 – 053 |
-| 10 | 057 | Architecture and Code Quality Review | 049 – 056 |
-| 11 | 058 | Version 4.0.0 Release Readiness | all of the above |
+| 1 | 059 | Project Documentation Restructuring and Consolidation (Done) | — |
+| 2 | 059 follow-up | Documentation Consistency and Editorial Review (Done) | 059 |
+| 3 | 054 | User Identity Boundary Hardening (O13) | 059 follow-up |
+| 4 | 049 | Transactional Research Persistence | 054; explicit Product Owner release of TASK-049 |
+| 5 | 050 | Research Application Services, Validation and REST API (O10b) | 049; O10b decided |
+| 6 | 051 | Research Workspace and Detail Drawer | 050 |
+| 7 | 052 | Responsive Research Overview | 051 |
+| 8 | 053 | Research History Presentation | 051 (agreed to run after 052) |
+| 9 | 060 (proposed) | Dividend Yield Availability Semantics | none technically; agreed to run after 053 |
+| 10 | 055 | Research Security and Data Integrity Audit | 049 – 053 |
+| 11 | 056 | Research Operational Readiness and Recovery Procedures | 049 – 053 |
+| 12 | 057 | Architecture and Code Quality Review | 049 – 056, 060 |
+| 13 | 058 | Version 4.0.0 Release Readiness | all of the above |
 
-Specifications for TASK-049 to TASK-058 do not exist yet. Their scope below is planning input, not
-an implementation mandate.
+Specifications for TASK-049 to TASK-058 and TASK-060 do not exist yet. Their scope below is
+planning input, not an implementation mandate. TASK-060 is a **proposed** planning item, not an
+accepted commitment.
 
 ```mermaid
 flowchart LR
-    t059[059 Docs] --> t054[054 Identity O13] --> t049[049 Persistence] --> t050[050 API O10b] --> t051[051 Workspace + Drawer]
-    t051 --> t052[052 Overview] --> t053[053 History]
-    t053 --> t055[055 Security audit] --> t056[056 Operations] --> t057[057 Quality review] --> t058[058 Release 4.0.0]
+    t059[059 Docs] --> t059f[059 follow-up] --> t054[054 Identity O13] --> t049[049 Persistence] --> t050[050 API O10b] --> t051[051 Workspace + Drawer]
+    t051 --> t052[052 Overview] --> t053[053 History] --> t060["060 Dividend yield (proposed)"]
+    t060 --> t055[055 Security audit] --> t056[056 Operations] --> t057[057 Quality review] --> t058[058 Release 4.0.0]
 ```
 
 ---
@@ -87,15 +103,33 @@ named task, so they are recorded here to make sure they are not lost.
 | Task | Requirements |
 | --- | --- |
 | **054** | Byte-safe user identity validation against the actual KV key layouts (`user:<id>:watchlists`, `user:<id>:target-prices`); no truncation or normalization of existing identities; authentication and isolation regression tests. |
-| **049** | Transaction integrity (async work first, one synchronous `transactionSync`, rejections thrown outside the transaction); revision identity, including recovery-generation considerations ([ADR-015](decisions/ADR-015-research-revision-and-idempotency.md), proposed); separate create and edit retry identities; explicit retry guarantees, including edit retries after later edits; atomic maintained counters and storage-budget admission (500,000,000 bytes, storage-neutral and reducing corrections allowed); keyset pagination with revision-bound cursors; EU-only namespace with no fallback and a test that the production factory refuses the default namespace; typed cross-Worker RPC (`npm run gen` with both configurations); generic `PERSISTENCE_ERROR` for thrown errors; additive schema and RPC evolution; isolated `workerd` integration tests with `@cloudflare/vitest-plugin@1.10.2`; ordered fail-fast deploy; unified local dev command. |
-| **050** | Decide and implement O10b; bounded 8 KiB Research write requests with real serialized payload tests (8,192 accepted, 8,193 rejected; 4,096/4,097 unchanged elsewhere); authoritative server-side validation using the shared validators; minimal but complete preview context for corrections without loading all history; injected clock. |
+| **049** | Transaction integrity (async work first, one synchronous `transactionSync`, rejections thrown outside the transaction); revision identity, including recovery-generation considerations ([ADR-015](decisions/ADR-015-research-revision-and-idempotency.md), proposed); separate create and edit retry identities; explicit retry guarantees, including edit retries after later edits; atomic maintained counters and storage-budget admission (500,000,000 bytes, storage-neutral and reducing corrections allowed); keyset pagination with revision-bound cursors; EU-only namespace with no fallback and a test that the production factory refuses the default namespace; typed cross-Worker RPC (`npm run gen` with both configurations); generic `PERSISTENCE_ERROR` for thrown errors; additive schema and RPC evolution; isolated `workerd` integration tests with `@cloudflare/vitest-plugin@1.10.2`; ordered fail-fast deploy; unified local dev command. **Also:** the proposed storage-budget check by actual post-mutation `databaseSize` inside `transactionSync` (appends and logically growing edits, sentinel rollback, neutral or reducing corrections admitted; [target design §8](architecture/research-target-architecture.md#8-capacity-storage-budget-and-pagination)); measurement of the real repository operations (rows read and written, size) at representative history sizes, including indexes, summaries, counters and retry metadata, because the spike figures cover only spike schemas; generation-aware revision considerations (storage generation, mutation and review revisions, cursors, retry identities); object identity baseline `jurisdiction("eu").idFromName(userId)`, with a keyed hash only as an unapproved alternative. |
+| **050** | Decide and implement O10b (open); bounded 8 KiB Research write requests with real serialized payload tests (8,192 accepted, 8,193 rejected; 4,096/4,097 unchanged elsewhere); authoritative server-side validation using the shared validators; minimal but complete preview context for corrections without loading all history; injected clock. |
 | **051** | Independent request generations and a separate save lifecycle; stale read and write protection (older responses never overwrite newer confirmed revisions); explicit frequency clearing preserved end to end; correct draft ownership (results and errors scoped to the originating drawer and symbol); pre-save preview; table fit measured before adding a Research indicator; no inert history control. |
 | **052** | Responsive Research Overview with its own measured Table/Card breakpoint; distinct *Loading*, *Research unavailable* and *Not assessed* states; unknown entries never counted as Not assessed. |
 | **053** | History pagination using keyset cursors; history-changed indication with reload; snapshots labelled as records. |
+| **060** *(proposed)* | **Dividend Yield Availability Semantics.** Investigate the provider semantics of a missing or zero trailing dividend, and the current conversion of missing or invalid inputs to `0`. Distinguish a genuine zero yield from an unavailable one throughout domain, DTO, UI and tests (and diagnostics, if useful). Planning scope only; not authorized for implementation. |
 | **055** | Security and data-integrity audit of the Research implementation. Findings are remediated in **separate** tasks. |
 | **056** | Operational runbook: deployment ordering, compatibility and migration procedures, recovery and recovery-generation renewal, monitoring, billing and dashboard verification (residual limitations 1–2), private storage exposure checks (residual limitation 3), PITR limitations (time-based bookmarks, undo, retention). |
-| **057** | Architecture and code-quality review, including the naming cleanup that TASK-045 deferred as a non-goal, where still relevant. The specific naming concerns are not recorded in the repository and should be supplied when TASK-057 is specified. |
-| **058** | Full regression verification (unit, integration, E2E, check, lint, build), documentation and release readiness. Production deployment remains a human-controlled action. |
+| **057** | Architecture and code-quality review, including: stale `ARCHITECTURE.md` section-number references in source comments (replace with ADR IDs or named sections); a symbol error-code consistency review (`INVALID_STOCK_SYMBOL` vs `INVALID_SYMBOL`, and the trim-only stock-removal path, which must keep legacy symbols removable); a naming review of `watchlistShell.ts`, `watchlistPresentation.ts` and `StockPresentation.svelte`; the naming cleanup that TASK-045 deferred as a non-goal (specific concerns are not recorded and should be supplied when TASK-057 is specified); and an assessment of the Target Price draft loss across the Table/Card breakpoint (below). Renames and API changes are **not** pre-approved; evaluate benefit and compatibility first. |
+| **058** | Full regression verification (unit, integration, E2E, check, lint, build); genuine application screenshots for the README, placed after *Features* (desktop Valuation table and mobile Stock Cards, with synthetic, non-personal data and descriptive alt text) plus Research screenshots once implemented; visual rendering review of every Mermaid diagram (not renderable with the local tooling); reconciliation of version metadata ([version evidence](#version-evidence)); final documentation consistency and release checks. Production deployment remains a human-controlled action. |
+
+---
+
+## Additional confirmed findings
+
+Found during the TASK-059 follow-up review. Recorded with evidence and a proposed owner; none is
+authorized for implementation by this list.
+
+| Finding | Evidence | Proposed owner |
+| --- | --- | --- |
+| Unavailable dividend yield is reported as `0` and not diagnosed | `calculateDividendYield` (`src/lib/server/domain/dividendYield.ts`); `WatchlistStock.dividendYield: number` | TASK-060 (proposed) |
+| An uncommitted Target Price edit and per-row messages are discarded when Table and Cards swap at the breakpoint | `TargetPriceCell.svelte` keeps the draft in local `$state` initialized from props; `StockPresentation` mounts Table or Cards exclusively; no test covers drafts across the switch (code inspection, not browser-verified) | Assess in TASK-057; separate remediation task if the PO wants it fixed |
+| Stock-removal path symbol is trim-only and has no length bound | `WatchlistService.removeSymbol`, `DELETE …/stocks/[symbol]` route; outside the TASK-038 bound scope | TASK-057 (symbol consistency review) |
+| Number of Watchlists and retained Target Prices per user is unbounded | `WatchlistService.createWatchlist` has no count limit; Target Prices are never deleted | Deferred idea (below) |
+| Source comments cite pre-TASK-059 section numbers | e.g. `investmentAllocation.ts`, `TargetPriceRepository.ts`, `AuthenticatedUser.ts` | TASK-057 |
+| Package version not bumped for tag `3.2.2` | [Version evidence](#version-evidence) | TASK-058 |
+| Authenticated local `workerd` runs with synthetic JWTs were reported earlier but are not recorded or scripted | No repository artifact; unit tests cover the verifier ([ARCHITECTURE.md §7.2](../ARCHITECTURE.md#72-authentication-and-user-identity)) | Product Owner decision whether to record a procedure |
 
 ---
 
@@ -119,6 +153,7 @@ These gates are derived from recorded decisions and task scopes. They are not ne
    storage-Worker exposure confirmation, PITR details; see
    [target design §13](architecture/research-target-architecture.md#13-verified-evidence-and-residual-limitations)).
 2. O13 is resolved (TASK-054) before Research persistence is built.
+   A `Done` predecessor task never releases the next one by itself.
 3. O10b is decided before the Research API (TASK-050).
 4. The security and data-integrity audit (TASK-055) is completed, and its findings are remediated
    or explicitly accepted.
@@ -155,3 +190,8 @@ Not committed to version 4.0.0 or any other release.
 - Watchlist sharing and collaboration (would require revisiting KV consistency, ADR-004).
 - More advanced allocation strategies.
 - Further responsive column selection beyond the Table/Card switch.
+- **Valuation Persistence Consistency:** prevent lost updates from concurrent KV read-modify-write
+  of a user's documents (for example two browser tabs). Not a 4.0.0 blocker.
+- **Valuation Data Backup and Export:** export and backup of Watchlists and Target Prices, which
+  currently have no backup or point-in-time recovery. Not a 4.0.0 blocker.
+- Per-user aggregate limits for the number of Watchlists and retained Target Prices.

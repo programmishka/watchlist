@@ -326,8 +326,17 @@ flowchart LR
   request termination, Cloudflare Access or the SvelteKit Worker, and object IDs are logged
   outside the jurisdiction. Physical residency is a documented platform guarantee only, not
   independently verified (residual limitation 4).
-- **Proposed** (TASK-048b recommendation): derive object names from the authenticated subject
-  without exposing it, for example with a keyed hash, rather than using the raw `sub`.
+- **Object identity baseline for TASK-049:** `env.RESEARCH_STORE.jurisdiction("eu").idFromName(userId)`,
+  where `userId` is the verified Access `sub` returned by `requireUserId()`, never client input.
+  This is the derivation designed in Revision 2 and exercised by the spikes (with synthetic
+  identifiers, in both the default and the EU namespace). `idFromName` is deterministic, so no
+  mapping table is needed.
+- **Unapproved alternative:** the TASK-048b report suggested deriving the name with a keyed hash
+  so that the raw subject never appears as an object name. This is **not** a requirement. If it
+  is ever adopted it needs a new server-side secret with a defined lifecycle, and it carries real
+  costs: rotating or losing the key changes every object ID, which makes existing data
+  unreachable unless an explicit identity migration copies each user's object. No secret is
+  introduced and the identity derivation is not changed by this document.
 
 ### 6.4 Transactions and data layout (Accepted principles; Proposed schema)
 
@@ -336,13 +345,24 @@ flowchart LR
   must throw a private sentinel that is caught outside the transaction. Returning a rejection
   from inside the callback after writing commits the writes (demonstrated by a negative
   control in TASK-048a).
-- Durable Objects serialize the requests for one object, and `transactionSync` makes the body
-  atomic. Both properties were demonstrated on real SQLite: 50× per case locally and 30× per
-  case remotely, with zero failures.
+- **Interleaving.** A Durable Object runs one request handler at a time, but an asynchronous RPC
+  method yields at every `await`, so whole requests from the same user can interleave. Correctness
+  therefore does **not** rely on serializing whole requests. It relies on performing the
+  authoritative read-check-write (revision check, capacity counters, current-review check, retry
+  key lookup, writes, summary update, storage-budget check) synchronously inside one
+  `transactionSync`, which nothing can interleave with. Asynchronous work (validation, canonical
+  hashing) happens before the transaction and is never itself authoritative.
+- These mechanisms were demonstrated on real SQLite under concurrent requests: 50× per case
+  locally (TASK-048a) and 30× per case remotely (TASK-048b), with zero failures. That is
+  evidence for the mechanism with a spike schema, not a guarantee for the future implementation.
 - **Maintained counters**, updated atomically with the mutation and with **no independent
-  mutable projection** (Accepted 2026-12-11). Per-append `COUNT(*)` reads grow with history
-  (measured N + ~4 rows read), whereas a maintained counter costs a constant 4 rows read and
-  5 rows written (measured locally and remotely).
+  mutable projection** (Accepted 2026-12-11). In the TASK-048b counter experiment, with a
+  synthetic `MeasureStore` schema, a per-append `COUNT(*)` read N + ~4 rows, while a maintained
+  counter cost a constant 4 rows read and 5 rows written, identical locally and remotely. Those
+  figures describe that experiment only, **not** a complete production append. TASK-049 must
+  measure its actual repository operations (review row and indexes, history ordering, summary,
+  counters and retry metadata) at representative history sizes. Billing equivalence of SQL
+  cursor counters remains unverified.
 - Per-symbol summary rows are recomputed inside the same transaction from the pure functions.
   Scheduling is never expressed in SQL.
 - Schema changes are additive and forward-only, with a `schema_version` in a `meta` table.
@@ -380,13 +400,27 @@ that:
   create creates a new review instead of replaying.
 
 A bare revision number therefore does not uniquely identify a state across a restore.
-**Proposed (not accepted):** make revision identity *generation-aware*. A recovery generation,
-renewed by every restore, would form part of the revision identity exposed to clients and of
-pagination cursors, so pre-restore revisions, cursors and retry expectations are recognized as
-stale instead of silently matching. Where the generation is stored, how it is renewed and how
-it appears in responses are undecided. Identity design belongs to **TASK-049**; the renewal and
-recovery procedure belongs to **TASK-056**. Recovery remains an operator-only, per-object
-procedure. No recovery endpoint may be added to the product.
+
+**Proposed (not accepted, ADR-015): generation-aware revision identity.** The identifiers
+involved must be kept apart:
+
+| Identifier | Scope | Problem after a restore |
+| --- | --- | --- |
+| **Storage generation** (proposed) | One per user object; changes only through recovery | Must be renewed, otherwise nothing distinguishes pre- and post-restore states |
+| **Mutation revision** | Per user object, incremented per accepted mutation | Moves backwards and is reused for different content |
+| **Review revision** | Per review row, the mutation revision of its last change | Same as above, for the affected rows |
+| **Cursor** | Per history page: last key plus the revision it was produced at | A pre-restore cursor can silently match a reused revision |
+| **Retry identity** | Create key/hash and last-edit key/hash stored on rows | Post-bookmark keys are forgotten; a retried create becomes a new review |
+
+The idea is that clients see `(generation, revision)` rather than a bare revision, and cursors
+embed the generation, so stale expectations fail as conflicts instead of matching by accident.
+**Renewing the generation must be an explicit step of the recovery procedure.** Simply storing
+the generation in the object's SQLite database does not solve the problem, because a restore
+rolls that value back together with everything else. Where the generation lives, how and when
+it is renewed, how it is exposed, and what clients must do with forgotten retry keys are all
+undecided. Identity design belongs to **TASK-049**; the renewal and recovery procedure belongs
+to **TASK-056**. Recovery remains an operator-only, per-object procedure, and no recovery
+endpoint may be added to the product.
 
 ---
 
@@ -401,16 +435,29 @@ procedure. No recovery endpoint may be added to the product.
 | History page size | default 20, max 25 | Accepted (O9) |
 
 - Caps and the budget are checked against authoritative storage **inside the mutation's
-  transaction**, so concurrent appends cannot exceed them. At a cap, existing data stays readable
+  transaction**, so interleaved appends cannot exceed them. At a cap, existing data stays readable
   and the current review stays editable.
 - The caps alone cannot keep a worst-case user under 1 GB (1,000 × 200 maximal reviews ≈ 1.27 GB).
   The byte budget is the real ceiling in pathological use; realistic use is about 3 MB per user.
-- **Storage-neutral and storage-reducing corrections must remain possible** (Accepted). Logical
-  size (application-computed UTF-8 bytes of stored fields) decides whether a correction grows
-  storage. Physical `databaseSize` (page-granular, transaction-consistent) is the budget gate
-  for growth. **Proposed rule:** if the logical delta is ≤ 0, admit; otherwise admit only if
-  `databaseSize + delta + overhead + slack ≤ 500,000,000`, else return a typed rejection (for
-  example `STORAGE_BUDGET_EXCEEDED`) before any write.
+- **Storage-neutral and storage-reducing corrections must remain possible** (Accepted). Two sizes
+  are distinguished:
+  - **logical size**, the application-computed UTF-8 byte length of the stored fields. It is
+    deterministic and decides whether an edit is logically neutral or reducing (new ≤ old);
+  - **physical size**, `ctx.storage.sql.databaseSize`: whole 4 KiB pages including indexes, free
+    pages and overhead. TASK-048b observed that it reflects the open transaction's pending writes
+    and rolls back with it.
+- **Budget check — Proposed mechanism for TASK-049** (not approved, not implemented). For an
+  **append** or a **logically growing edit**, perform every write of the mutation inside
+  `transactionSync` (review row and indexes, counters, summary row, retry metadata) and then read
+  the **actual post-mutation** `databaseSize` before the transaction commits. If it exceeds
+  500,000,000 bytes, throw a private sentinel that is caught **outside** the transaction, so all
+  writes roll back, and return a typed rejection (for example `STORAGE_BUDGET_EXCEEDED`).
+  Logically neutral or reducing corrections are admitted without this check, even near the
+  budget. A same-size edit may still allocate pages transiently; the headroom between the budget
+  and the 1 GB planning ceiling absorbs this, and TASK-049 must test the boundary at a small
+  synthetic budget. An estimate-based pre-check (for example `databaseSize` plus an estimated
+  delta) may be added to reject early, but it is optional and never replaces the actual
+  measurement. This replaces the estimate-only formula proposed earlier.
 - **Keyset pagination with revision-bound cursors** (TASK-049 requirement; details Proposed).
   Order by `(reviewed_at DESC, created_at DESC, id DESC)`. The cursor carries the last key and
   the revision at which the page was produced, at most 256 characters, strictly validated, and
@@ -516,7 +563,14 @@ scope of **TASK-056** and does not exist yet.
 | Task | Verdict | What it established |
 | --- | --- | --- |
 | TASK-048a | **PASS (local feasibility)** | Cross-script typed RPC in `npm run dev` and the built app; real-SQLite conflict detection, rollback, retry keys, atomic capacity, isolation, read-after-write and persistence (50× each); test tooling choice; two-process local workflow. Not remote. |
-| TASK-048b | **Done, verdict CONDITIONAL** | Remote on a temporary Free-plan account: ordered deployment with a SQLite migration, cross-script RPC, compatible redeployment, 30/30 correctness repetitions, EU namespace acceptance with stable and distinct IDs, SQL counters identical to local, atomic budget admission, storage-reducing correction, restore-to-bookmark PITR on a synthetic object, and cleanup of both temporary Workers. |
+| TASK-048b | **Done, verdict CONDITIONAL** | Remote, on the project's **existing** Cloudflare Free-plan account (the same account that hosts the production Worker, which was only read, never changed), using two **temporary** Workers with synthetic data: ordered deployment with a SQLite migration, cross-script RPC, compatible redeployment, 30/30 correctness repetitions, EU namespace acceptance with stable and distinct IDs, SQL counters identical to local, atomic budget admission, storage-reducing correction, restore-to-bookmark PITR on a synthetic object, and cleanup of both temporary Workers. |
+
+Not every gate passed. Final TASK-048b gate states: G1 plan entitlements **PARTIAL**; G2
+jurisdiction and identity **PASS** (residency documented only); G3 remote deployment **PASS**;
+G4 resource accounting **PARTIAL** (billing not verified); G5 test tooling **PASS** (isolated
+copy); G6 point-in-time recovery **PASS** for restore-to-bookmark only; G7 private storage Worker
+**PARTIAL**. None of the accepted target components (repository, storage Worker, API, UI) is
+implemented; the spike code was temporary and has been removed.
 
 Experiments demonstrate mechanisms. They are not guarantees about the future implementation, and
 documented platform properties are not upgraded to experimental facts here. **Residual limitations**

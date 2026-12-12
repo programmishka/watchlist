@@ -22,10 +22,17 @@ object moves its revision counter backwards and forgets retry keys issued after 
   The hash is SHA-256 of the canonical validated fields, computed before the transaction. A replay
   returns the current state; reusing a key with different content returns `409`. Edit-retry
   semantics must be defined explicitly. Idempotency is never claimed from the HTTP method.
-- **Generation-aware revision identity.** A recovery generation, renewed on every restore, becomes
-  part of the revision identity and of cursors, so that pre-restore revisions, cursors and retry
-  expectations are recognized as stale. Storage location, renewal procedure and transport
-  representation are **undecided**.
+- All authoritative checks (revision precondition, current-review check, retry-key lookup) run
+  inside the mutation's `transactionSync`. Asynchronous RPC requests can interleave at `await`
+  points, so whole-request serialization is not relied on.
+- **Generation-aware revision identity.** Distinguish the storage generation (changed only by
+  recovery), the per-object mutation revision, the per-review revision, cursors and retry
+  identities. Clients would see `(generation, revision)`, and cursors would embed the generation,
+  so pre-restore revisions, cursors and retry expectations fail as stale instead of matching by
+  accident. Renewing the generation must be an **explicit step of the recovery procedure**:
+  storing it only in the object's SQLite database is insufficient, because a restore rolls it
+  back too. Storage location, renewal procedure, transport representation and client handling of
+  forgotten retry keys are **undecided**.
 
 ## Rationale
 

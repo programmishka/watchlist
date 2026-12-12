@@ -13,11 +13,13 @@ arbitrarily large body before any field check ran.
 
 ## Decision
 
-- Every externally controlled value has an explicit server-side bound, enforced before repository
-  or provider work: Watchlist name 1–50 UTF-16 code units; symbol ≤ 20 characters; Target Price
+- Field bounds, enforced before repository or provider work: Watchlist name 1–50 UTF-16 code
+  units; symbol ≤ 20 characters for stock addition and the Target Price path; Target Price
   finite, `> 0`, `≤ 1,000,000`; Total Savings a safe integer in `0..10,000,000`; Watchlist ID
-  ≤ 64 characters; ≤ 1,000 stocks per Watchlist.
-- Every JSON mutation body is limited to **4,096 bytes** (`MAX_JSON_REQUEST_BODY_BYTES`).
+  ≤ 64 characters.
+- Resource bound: ≤ 1,000 stocks per Watchlist. It needs the stored document, so it is checked
+  after reading it but before the provider call or write.
+- Every JSON request body (the five endpoints that accept one) is limited to **4,096 bytes** (`MAX_JSON_REQUEST_BODY_BYTES`).
   `Content-Length` acts as a fast-path rejection, and a streamed byte count is authoritative; the
   stream is cancelled at the limit and the body is parsed only if accepted. Authentication runs
   first, so unauthenticated requests receive `401`, not `413`.
@@ -37,7 +39,10 @@ forward, not what this API needs.
 
 ## Consequences and limitations
 
-- The user ID is not yet bounded by bytes (O13, TASK-054).
+- Not every input is bounded: the user ID has no byte bound (O13, TASK-054); the stock-removal
+  path symbol is only trimmed and matched exactly, with no length bound (outside the final
+  TASK-038 scope); the number of Watchlists and retained Target Prices per user is unbounded.
+- Bodyless requests (`GET`, `DELETE`) read no body, so the 4 KiB limit does not apply to them.
 - Research write endpoints are planned to use their own 8 KiB limit
   ([ADR-016](ADR-016-research-resource-boundaries.md)). All other endpoints stay at 4 KiB.
 

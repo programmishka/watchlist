@@ -46,8 +46,9 @@ address.
 
 ## Consequences and limitations
 
-- `npm run preview` cannot perform an authenticated round trip locally; full verification needs a
-  real deployment.
+- Normal `npm run preview` is unauthenticated (no Access token). An authenticated local round
+  trip needs temporary synthetic signed JWTs and a JWKS mock (a test technique, not recorded as a
+  script in the repository). Real Access behaviour can only be verified after deployment.
 - The user ID is only checked for being non-empty. Byte-safe validation against the KV key layout
   is open decision **O13** (TASK-054).
 - A request-controlled input can never select the development identity.

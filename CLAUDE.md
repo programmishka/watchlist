@@ -28,7 +28,10 @@ Do not change accepted architectural decisions as part of a feature task. If a t
 
 ## Architecture Rules
 
-* Business logic belongs on the server.
+* Business rules are server-authoritative: the server independently validates input and calculates every authoritative result.
+* Pure, dependency-free domain functions (for example in `src/lib/shared/`) may be shared with the browser for client-side validation and non-authoritative previews. The server still applies them itself; the client result is never trusted.
+* Never duplicate a rule across environments: share the one pure implementation instead of writing a second copy.
+* Existing investment calculations (distance, dividend yield, market-cap conversion, factors, allocation, invested total) remain server-only. The shared-function rule is not permission to move them into the browser.
 * Keep Svelte components focused on presentation and user interaction.
 * Keep client-side state UI-oriented.
 * Filtering and sorting of already loaded watchlist data may happen on the client.
@@ -55,6 +58,7 @@ Refer to `ARCHITECTURE.md` for the detailed domain model, persistence model, cal
 * Do not refactor unrelated code while implementing a task.
 * Validate mutation input on the server.
 * Return application-level errors instead of exposing raw infrastructure or provider errors.
+* In new or updated code comments, refer to stable ADR identifiers (for example `ADR-007`) or named `ARCHITECTURE.md` sections rather than section numbers, which change. Existing comments that cite old section numbers are deferred to TASK-057; do not edit source solely to fix them.
 
 ## Git Workflow
 
@@ -97,7 +101,7 @@ This especially applies to:
 * savings allocation;
 * invested-total calculation.
 
-Do not duplicate business formulas between server and client.
+Do not duplicate business formulas between server and client. Shared pure modules are the only permitted way for both sides to use the same rule (see Architecture Rules).
 
 ## Testing
 
@@ -238,6 +242,14 @@ Do not mark a task as `Done` if:
 - a blocking issue remains unresolved.
 
 Do not modify the status of unrelated tasks.
+
+`Done` records **technical completion**: the acceptance criteria and required
+checks passed, as reported by the implementing agent. Product Owner
+**acceptance** is a separate, later step: the PO (with the architecture agent)
+reviews the completion report and may accept the result or request a
+follow-up. A `Done` task is never authorization to start the next task, to
+release a gated task (for example TASK-049) or to deploy. Stop after the
+completion report and wait for the Product Owner.
 
 ## Documentation Maintenance Policy
 

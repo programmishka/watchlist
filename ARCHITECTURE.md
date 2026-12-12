@@ -61,7 +61,8 @@ not persist allocation results.
   market capitalization in billions of USD, Target Price and Distance to Target.
 - An on-demand Investment Allocation of a whole-Euro savings amount across the active
   Watchlist.
-- Client-side filtering by company name and sorting by every data column.
+- Client-side filtering by company name and sorting by the eight market and valuation
+  columns (Savings Amount and row actions are not sortable).
 - A responsive interface: a comparison table on wide screens and stock cards on narrower
   screens.
 - Per-user isolation, using identities verified from Cloudflare Access.
@@ -97,7 +98,7 @@ or passwords, and automated end-to-end testing against production infrastructure
 | --- | --- |
 | **Cost:** 0 EUR per month under normal expected usage (one user initially, a small number later). | Services with free tiers and hard limits are preferred over usage-billed services. |
 | **Simplicity:** a personal and learning project maintained by one person. | No separate backend application, no microservices, no relational database service, no application-managed identity store. |
-| **Server-owned business logic.** | Svelte components and client state hold no investment calculations, persistence, authentication or provider integration. |
+| **Server-authoritative business logic.** | The server validates input and computes every authoritative result. Svelte components and client state hold no investment calculations, persistence, authentication or provider integration. Small pure, dependency-free rules (symbol grammar, input bounds, the Research domain) may be shared with the browser for early validation and non-authoritative previews; the server still applies them independently ([ADR-006](docs/decisions/ADR-006-server-owned-business-logic.md)). |
 | **Unofficial market-data source.** | Yahoo Finance may change without notice, so it is isolated and its failures are treated as expected. |
 | **Secrets never in the repository.** | Access configuration lives only in Cloudflare Worker Secrets. |
 
@@ -106,7 +107,10 @@ or passwords, and automated end-to-end testing against production infrastructure
 In order of precedence when they conflict:
 
 1. **Correctness of financial results.** A wrong allocation is worse than an unavailable one.
-   Missing inputs produce explicit "unavailable" values, never fabricated numbers.
+   Missing price, market cap, Target Price and Distance to Target are represented as
+   unavailable (`undefined`, shown as `—`) rather than as a number. One known exception
+   remains: an unavailable dividend yield is currently reported as `0`
+   ([§5.5](#55-dividend-yield)).
 2. **Security and isolation.** No request can read or change another user's data.
 3. **Maintainability.** Clear boundaries, small modules, pure functions and extensive tests.
 4. **Availability under partial failure.** The Watchlist stays usable when individual quotes
@@ -144,7 +148,7 @@ flowchart LR
 | Workers KV | Stores each user's Watchlists and Target Prices. | Eventually consistent; failures surface as `PERSISTENCE_ERROR`. |
 | Yahoo Finance | Supplies current quotes and identifies whether a symbol is an equity. | Unofficial and unstable; a global failure makes market-data operations unavailable, while a missing symbol degrades one row. |
 | Frankfurter | Supplies exchange rates for converting market capitalization to USD. | Optional input; an outage only hides non-USD market caps. |
-| Workers Logs | Receives structured anomaly diagnostics. | Operational aid only; never contains user identity or financial data. |
+| Workers Logs | Receives structured anomaly diagnostics. | Operational aid only. Application diagnostics use an allowlist that excludes user identity, Target Prices and savings amounts, but they do contain stock symbols ([§13.2](#132-diagnostics)). |
 
 ---
 
@@ -152,14 +156,14 @@ flowchart LR
 
 The system is a **single full-stack SvelteKit application deployed as one Cloudflare
 Worker**. The same codebase serves the browser UI and a small JSON API. Business rules are
-implemented once, on the server, as pure functions. Infrastructure and external providers
+implemented once as pure functions and are authoritative on the server. Infrastructure and external providers
 sit behind narrow interfaces chosen by the application.
 
 | Concern | Choice | Rationale | Trade-off | ADR |
 | --- | --- | --- | --- | --- |
 | UI and API framework | Svelte 5 (runes), SvelteKit 2, TypeScript | One codebase for UI and API; fine-grained reactivity suits filtering and sorting already-loaded data; no global state library needed. | Coupled to SvelteKit's adapter model, which limits Worker exports (relevant to Research, [§16](#16-stock-research-status)). | [ADR-001](docs/decisions/ADR-001-full-stack-sveltekit.md) |
 | Runtime and hosting | Cloudflare Workers via `@sveltejs/adapter-cloudflare` | Request-driven, serverless, no always-on server, free tier fits the usage. | Workers runtime rather than full Node.js; dependencies must be verified under `workerd`. | [ADR-002](docs/decisions/ADR-002-cloudflare-workers-runtime.md) |
-| Authentication | Cloudflare Access (email One-Time PIN) plus server-side JWT verification with `jose` | No passwords or account management in the application; identity is cryptographically verified in the Worker. | Local preview cannot perform an authenticated round trip. | [ADR-003](docs/decisions/ADR-003-cloudflare-access-jwt-identity.md) |
+| Authentication | Cloudflare Access (email One-Time PIN) plus server-side JWT verification with `jose` | No passwords or account management in the application; identity is cryptographically verified in the Worker. Normal local preview has no Access token and is therefore unauthenticated; an authenticated local run needs temporary synthetic test setup. | [ADR-003](docs/decisions/ADR-003-cloudflare-access-jwt-identity.md) |
 | Persistence | Workers KV, two JSON documents per user | Tiny per-user datasets, no joins, no multi-user transactions. | Eventual consistency and no compare-and-swap (last writer wins). | [ADR-004](docs/decisions/ADR-004-kv-per-user-documents.md) |
 | Market data and FX | `MarketDataProvider` (Yahoo via `yahoo-finance2`) and `ExchangeRateProvider` (Frankfurter) | Providers can be replaced; provider quirks stay in adapters. | An extra mapping layer. | [ADR-005](docs/decisions/ADR-005-provider-abstractions.md) |
 | Business logic placement | Pure server-side functions; small client-safe shared modules for input grammar and bounds | One implementation of each rule; the browser can pre-validate without duplicating logic. | The browser always waits for the server for derived values. | [ADR-006](docs/decisions/ADR-006-server-owned-business-logic.md) |
@@ -246,10 +250,19 @@ The **normalized input** is what gets stored, never a provider-returned alias. S
 never reaches the provider. A provider outage is reported as a distinct failure, not as an
 unknown symbol.
 
-The same normalization and grammar apply to every external symbol boundary, including the
-Target Price path parameter, so `aapl` and `AAPL` can never become separate Target Price
+The same normalization and grammar apply to **stock addition** and to the **Target Price
+path parameter**, so `aapl` and `AAPL` can never become separate stocks or Target Price
 identities. The rule lives once in `src/lib/shared/stockSymbol.ts`. The browser uses it only
 to give earlier feedback.
+
+**Exception: stock removal.** `DELETE /api/watchlists/{id}/stocks/{symbol}` only trims the
+path symbol (an empty result is rejected with `400 INVALID_STOCK_SYMBOL`) and then removes an
+**exact** match from the stored list, or returns `404 SYMBOL_NOT_FOUND`. It applies no
+uppercase normalization, no grammar and no length bound, and it makes no provider call. As a
+consequence, symbols stored before canonicalization (for example lowercase ones) remain
+removable. The input-boundary audit classified this path as low risk (equality check only),
+and the final bound scope covered addition and the Target Price path only. The records do not
+state whether trim-only matching was deliberately retained for legacy symbols.
 
 **Why equities only:** the product values companies individually against a Target Price.
 Instruments without a comparable per-company valuation are out of scope. Symbols stored
@@ -296,8 +309,11 @@ dividend-normalization rule. Symbol-specific and other currency corrections from
 previous application were intentionally not carried over without current evidence.
 
 A missing, negative or non-finite dividend, or a missing or non-positive price, gives a
-yield of `0`. A missing yield therefore cannot be told apart from a genuine zero yield (see
-[§15.4](#154-known-limitations)).
+yield of `0`. This is the one place where unavailable input becomes a number: `dividendYield`
+is always numeric in the API, is displayed as `0.00%` rather than `—`, and a missing dividend
+is not reported by the diagnostics. A missing yield therefore cannot be told apart from a
+genuine zero yield. This is a known limitation, not an intended product rule; it is planned
+for review as proposed TASK-060 ([roadmap](docs/ROADMAP.md), [§15.4](#154-known-limitations)).
 
 ### 5.6 Market capitalization in billions of USD
 
@@ -332,7 +348,10 @@ invested        = Σ savingsAmount_i ≤ totalSavings
 - A stock **without a usable distance** has factor `0`, receives nothing and does not block
   the others.
 - Amounts are whole Euros and are rounded **down**. The remainder is deliberately left
-  unallocated.
+  unallocated. Each participating stock loses less than 1 € to rounding, so the remainder is
+  less than the number of stocks with a positive factor (up to 999 € for a full Watchlist of
+  1,000 stocks), apart from floating-point effects. If **no** stock has a usable factor,
+  nothing is allocated and the remainder is the whole `totalSavings`.
 - `totalSavings` must be a safe integer in `0..10,000,000`. `0` is valid and allocates
   nothing. Invalid input is rejected, never coerced.
 - Allocation reuses the `distanceToTarget` computed by Watchlist composition and does not
@@ -483,8 +502,11 @@ The contracts share some conventions:
 request's platform bindings: the KV repositories, both adapters, one `ConsoleDiagnosticLogger`
 and all services. There is no mutable global service state. If the `WATCHLIST_KV` binding is
 missing, construction fails instead of falling back to an in-memory substitute. Routes that
-can reject a request early (bad body, invalid ID, invalid `totalSavings`) do so before
-building services, so invalid requests never reach KV or providers.
+can reject a request early (oversized or malformed body, over-long Watchlist ID, invalid
+`totalSavings`) do so before building services. Field validation inside the services (name,
+symbol, Target Price) also runs before any repository access. Checks that depend on stored
+state (Watchlist existence, duplicates, capacity) necessarily run after reading the user's
+document, but before any provider call or write.
 
 ---
 
@@ -496,7 +518,7 @@ building services, so invalid requests never reach KV or providers.
 HTTPS request (already admitted by Cloudflare Access)
 → hooks.server.ts: select authentication context, set event.locals.user (or leave it unset)
 → route: requireUserId(locals)                         → 401 if no user
-→ route: bounded body read + JSON parse (mutations)    → 413 / 400
+→ route: bounded body read + JSON parse (JSON-body requests only) → 413 / 400
 → route: field and path validation                     → 400
 → createApplicationServices(platform)
 → application service(s) → domain functions, repositories, providers
@@ -526,6 +548,18 @@ identity.
 `local-development-user`. This context is selected only by SvelteKit's build-time `dev`
 flag, which no header, cookie or query parameter can influence, and which is never true in
 a deployed Worker.
+
+**Local verification of the production path.** The production verifier is unit-tested with
+genuinely signed RS256 JWTs checked against a locally generated JWKS (valid tokens, wrong
+issuer or audience, expiry, bad signature, missing `sub`, key-resolution failure). Under
+`npm run preview`, the built Worker uses the production path; with no Access token, every API
+request is unauthenticated (`401`), which verifies the fail-closed behaviour. An authenticated
+local `workerd` round trip is possible only with temporary test setup: synthetic signed JWTs
+and a temporary JWKS mock that the local configuration points to. Such runs were reported
+during earlier work but are not recorded or scripted in the repository. This mechanism is a
+test technique only. Production verifies tokens solely against the Cloudflare Access JWKS
+named by the configured Secrets, so synthetic tokens cannot authenticate there. Real Access
+behaviour (login, allowlist, token issuance) can only be observed after deployment.
 
 **Authorization.** All user-owned data is addressed implicitly through the authenticated
 user (`GET /api/watchlists`), never through a client-supplied user ID
@@ -670,13 +704,21 @@ diagnostic.
 
 | Situation | Effect |
 | --- | --- |
-| A symbol has no quote | The row stays, with `—` for market values; other rows are unaffected. |
-| A quote lacks price, currency or market cap | The affected derived values are `undefined`. |
+| A symbol has no quote | The row stays, with `—` for name, price, currency, market cap and distance, and `0.00%` for dividend yield ([§5.5](#55-dividend-yield)); other rows are unaffected. |
+| A quote lacks price, currency or market cap | The affected values (and distance or market cap derived from them) are `undefined`; a missing dividend or price yields a dividend yield of `0`. |
 | FX provider fails globally | The Watchlist still loads; USD market caps are still computed; non-USD market caps become `undefined`; the response carries `FX_PROVIDER_UNAVAILABLE`; price, dividend yield, distance and allocation are unaffected. |
 | A single currency has no rate | Only those market caps become `undefined` (no warning). |
 | Yahoo fails globally | Composition, stock admission and allocation fail with `503 MARKET_DATA_UNAVAILABLE`; a Target Price save still succeeds with a warning. |
 
-There is no caching: every composed Watchlist request queries the providers again.
+There is no caching. Provider calls per composed Watchlist request:
+
+- an **empty** Watchlist makes no provider call;
+- otherwise one Yahoo batch request;
+- plus one Frankfurter request **only if** at least one quote has a market cap and a non-USD
+  currency. USD-only Watchlists, or quotes without market cap or currency, need no FX call.
+
+Stock admission makes one `resolveSymbol` call, and a Target Price save makes one `getQuote`
+call for its distance refresh.
 See [ADR-005](docs/decisions/ADR-005-provider-abstractions.md).
 
 ---
@@ -746,8 +788,9 @@ activeView.stocks → filterStocksByCompanyName → sortWatchlistStocks → visi
 - **Filtering** is a case-insensitive substring match on the company name. It applies on
   every keystroke without server requests and is limited to 100 characters (a UX limit, not
   a security control). It never affects allocation.
-- **Sorting** works on all eight data columns: symbol, name, market cap, price, currency,
-  dividend yield, Target Price and distance. Strings compare locale-aware and
+- **Sorting** works on eight columns: symbol, name, market cap, price, currency, dividend
+  yield, Target Price and distance (`SORTABLE_STOCK_COLUMNS`). Savings Amount and row actions
+  are not sortable. Strings compare locale-aware and
   case-insensitively. Numbers compare raw values, never formatted strings. Missing values
   sort last in both directions; `0` counts as a value. Sorting is stable. The default is
   **Name ascending**, a real active sort state: clicking Name toggles it to descending.
@@ -822,8 +865,15 @@ layout space.
   mutually exclusive `{#if}`, so per-stock controls (Target Price inputs, remove buttons) are
   never duplicated in the accessibility tree. Mode and navigation capacity are computed
   behind the `browser` flag (the table is the SSR default) and recomputed only on
-  `matchMedia` changes at the breakpoints. Crossing a breakpoint keeps filter, sort,
-  allocation and drafts and makes no request.
+  `matchMedia` changes at the breakpoints. Crossing a breakpoint makes no request and keeps
+  everything owned by `WatchlistWorkspace`: the active Watchlist and its data, persisted
+  Target Prices, filter, sort, the allocation result and the form drafts for Watchlist name,
+  symbol and Total Savings (filter, sort, allocation and no-request behaviour are covered by
+  E2E tests). State local to the unmounted presentation is **not** kept: because Table and
+  Cards each mount their own `TargetPriceCell`s, an uncommitted Target Price edit and any
+  per-row validation error or save warning are discarded on remount, and the new cell starts
+  from the persisted value. This follows from the component code and is not covered by a
+  test; it is recorded as a limitation ([§15.4](#154-known-limitations)).
 - **Navigation.** `partitionWatchlistsForNavigation` (pure) always shows the active Watchlist
   directly. It fills the remaining slots with the earliest inactive Watchlists and moves the
   rest into a native `<details>` disclosure. Server order is preserved and identity is by
@@ -946,27 +996,39 @@ sequenceDiagram
 4. KV, provider adapters and secrets are reachable only from server code.
 5. Access configuration (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`) is held only in Worker Secrets.
    `wrangler.jsonc` declares their names, never their values.
-6. All mutation input is validated on the server. Browser constraints are UX only.
+6. All mutation input is validated on the server. Browser constraints are UX only. Not every
+   input has a length bound yet ([§12.3](#123-known-security-gaps)).
 7. Clients see stable error codes and generic messages, never provider, infrastructure or
    stack details.
-8. Diagnostics never contain authentication material, user identity, complete Watchlists,
-   Target Prices or raw provider responses ([§13.2](#132-diagnostics)).
+8. Application diagnostics use an allowlist of fields that excludes authentication
+   material, user identity, complete Watchlists, Target Prices, savings amounts and raw
+   provider responses, but includes stock symbols ([§13.2](#132-diagnostics)).
 
-### 12.2 Resource boundaries
+### 12.2 Input and resource boundaries
 
-Every externally controlled value has an explicit server-side bound, enforced before any
-repository or provider work:
+Bounds are enforced on the server and fall into five kinds. They are not all applied at the
+same point: field and transport bounds run before any repository or provider work, while
+capacity and duplicate checks need the authoritative stored document and therefore run after
+it has been read (but before any provider call or write).
 
-| Input | Bound |
-| --- | --- |
-| JSON request body (all mutations) | ≤ 4,096 bytes (`MAX_JSON_REQUEST_BODY_BYTES`) |
-| Watchlist name | 1–50 UTF-16 code units after trimming |
-| Stock symbol (every entry point) | ≤ 20 characters after normalization, canonical grammar |
-| Target Price | finite, `> 0`, `≤ 1,000,000`, no decimal-place limit |
-| Total Savings | safe integer, `0..10,000,000` |
-| Watchlist ID (path or body) | ≤ 64 characters (`400 INVALID_REQUEST`); otherwise unknown IDs return `404` |
-| Stocks per Watchlist | ≤ 1,000 |
-| Company-name filter | ≤ 100 characters (client-only UX bound) |
+| Kind | Input | Bound | Enforced |
+| --- | --- | --- | --- |
+| Transport | JSON request body of `POST /api/watchlists`, `PUT /api/watchlists/active`, `POST …/stocks`, `PUT /api/target-prices/{symbol}`, `POST …/investment-allocation` | ≤ 4,096 bytes (`MAX_JSON_REQUEST_BODY_BYTES`) | After authentication, before parsing |
+| Field | Watchlist name | 1–50 UTF-16 code units after trimming | Before repository access |
+| Field | Stock symbol for **addition** and the **Target Price** path | ≤ 20 characters after normalization, canonical grammar | Before repository access |
+| Field | Stock symbol for **removal** (path) | Trimmed and non-empty only; exact match against stored symbols, no length or grammar bound ([§5.3](#53-equity-symbol-admission)) | Before repository access (match after read) |
+| Field | Target Price | finite, `> 0`, `≤ 1,000,000`, no decimal-place limit | Before repository access |
+| Field | Total Savings | safe integer, `0..10,000,000` | Before services are built |
+| Field | Watchlist ID (path or body) | ≤ 64 characters (`400 INVALID_REQUEST`); otherwise unknown IDs return `404` | Before repository access |
+| Identity | Authenticated user ID (`sub`) | Non-empty only; **no length or byte bound** (O13, open) | Authentication boundary |
+| Resource | Stocks per Watchlist | ≤ 1,000 | After reading the stored document, before the provider call |
+| Resource | Watchlists per user, retained Target Prices | **Not bounded** by the application ([§15.3](#153-scalability)) | — |
+| Client-only UX | Company-name filter | ≤ 100 characters; never sent to the server | Browser only; not a security control |
+
+Requests without a body (`GET`, `DELETE /api/watchlists/active`,
+`DELETE …/stocks/{symbol}`) do not read a request body at all; the 4 KiB limit does not apply
+to them. Path parameters are bounded as listed above, and otherwise only by the platform's
+URL limits.
 
 **Bounded body reading** (`readBoundedRequestBytes`) runs after authentication, so an
 unauthenticated oversized request still receives `401`:
@@ -987,8 +1049,12 @@ from Cloudflare's much larger platform limit. See
 - **User ID length.** The authenticated `sub` is checked only for being non-empty. An
   unusually long identifier could exceed the KV key size limit. Byte-safe validation is open
   decision **O13**, planned as TASK-054 ([roadmap](docs/ROADMAP.md)).
-- Diagnostics include stock symbols. Symbols are bounded and are not personal data, but they
-  do reveal which instruments some user is looking at.
+- **Stock-removal path symbol** is not length-bounded ([§12.2](#122-input-and-resource-boundaries)).
+  It never reaches a provider and is only compared with stored symbols.
+- **Aggregate per-user data** (number of Watchlists, retained Target Prices) is unbounded.
+- **Diagnostics contain stock symbols** ([§13.2](#132-diagnostics)). Together with other
+  context, such as request metadata recorded by the platform, symbols can indicate a user's
+  investment interests.
 
 ---
 
@@ -1023,11 +1089,24 @@ logging service is used.
 | `market_data_provider_failure` | `YahooFinanceAdapter` | error | The Yahoo client threw (operation, error category, bounded message) |
 | `fx_provider_failure` | `FrankfurterAdapter` | error | The Frankfurter request or response failed technically |
 
-Composition events carry no `provider` field, because composition must not know which
-adapter is wired. Provider errors are summarized as a category plus a message truncated to
-200 characters, never as the full object or stack. Context never includes JWT or cookie
-material, user ID or email, complete Watchlists, Target Prices, savings amounts or raw
-provider responses.
+**Fields actually logged** (allowlist by construction): stock `symbol`, `reason`,
+`missingFields`, currency codes (`fromCurrency`, `toCurrency`), and for provider failures
+`provider`, `operation`, the requested `symbol` or `currencies`, an `errorCategory` and an
+`errorMessage` truncated to 200 characters. Composition events carry no `provider` field,
+because composition must not know which adapter is wired. The logger never receives the full
+error object or stack, JWT or cookie material, user ID or email, Watchlist IDs or names,
+Target Prices, prices, savings amounts or raw provider responses.
+
+Limitations:
+
+- A truncated provider error message is upstream text; its content is not controlled by the
+  application beyond the length bound.
+- Stock symbols are logged. In combination with other context (for example timing, or request
+  metadata such as URLs that Cloudflare records at the platform level, outside this
+  allowlist), they can indicate the investment interests of a user. The exact content of
+  platform-level request logs is determined by Cloudflare and was not reviewed for this
+  document.
+- Retention and access to Workers Logs are governed by the Cloudflare account and plan.
 
 Operational procedures (dashboard, `wrangler tail`, tracing a reported symbol) are in
 [docs/operations/diagnostics.md](docs/operations/diagnostics.md). See
@@ -1069,8 +1148,9 @@ Secret only declares it; whether it is actually configured is checked at runtime
 why the code still fails closed.
 
 **Environments.** `npm run dev` runs Vite with the synthetic user and Miniflare-backed local KV
-under `.wrangler/`. `npm run preview` runs the built Worker under local `workerd`; every
-request there is correctly unauthenticated, because no Access token exists locally.
+under `.wrangler/`. `npm run preview` runs the built Worker under local `workerd` with the
+production authentication path; without an Access token every API request is correctly
+unauthenticated ([§7.2](#72-authentication-and-user-identity)).
 Production is a single Worker. Deployment is a manual, human-controlled
 `npm run deploy` (build, then `wrangler deploy`). There is no CI deployment pipeline and no
 separate staging environment.
@@ -1102,7 +1182,9 @@ See [ADR-011](docs/decisions/ADR-011-test-strategy.md) and
 
 ### 15.2 Reliability and maintainability
 
-- Optional data fails soft and is diagnosed, never fabricated.
+- Optional data fails soft: unavailable values are shown as `—` and missing quote fields are
+  diagnosed. The exception is dividend yield, which falls back to `0` and is not diagnosed
+  ([§5.5](#55-dividend-yield)).
 - Boundaries (repositories, providers, authentication context, diagnostics) let each
   infrastructure piece be replaced or faked independently.
 - Shared client-safe modules keep one definition of each grammar and bound.
@@ -1110,12 +1192,21 @@ See [ADR-011](docs/decisions/ADR-011-test-strategy.md) and
 
 ### 15.3 Scalability
 
-The design targets a handful of users. Every request is stateless apart from KV. Per-user
-data is capped (1,000 stocks per Watchlist, bounded field sizes), and allocation works over a
-single Watchlist. The practical limits are provider rate limits (Yahoo is unofficial,
-Frankfurter is public), KV's write and consistency characteristics, and the daily request
-quota of the Workers Free plan. None of these matter at the intended usage. Caching or a
-different provider would be the first changes if usage grew.
+The design targets a handful of users. Every request is stateless apart from KV.
+
+- **Bounded:** stocks per Watchlist (1,000), individual field sizes, request bodies, and the
+  work of one composition or allocation, which covers a single Watchlist.
+- **Not bounded:** the number of Watchlists per user and the number of retained Target Prices
+  (they are never cleaned up). Both live in one KV value per user, so their aggregate size is
+  limited only by KV's value size limit. There is therefore no complete per-user storage cap.
+- **Provider load:** one Yahoo batch request per non-empty composed Watchlist, plus at most one
+  Frankfurter request when non-USD market caps are present ([§9.3](#93-partial-failure-semantics)).
+  Nothing is cached.
+
+The practical limits are provider rate limits (Yahoo is unofficial, Frankfurter is public),
+KV's write and consistency characteristics, and the daily request quota of the Workers Free
+plan. None of these matter at the intended usage. Caching or a different provider would be
+the first changes if usage grew.
 
 ### 15.4 Known limitations
 
@@ -1124,14 +1215,16 @@ different provider would be the first changes if usage grew.
 | Last-writer-wins KV updates | Concurrent writes to one document can lose an update ([§8.2](#82-consistency-and-concurrency)). |
 | No KV backup or point-in-time recovery | Recovery relies on Cloudflare's own durability. |
 | Unofficial market data | Yahoo may change or rate-limit without notice; there is no fallback provider. |
-| No caching | Each composed load calls both providers. |
-| Dividend yield `0` for missing data | A missing yield cannot be told apart from a genuine zero yield ([§5.5](#55-dividend-yield)). |
-| Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated. |
+| No caching | Each composed load of a non-empty Watchlist calls Yahoo, and Frankfurter when non-USD market caps are present. |
+| Dividend yield `0` for missing data | A missing yield cannot be told apart from a genuine zero yield, and it is not diagnosed ([§5.5](#55-dividend-yield)); proposed TASK-060. |
+| Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated; they stay removable because removal matches trimmed symbols exactly ([§5.3](#53-equity-symbol-admission)). |
+| Unbounded aggregate user data | Number of Watchlists and retained Target Prices per user ([§15.3](#153-scalability)). |
+| Target Price drafts across a breakpoint | An uncommitted Target Price edit and per-row messages are discarded when Table and Cards swap ([§10.5](#105-responsive-presentation)). |
 | Two symbol error codes | Stock addition reports `INVALID_STOCK_SYMBOL`; the Target Price path reports `INVALID_SYMBOL`. Both apply the same grammar. |
 | Unbounded user ID length | Open decision O13, TASK-054 ([§12.3](#123-known-security-gaps)). |
 | Editable Target Price representability | A stored value below about `1e-18` cannot be shown as plain decimal text within the 20-character input; it falls back to exponent notation and is treated as unchanged on blur. No such value is known to exist. |
-| No authenticated local round trip | `npm run preview` is always unauthenticated; full verification needs a deployment. |
-| Allocation remainder | Rounding down leaves up to a few Euros unallocated by design. |
+| No built-in authenticated local mode | `npm run preview` is unauthenticated without temporary synthetic test setup; real Access behaviour can only be verified after deployment ([§7.2](#72-authentication-and-user-identity)). |
+| Allocation remainder | Rounding down leaves less than 1 € per participating stock unallocated (up to 999 € for 1,000 stocks), and everything when no stock has a usable distance ([§5.7](#57-investment-allocation)). |
 
 ---
 

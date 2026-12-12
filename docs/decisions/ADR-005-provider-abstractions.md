@@ -39,7 +39,8 @@ market-data or FX provider comparison is recorded.
 
 - Yahoo remains the highest-risk dependency, and there is no fallback provider.
 - Any additional `yahoo-finance2` module must be re-verified under `workerd`.
-- There is no caching, so every composed load calls both providers.
+- There is no caching: every composed load of a non-empty Watchlist calls Yahoo once, plus
+  Frankfurter once when non-USD market caps are present.
 - Partial data degrades individual values (`—`), an FX outage hides only non-USD market caps, and
   a Yahoo outage makes market-data operations return `503`.
 

@@ -22,7 +22,8 @@ current market price + your Target Price
 
 Stocks trading at or below their Target Price receive a larger share, and stocks far above it a
 smaller one. A stock without a usable price or Target Price receives nothing and does not block
-the others. A stock exactly at its Target Price takes part normally. The exact rules are in
+the others. A stock exactly at its Target Price takes part normally. Amounts are rounded down to
+whole euros, and the remainder stays unallocated. The exact rules are in
 [ARCHITECTURE.md §5](ARCHITECTURE.md#5-domain-model-and-business-rules).
 
 ## Features
@@ -31,10 +32,12 @@ the others. A stock exactly at its Target Price takes part normally. The exact r
 - Equity-only stock admission: symbols are normalized (`aapl` → `AAPL`), syntax-checked and accepted
   only if the market-data provider recognizes them as equities (no ETFs, funds, options, …).
 - Target Prices per user and symbol, shared across Watchlists and kept when a stock is removed.
-- Current price, trading currency, dividend yield and market capitalization in billions of USD,
-  with explicit `—` placeholders for unavailable data.
+- Current price, trading currency, dividend yield and market capitalization in billions of USD.
+  Unavailable values are shown as `—`; one known exception is dividend yield, which currently
+  shows `0.00%` when the dividend is unavailable.
 - On-demand savings allocation over the whole active Watchlist.
-- Filtering by company name and sorting by every data column.
+- Filtering by company name, and sorting by symbol, name, market cap, price, currency, dividend
+  yield, Target Price and distance (Savings Amount is not sortable).
 - Responsive layout: a comparison table on wide screens and stock cards on smaller ones.
 - Per-user data isolation using identities verified from Cloudflare Access.
 
@@ -65,8 +68,23 @@ Browser ──HTTPS──▶ Cloudflare Access ──JWT──▶ Worker (Svelte
                                                └─ provider adapters ──▶ Yahoo Finance, Frankfurter
 ```
 
-Business logic lives only on the server. The browser handles presentation, filtering and sorting.
-Details are in [ARCHITECTURE.md](ARCHITECTURE.md).
+Business rules are authoritative on the server, and all investment calculations run only there.
+Small pure validation rules (such as the symbol grammar and input limits) are shared with the
+browser for early feedback; the server still checks everything itself. The browser handles
+presentation, filtering and sorting. Details are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## How this project was built
+
+Watchlist is also an exploration of **agent-assisted software engineering**. A human Product Owner
+defined requirements and made every product and architecture decision. An AI architecture agent
+helped design the system and wrote narrowly scoped task specifications. An AI implementation agent
+(Claude Code) implemented and verified one task at a time and marked it done when its acceptance
+criteria and checks passed. The Product Owner then reviewed the completion report and accepted it
+or requested a follow-up before the next task started. Git history and production deployments
+stayed under human control. The full model,
+including what kinds of evidence it produces, is described in
+[docs/development/agent-collaboration.md](docs/development/agent-collaboration.md), and every task
+specification is kept in [docs/tasks/](docs/tasks/).
 
 ## Getting started
 
@@ -104,17 +122,6 @@ More commands and local runtime modes are in the
 | [docs/development/](docs/development/development-guide.md)                  | Development guide                                               |
 | [docs/operations/](docs/operations/deployment.md)                           | Deployment, smoke test and diagnostics                          |
 | [docs/README.md](docs/README.md)                                            | Full documentation map, including historical evidence           |
-
-## How this project was built
-
-Watchlist is also an exploration of **agent-assisted software engineering**. A human Product Owner
-defined requirements and made every product and architecture decision. An AI architecture agent
-helped design the system and wrote narrowly scoped task specifications. An AI implementation agent
-(Claude Code) implemented and verified one task at a time, with completion reports reviewed before
-the next step. Git history and production deployments stayed under human control. The full model,
-including what kinds of evidence it produces, is described in
-[docs/development/agent-collaboration.md](docs/development/agent-collaboration.md), and every task
-specification is kept in [docs/tasks/](docs/tasks/).
 
 ## License
 

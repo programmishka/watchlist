@@ -25,7 +25,9 @@ adapter cannot export Durable Object classes.
 
 ## Rationale
 
-One object per user serializes that user's requests and allows exact per-user capacity checks.
+One object per user gives a single place where that user's data can be read, checked and written
+atomically in one `transactionSync`, which allows exact per-user capacity checks. (Asynchronous
+requests can interleave; correctness comes from the transaction, not from request serialization.)
 Overviews and summaries come from one object request. Point-in-time recovery exists for the object.
 The separate Worker is the only shape that both the adapter and `getPlatformProxy` support.
 

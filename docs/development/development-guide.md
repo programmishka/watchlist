@@ -46,7 +46,7 @@ and all code are formatted.
 
 ```text
 npm run dev     → synthetic user "local-development-user", real local KV, no Cloudflare account needed
-npm run preview → production authentication path under workerd; always unauthenticated locally (401)
+npm run preview → production authentication path under workerd; unauthenticated (401) without a token
 ```
 
 - **`npm run dev`** authenticates every request as `local-development-user`. This identity is chosen
@@ -55,9 +55,15 @@ npm run preview → production authentication path under workerd; always unauthe
   (Miniflare-backed storage under `.wrangler/`, isolated from production), so every feature works
   locally. Yahoo Finance and Frankfurter are real network calls in this mode.
 - **`npm run preview`** runs the *built* Worker, so it follows the production code path. There is no
-  Access session locally and no documented way to simulate the `Cf-Access-Jwt-Assertion` header, so
-  every API request is correctly rejected with `401`. This verifies the fail-closed path, but not
-  an authenticated round trip, which needs a real deployment behind Access.
+  Access session locally, so normally every API request is correctly rejected with `401`. This
+  verifies the fail-closed path.
+- **Authenticated local runs** of the built Worker are possible only with temporary test setup:
+  synthetic signed JWTs plus a temporary JWKS mock that a local-only configuration points
+  `ACCESS_TEAM_DOMAIN` to. The repository contains no script for this; any such setup must stay
+  local, use synthetic keys and be removed afterwards. It is never a production mechanism:
+  production verifies tokens only against the Cloudflare Access JWKS named by its Secrets. The
+  verifier itself is covered by unit tests that sign real JWTs against a local JWKS. Real Access
+  behaviour (login, allowlist) can only be observed after deployment.
 
 Never delete the local `.wrangler/state` directory casually: it holds your local KV data.
 
@@ -111,8 +117,13 @@ npm run build
 
 ## Conventions
 
-- TypeScript everywhere. Business logic stays on the server, as pure functions where practical.
-- Client-safe shared rules go in `src/lib/shared/` and must never import server modules.
+- TypeScript everywhere. Business rules are server-authoritative and implemented as pure
+  functions where practical. Investment calculations stay server-only.
+- Pure, dependency-free rules needed by both sides (input grammar, bounds, Research domain) go in
+  `src/lib/shared/` and must never import server modules. The browser may use them for early
+  validation and non-authoritative previews; the server validates and calculates independently.
+- In new or updated code comments, refer to ADR identifiers or named architecture sections
+  rather than section numbers, which change.
 - Keep Svelte components presentational. Workflow state belongs in `WatchlistWorkspace`.
 - Validate mutation input on the server, and return application error codes, never raw provider or
   infrastructure errors.

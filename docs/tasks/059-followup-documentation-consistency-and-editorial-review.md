@@ -1,6 +1,6 @@
 # TASK-059 Follow-up — Documentation Consistency and Editorial Review
 
-**Status:** Ready  
+**Status:** Done  
 **Prerequisite:** TASK-059 (Done)  
 **Next task:** TASK-054 — User Identity Boundary Hardening (O13)
 
@@ -105,3 +105,29 @@ Review git diff and git status (read-only). Verify changed claims against source
 ## 11. Completion report
 
 Report files changed, a finding-by-finding resolution matrix, source evidence, decisions left Proposed/Open, roadmap changes, screenshot/diagram status, version verification, link checks, actual command results and any deviations or unresolved issues. Confirm no code/configuration changes, remote actions or Git writes. Mark this follow-up Done only when its acceptance criteria are met; update the roadmap accordingly. Stop for Product Owner review before the next task.
+
+## Completion record (2026-12-12)
+
+Documentation-only. No application, test, dependency, generated-type, package-metadata or
+runtime-configuration file changed. No remote action, staging, commit or push.
+
+- **Changed:** `ARCHITECTURE.md`, `README.md`, `CLAUDE.md`, `docs/ROADMAP.md`,
+  `docs/architecture/research-target-architecture.md`, `docs/development/agent-collaboration.md`,
+  `docs/development/development-guide.md`, `docs/decisions/README.md`, ADR-003, ADR-005, ADR-006,
+  ADR-008, ADR-009, ADR-010, ADR-011, ADR-013, ADR-014, ADR-015, ADR-016.
+- **Verified against source:** dividend-yield fallback (`dividendYield.ts`), trim-only stock removal
+  (`WatchlistService.removeSymbol`, removal route), Target Price draft state (`TargetPriceCell.svelte`,
+  `StockPresentation.svelte`, `tests/e2e/stock-cards.spec.ts`), sortable columns
+  (`sortableStockColumns.ts`), unbounded Watchlist creation, provider-call conditions
+  (`WatchlistQueryService`, `FrankfurterAdapter`), diagnostic fields (`DiagnosticLogger`, adapters),
+  JWT unit tests, version tags (`git tag`, `package.json`).
+- **Reported, not verifiable from the repository:** the earlier authenticated local `workerd` runs
+  with synthetic JWTs and a JWKS mock (documented as reported, not recorded); GitHub release state
+  (not checked).
+- **Link check:** 256 relative links and anchors resolve. Mermaid diagrams were reviewed by hand
+  only (no renderer available locally); visual review remains a TASK-058 gate.
+- **Verification:** `npm run lint` passed; `npm run test` passed (48 files, 1,187 tests);
+  `npm run check` passed (0 errors, 0 warnings); `npm run build` passed. E2E not run
+  (documentation-only).
+- **Still Open/Proposed:** O10b, O13 (open); ADR-015 (proposed); storage-budget mechanism, keyed-hash
+  identity alternative and TASK-060 (proposed).

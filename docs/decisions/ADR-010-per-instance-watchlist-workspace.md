@@ -45,6 +45,9 @@ From the TASK-041 audit:
 ## Consequences and limitations
 
 - The per-instance invariant must be preserved by every future change.
+- Component-local state does not survive a remount. Because Table and Cards each mount their own
+  `TargetPriceCell`s, an uncommitted Target Price edit is discarded when the presentation switches
+  at the breakpoint (recorded as a finding in the [roadmap](../ROADMAP.md#additional-confirmed-findings)).
 - Research will use its own, independent `ResearchWorkspace`; `WatchlistWorkspace` must gain no
   Research knowledge ([target design §10](../architecture/research-target-architecture.md#10-frontend-target)).
 

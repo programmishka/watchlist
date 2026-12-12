@@ -9,7 +9,7 @@
 
 In production, some stocks showed a missing market cap (`—`) with no way to tell whether the cause
 was the market-data provider, FX conversion or an application defect. User-facing behaviour
-(fail soft, never fabricate values) was correct and had to stay unchanged.
+(fail soft, show `—` for unavailable values) had to stay unchanged.
 
 ## Decision
 
@@ -18,8 +18,10 @@ was the market-data provider, FX conversion or an application defect. User-facin
   Cloudflare captures in **Workers Logs** (`observability.enabled: true`, full sampling).
 - **Only anomalies** are logged: `market_data_incomplete`, `market_cap_conversion_unavailable`,
   `market_data_composition_anomaly`, `market_data_provider_failure`, `fx_provider_failure`.
-- Context is bounded and must not contain authentication material, user identity, complete
-  Watchlists, Target Prices, savings amounts or raw provider responses. Provider errors are
+- Context is bounded and uses an allowlist (symbol, reason, missing fields, currency codes,
+  provider, operation, error category and truncated message). It must not contain authentication
+  material, user identity, complete Watchlists, Target Prices, savings amounts or raw provider
+  responses. Provider errors are
   reduced to a category plus a message of at most 200 characters.
 
 ## Rationale
@@ -38,6 +40,9 @@ built.
 
 - Workers Logs retention and daily volume are limited by the plan; this is not long-term archival.
 - Successful operations leave no trace by design.
+- Logged stock symbols can, in context, indicate a user's investment interests. Platform-level
+  request metadata recorded by Cloudflare is outside this allowlist.
+- A missing dividend is not diagnosed (the dividend-yield fallback to `0` is a known limitation).
 - Research will use an even stricter allowlist with no exception messages
   ([target design §11](../architecture/research-target-architecture.md#11-security-and-diagnostics-target)).
 

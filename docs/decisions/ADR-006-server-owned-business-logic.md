@@ -13,12 +13,17 @@ benefits from immediate feedback on simple input rules.
 
 ## Decision
 
-- Every business formula has **exactly one implementation, on the server**, as a pure function.
-  The client never derives business values, for example it never computes `price / targetPrice - 1`.
+- Business rules are **server-authoritative**: the server independently validates input and
+  computes every authoritative result.
+- Each rule has **exactly one implementation**. Rules are never duplicated across environments.
+- The existing **investment calculations** (distance, dividend yield, market-cap conversion,
+  factors, allocation, invested total) are **server-only**. The client never derives these values;
+  for example it never computes `price / targetPrice - 1`. This decision does not permit moving
+  them into the browser.
 - Small **pure, dependency-free modules in `src/lib/shared/`** hold rules that both sides need:
-  the symbol grammar, Watchlist-name length, the numeric bounds, and the Research domain. They are
-  authoritative only when executed on the server. The browser uses them for early feedback and
-  previews.
+  the symbol grammar, Watchlist-name length, the numeric bounds, and the Research domain. The
+  browser may use them for early validation and **non-authoritative previews**; the server applies
+  the same modules independently, and its result always wins.
 - `src/lib/shared/` never imports server modules, Svelte or SvelteKit.
 - Filtering, sorting and formatting of already-loaded data are client-side presentation concerns.
 

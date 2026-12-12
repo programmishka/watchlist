@@ -21,13 +21,14 @@ flowchart TD
     decision -->|yes| po["Product Owner decides<br/>(recorded in task / decision register)"]
     decision -->|no| task
     po --> task["Task specification<br/>docs/tasks/NNN-*.md, status Ready"]
-    task --> impl["Implementation + tests + verification<br/>(implementation agent)"]
-    impl --> report["Completion report"]
+    task --> impl["Implementation, tests, verification<br/>(implementation agent)"]
+    impl --> done["Agent marks task Done when criteria and checks pass<br/>(technical completion)"]
+    done --> report["Completion report"]
     report --> review["Review of the report<br/>(Product Owner + architecture agent)"]
-    review -->|accepted| done["Task marked Done;<br/>Product Owner commits"]
+    review -->|accepted| commit["Product Owner commits"]
     review -->|defect or gap| follow["Feedback or follow-up task"]
-    follow --> impl
-    done --> deploy["Production deployment<br/>(Product Owner, manual)"]
+    follow --> task
+    commit --> deploy["Production deployment<br/>(Product Owner, manual, when chosen)"]
 ```
 
 1. **Requirements.** The Product Owner describes desired behaviour or brings an observation from
@@ -39,36 +40,95 @@ flowchart TD
 3. **Task specification.** Each change becomes a Markdown task with context, required behaviour,
    architecture constraints, non-goals, test scenarios, acceptance criteria, verification commands
    and completion-report requirements. Only `Ready` tasks may be implemented.
-4. **Implementation.** The implementation agent has considerable autonomy *inside* the task, but
-   reports conflicts with the architecture instead of silently redesigning.
-5. **Completion report.** It lists the changes, the verification commands with their results, and
-   any assumptions, deviations and open decisions. The task is marked `Done` only when all
-   acceptance criteria and checks pass.
-6. **Review and follow-up.** The report is reviewed before the next task is defined. Defects and gaps
-   lead to feedback or follow-up tasks (for example `046-followup`, `048b-remote-verification-continuation`).
-7. **Spikes validate assumptions** before they become dependencies: Yahoo Finance under `workerd`
+4. **Implementation and technical completion.** The implementation agent has considerable autonomy
+   *inside* the task, but reports conflicts with the architecture instead of silently redesigning.
+   When every acceptance criterion and required check passes, it marks the task `Done` and writes a
+   completion report listing the changes, the commands run with their results, and any
+   assumptions, deviations and open decisions.
+5. **Review and acceptance.** `Done` is technical completion, not acceptance. The Product Owner,
+   with the architecture agent, reviews the report afterwards and either accepts the result or
+   requests changes through feedback or a follow-up task (for example `046-followup`,
+   `048b-remote-verification-continuation`, `059-followup`). A `Done` task never authorizes the
+   next task or a deployment.
+6. **Spikes validate assumptions** before they become dependencies: Yahoo Finance under `workerd`
    (TASK-002), Durable Object feasibility locally (TASK-048a) and remotely (TASK-048b). Spike
    results inform decisions; they do not make them.
-8. **Git and production stay under human control.** Agents never stage, commit, push or deploy to
-   production. Temporary remote experiments (TASK-048b) ran on separate, synthetic Workers under
-   step-by-step Product Owner approval and were deleted afterwards.
+7. **Git and production stay under human control.** Agents never stage, commit, push or deploy to
+   production. The temporary remote experiments of TASK-048b ran as separate, synthetic Workers on
+   the existing Cloudflare account, each step approved by the Product Owner, and the Workers were
+   deleted afterwards.
+
+## Case studies
+
+Three short examples of how the process handled larger questions. Each links to its records.
+
+### Frontend responsibility audit and incremental refactoring (TASK-041 – TASK-044)
+
+- **Trigger.** After the responsive work (TASK-034 – TASK-036), `+page.svelte` owned most page state,
+  derived values and workflow rules, several of them duplicated and testable only in the browser.
+- **Analysis.** TASK-041 was an audit only. It inventoried components and state, compared three
+  options (page-owned state with component extraction; extraction plus a rune-based workspace;
+  independent feature stores) and recommended the second, phased.
+- **Increments.** TASK-042 extracted `StockAddForm` and `InvestmentAllocationControls`; TASK-043
+  extracted `StockPresentation`; TASK-044 introduced the per-instance `WatchlistWorkspace` with unit
+  tests against a fake API. Each step was a separate task with unchanged behaviour as a criterion.
+- **Records:** [frontend audit](../architecture/frontend-architecture-audit.md),
+  [ADR-010](../decisions/ADR-010-per-instance-watchlist-workspace.md), `docs/tasks/041-*` – `044-*`.
+
+### Input-boundary audit and hardening (TASK-037 – TASK-039)
+
+- **Trigger.** A deliberate review question: which externally controlled inputs have explicit
+  server-side bounds?
+- **Analysis.** TASK-037 audited every route and input without changing behaviour. It found, among
+  others, no length bound on stock symbols before the provider call, no canonical grammar on the
+  Target Price path, no upper bounds for several fields, and request bodies parsed before any size
+  check.
+- **Increments.** TASK-038 added the field and capacity bounds; TASK-039 added the bounded 4 KiB body
+  reader. The audit document records which findings were closed. The stock-removal path symbol was
+  left outside the final bound scope and is documented as such.
+- **Records:** [input-boundary audit](../security/input-boundary-audit.md),
+  [ADR-008](../decisions/ADR-008-server-side-resource-boundaries.md), `docs/tasks/037-*` – `039-*`.
+
+### Research persistence decision (TASK-047 – TASK-048b)
+
+- **Initial proposal.** TASK-047 proposed Research storage in KV (per-symbol history documents plus
+  a per-user summary projection) and listed open decisions.
+- **Finding.** In the follow-up, the Product Owner added a binding requirement: no acknowledged
+  review may be silently lost, and no stale edit may overwrite a newer one undetected. The
+  revised analysis showed that KV, which has no compare-and-swap, cannot meet it, and proposed one
+  SQLite-backed Durable Object per user in a separate Worker. D1 was assessed as technically
+  capable but not chosen; one object per symbol was rejected.
+- **Implementation of the safe part.** TASK-048 implemented only the pure domain. It corrected two
+  design defects found while implementing (a frequency-inheritance contradiction and a Source URL
+  byte-cost error), leading to decisions O17 and O16.
+- **Experiments.** TASK-048a showed local feasibility (PASS), including a negative control that
+  proved a transaction pitfall real. TASK-048b first worked locally, then, step by step and with
+  separate Product Owner approvals, deployed two temporary synthetic Workers, verified EU
+  jurisdiction and point-in-time restore, and deleted the Workers.
+- **Decision and limits.** The Product Owner approved the storage design and EU jurisdiction
+  (2026-12-11). The verdict stayed **CONDITIONAL** with recorded residual limitations, and TASK-049
+  still requires an explicit release.
+- **Records:** [Research target design](../architecture/research-target-architecture.md),
+  [decision register](../decisions/README.md#research-decision-register), the
+  [historical design](../architecture/stock-research-architecture-design.md) and both spike reports.
 
 ## Kinds of evidence and their strength
 
 | Evidence | Produced by | Strength |
 | --- | --- | --- |
 | Automated tests in the repository (Vitest, Playwright) | Implementation agent | Reproducible by anyone. Tests are written by the same agent that writes the code, so they are only as good as the scenarios specified and chosen. |
-| Verification results in completion reports ("`npm run test` passed") | Implementation agent | **Reported**, not independently re-executed by a third party. The Product Owner can re-run them, and the commands are deterministic. |
+| Verification results in completion reports ("`npm run test` passed") | Implementation agent | **Reported**, not independently re-executed by a third party. The Product Owner can re-run the same commands, but a repeatable command does not guarantee an identical outcome: browser tests showed intermittent failures under high parallelism (TASK-023/024), which is why Playwright workers are pinned to 4 (TASK-025). |
 | Spike measurements and remote observations | Implementation agent, with explicit Product Owner approval for remote steps | Reported with evidence labels (Observed / Documented / Unverified). Account dashboard facts are recorded only when the Product Owner supplied them. |
 | Production observations and smoke tests | Product Owner | Direct human observation (for example the TASK-028 Access smoke test). |
-| Review of completion reports | Product Owner and architecture agent | A review of the *reported* outcome and the changed documentation. It is **not** an independent line-by-line code review. No independent human or third-party code review has been performed. |
+| Review of completion reports | Product Owner and architecture agent | A review of the *reported* outcome and the changed documentation. It is **not** an independent line-by-line code review. No independent code review is recorded in the repository. |
 | Architecture and decision records | All parties | Approval states are recorded only from explicit Product Owner decisions, never inferred from recommendations or successful experiments. |
 
 ## What this model is not
 
 - Agents do not deploy to production or modify the Cloudflare account autonomously.
 - A successful experiment is not an approval, and a recommendation is not a decision.
-- "Done" means the specified acceptance criteria and checks passed as reported. It does not mean that
+- "Done" means the specified acceptance criteria and checks passed as reported (technical
+  completion). Product Owner acceptance is a separate step. "Done" does not mean that
   every design proposed in that task was implemented or approved (for example TASK-047 produced a
   proposal; TASK-048b ended with a CONDITIONAL verdict).
 

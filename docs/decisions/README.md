@@ -87,8 +87,8 @@ treated as approved:
 | --- | --- |
 | Revision model, edit and create preconditions, retry-key format and replay semantics ([ADR-015](ADR-015-research-revision-and-idempotency.md)) | TASK-049 |
 | Generation-aware revision identity after point-in-time restore | TASK-049 (identity), TASK-056 (renewal procedure) |
-| Opaque Durable Object names derived from the authenticated subject (for example a keyed hash) | TASK-049 |
-| Logical-delta storage admission rule and a typed `STORAGE_BUDGET_EXCEEDED` result | TASK-049 |
+| Keyed-hash Durable Object names as an **alternative** to the baseline `idFromName(userId)` (needs a secret, rotation and identity-migration plan) | TASK-049 (only if pursued) |
+| Storage-budget enforcement by an actual post-mutation `databaseSize` check inside `transactionSync` (appends and logically growing edits; sentinel rollback), and a typed `STORAGE_BUDGET_EXCEEDED` result | TASK-049 |
 | Keyset cursor format (`v`, last key, revision), `historyChanged` signal | TASK-049 / TASK-050 |
 | REST routes, DTOs and Research error codes | TASK-050 |
 | `ResearchWorkspace` structure, request generations, drawer and overview design | TASK-051 to TASK-053 |

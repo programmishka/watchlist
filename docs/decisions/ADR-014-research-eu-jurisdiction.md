@@ -19,6 +19,10 @@ empty object, so the choice must be made before the first production write.
   namespace, through an explicit, visibly named switch that a deployed Worker cannot enable. A test
   must prove that the production factory refuses the default namespace.
 - Any future change of jurisdiction requires an explicit migration strategy.
+- Object identity baseline (from the design and spikes, not a separate decision):
+  `jurisdiction("eu").idFromName(userId)` with the verified user ID. A keyed-hash name derivation
+  was suggested in TASK-048b but is an unapproved alternative with key-lifecycle and migration
+  costs ([target design §6.3](../architecture/research-target-architecture.md#63-jurisdiction-and-object-identity-accepted-o12)).
 
 ## Rationale
 

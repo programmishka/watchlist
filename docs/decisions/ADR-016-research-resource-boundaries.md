@@ -38,8 +38,11 @@ maintained counters.
 
 ## Consequences and limitations
 
-The exact logical-versus-physical admission rule and the typed rejection code are proposals for
-TASK-049. Billing equivalence of the SQL row counters is unverified.
+The enforcement mechanism is a proposal for TASK-049: for appends and logically growing edits,
+measure the actual post-mutation `databaseSize` inside `transactionSync` before commit and roll
+back via a private sentinel if it exceeds the budget; logically neutral or reducing corrections
+are admitted. The typed rejection code is also proposed. Measured row costs from the spikes
+describe the spike schemas only; TASK-049 must measure the real repository operations. Billing equivalence of the SQL row counters is unverified.
 
 ## Related
 

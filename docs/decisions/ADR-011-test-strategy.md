@@ -9,7 +9,7 @@
 
 Business rules need fast, deterministic tests. Browser workflows need regression protection.
 Neither should depend on Cloudflare, Yahoo or Frankfurter. Research storage guarantees
-(transactions, serialization, unique indexes) are platform properties that fakes cannot prove.
+(transaction atomicity and isolation, unique indexes) are platform properties that fakes cannot prove.
 
 ## Decision
 
@@ -27,7 +27,7 @@ Neither should depend on Cloudflare, Yahoo or Frankfurter. Research storage guar
 ## Rationale
 
 Each layer tests what it can prove cheaply. Only real `workerd` with SQLite can demonstrate
-rollback, serialization and atomic uniqueness.
+rollback, transactional isolation under concurrent requests and atomic uniqueness.
 
 ## Alternatives considered
 
