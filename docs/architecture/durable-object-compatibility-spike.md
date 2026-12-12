@@ -1,5 +1,12 @@
 # TASK-048a — Durable Object Compatibility Spike
 
+> **Evidence record (marked by TASK-059).** The decisions informed by this spike are
+> consolidated in [`research-target-architecture.md`](research-target-architecture.md) and the
+> [decision register](../decisions/README.md#research-decision-register); decision states in
+> §13 below are as of 2026-12-03 and were later updated by TASK-048b. References to
+> `ARCHITECTURE.md §N` point to the pre-TASK-059 snapshot in
+> [`history/architecture-before-task-059.md`](history/architecture-before-task-059.md).
+
 Date: 2026-12-03 · Status: **complete** · Verdict: **PASS (local feasibility)** with explicit deployment gates (§12)
 
 This report records an isolated, time-boxed experiment. It is **not** the Research

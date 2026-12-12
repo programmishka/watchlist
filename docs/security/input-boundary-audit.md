@@ -1,5 +1,11 @@
 # Input Boundary Security Audit
 
+> **Audit evidence (marked by TASK-059).** The resulting bounds are the current architecture
+> and are summarized in [`ARCHITECTURE.md` §12](../../ARCHITECTURE.md#12-security-and-resource-boundaries).
+> References to `ARCHITECTURE.md §N` in this document point to the pre-TASK-059 snapshot
+> preserved at
+> [`../architecture/history/architecture-before-task-059.md`](../architecture/history/architecture-before-task-059.md).
+
 Status: Complete (TASK-037); field/resource-bound findings closed by TASK-038; request-body-size finding closed by TASK-039
 
 This document is the output of TASK-037. It is an **audit and design

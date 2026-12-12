@@ -1,0 +1,565 @@
+# Stock Research — Target Architecture
+
+> **Status: accepted target design, mostly not implemented.**
+> Implemented: the pure Research domain in `src/lib/shared/` (TASK-048), which is not wired
+> into the application. **Not implemented and not deployed:** Research persistence, the
+> storage Worker, the REST API and the UI. The running system is the KV-based Valuation
+> application described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
+>
+> This document is the **authoritative** consolidated description of the accepted Research
+> target design. It replaces reading the revision chain in
+> [`stock-research-architecture-design.md`](stock-research-architecture-design.md), which is
+> kept as the historical record of alternatives and reasoning, together with the spike
+> reports listed in [§15](#15-evidence-and-history).
+
+Every normative statement carries one of these labels:
+
+| Label | Meaning |
+| --- | --- |
+| **Accepted** | Approved by the Product Owner, or a binding requirement from a PO-authored task. Source given. |
+| **Implemented** | Exists in the repository today (pure domain only), with file reference. |
+| **Proposed** | Recommended design detail that has **not** been explicitly approved. Final shape decided in the named task. |
+| **Open** | Undecided. Listed in the [decision register](../decisions/README.md#research-decision-register). |
+
+---
+
+## 1. Purpose and scope
+
+Stock Research adds qualitative, documented fundamental reviews to the existing
+Valuation workspace:
+
+- a history of reviews per stock (earnings reviews and event-driven reviews);
+- a current thesis status (*Intact*, *Under observation*, *At risk*);
+- a review plan based on fixed fiscal reporting checkpoints;
+- a Research view and overview for the active Watchlist.
+
+**Accepted product requirements** (TASK-047 §1–§6, re-confirmed by the TASK-047 follow-up):
+
+| # | Requirement |
+| --- | --- |
+| B1 | Research identity is **authenticated user + canonical stock symbol**, independent of Watchlist membership. |
+| B2 | Symbols use the existing `parseStockSymbol` normalization and grammar. There is no second grammar. |
+| B3 | One Research history per user and symbol, shared by all Watchlists. Users are isolated. |
+| B4 | Removing a stock or deleting a Watchlist never deletes Research; re-adding the stock restores access. |
+| B5 | Stocks without Research are **Not assessed**. No migration and no fabricated reviews. |
+| B6 | Research and Valuation are independent. Research never changes Target Price, Investment Factor or Savings Amount, and never invalidates an allocation. |
+| B7 | Price, currency, Target Price and distance are read from Valuation data and never duplicated into Research records. |
+| B8 | All UI labels and documentation are in English ("Under observation", never "Monitor"). |
+
+**Non-goals for version 4.0.0:** calendar due-date indicators, notifications, earnings
+calendars, report retrieval or storage, monitoring tags, numeric quality scores,
+cross-Watchlist or cross-user aggregation, allocation changes, provider changes, Research
+export or import, and deletion or editing of historical reviews. Deferred ideas are tracked in
+the [roadmap](../ROADMAP.md#deferred-ideas).
+
+---
+
+## 2. Domain model (Implemented)
+
+Source: `src/lib/shared/fiscalPeriod.ts`, `research.ts`.
+
+```ts
+type FiscalPeriodLabel = 'Q1' | 'Q2' | 'Q3' | 'Q4' | 'H1' | 'H2' | 'FY';
+interface FiscalPeriod { fiscalYear: number /* 1900..2100 */; period: FiscalPeriodLabel }
+
+type ReviewType      = 'EARNINGS' | 'EVENT_DRIVEN';
+type ThesisStatus    = 'INTACT' | 'UNDER_OBSERVATION' | 'AT_RISK';
+type ReviewFrequency = 'ANNUALLY' | 'SEMI_ANNUALLY' | 'QUARTERLY';
+type ReviewDate      = string; // 'YYYY-MM-DD', calendar date, no timezone
+
+interface ResearchReviewCore {
+  reviewedAt: ReviewDate;
+  reviewType: ReviewType;
+  reportingPeriod?: FiscalPeriod;          // required for EARNINGS; context only for EVENT_DRIVEN
+  thesisStatus: ThesisStatus;
+  reviewFrequency?: ReviewFrequency;       // resolved value stored on the review (§4.3)
+  nextReviewPeriodOverride?: FiscalPeriod;
+  monitoringFocus?: string;
+  comment?: string;
+  sourceUrl?: string;
+}
+interface IdentifiedResearchReview extends ResearchReviewCore {
+  id: string;         // injected by the caller
+  createdAt: string;  // canonical ISO-8601 UTC instant, injected by the caller
+}
+// ResearchReviewRecord additionally carries effectivePlannedPeriod (the plan snapshot, §4.5).
+```
+
+Invariants:
+
+- `NOT_ASSESSED` is **never stored**. It is derived only when an authoritative read has
+  confirmed that no reviews exist (O1, Accepted).
+- An `EARNINGS` review requires `reportingPeriod`. An `EVENT_DRIVEN` review may carry one as
+  context, but it never contributes to the earnings anchor.
+- Stored period labels are kept as entered: `Q4` is never rewritten to `FY`, `Q2` never to
+  `H1`.
+- `reviewedAt` is compared as a string and never converted through `Date` or a timezone.
+  `createdAt` is an audit instant and is never shown as the review date.
+- **Storage metadata never enters the domain.** Revision numbers, sequence numbers and retry
+  keys/hashes belong to the storage and transport boundary (O8, Accepted). `ResearchSummary`
+  has no revision. A `VersionedResearchSummary` is a later storage/transport type.
+  `effectivePlannedPeriod` is business data, unrelated to revision metadata.
+- The pure modules import no Svelte, SvelteKit, server module, storage, provider or clock,
+  and keep no module state.
+
+---
+
+## 3. Fiscal review scheduling (Implemented, Accepted)
+
+Scheduling uses **fixed fiscal reporting checkpoints**, never elapsed calendar time and never
+the review date. Fiscal-year labels are company-specific and never inferred from a calendar
+date.
+
+```text
+period → checkpoint           frequency      → allowed checkpoints
+Q1 → 1                        ANNUALLY       → {4}
+Q2, H1 → 2                    SEMI_ANNUALLY  → {2, 4}
+Q3 → 3                        QUARTERLY      → {1, 2, 3, 4}
+Q4, H2, FY → 4
+
+next = smallest allowed checkpoint > anchor checkpoint, same fiscal year;
+       otherwise the smallest allowed checkpoint of fiscal year + 1.
+Output labels: checkpoint 4 → FY (always); semi-annual 2 → H1; quarterly n → Qn.
+Rollover beyond fiscal year 2100 → no automatic period.
+```
+
+**Authoritative matrix** (anchor → next automatic review period):
+
+| Anchor | Annually | Semi-annually | Quarterly |
+| --- | --- | --- | --- |
+| Q1 FY2026 | FY2026 | H1 FY2026 | Q2 FY2026 |
+| Q2 FY2026 | FY2026 | FY2026 | Q3 FY2026 |
+| H1 FY2026 | FY2026 | FY2026 | Q3 FY2026 |
+| Q3 FY2026 | FY2026 | FY2026 | FY2026 |
+| Q4 FY2026 | FY2027 | H1 FY2027 | Q1 FY2027 |
+| H2 FY2026 | FY2027 | H1 FY2027 | Q1 FY2027 |
+| FY2026 | FY2027 | H1 FY2027 | Q1 FY2027 |
+
+No anchor or no frequency means no automatic period. Implementation:
+`nextAutomaticReviewPeriod` in `src/lib/shared/researchSchedule.ts`, tested table-driven
+over all 21 cases.
+
+Thesis-based frequency **suggestions** are input assistance only (Intact → Annually,
+Under observation → Semi-annually, At risk → Quarterly; `suggestedReviewFrequency`). No
+domain function applies them, and the UI must not overwrite a deliberate choice with them.
+
+---
+
+## 4. Review history semantics
+
+### 4.1 Current review and earnings anchor (Implemented, Accepted O2)
+
+Two **independent** selections:
+
+| Concept | Rule |
+| --- | --- |
+| **Current review** (current thesis, current override, current frequency) | Maximum under `(reviewedAt DESC, createdAt DESC, id DESC)` |
+| **Earnings anchor** (last reviewed earnings period) | Among `EARNINGS` reviews: the highest `(fiscalYear, checkpoint)`. Ties are broken by review order only to choose which stored label to report |
+
+So a later-recorded analysis of *older* earnings never moves the plan backwards. A backdated
+earnings review with a *higher* checkpoint can move the anchor forward without becoming
+current.
+
+### 4.2 Write intents (Implemented, Accepted O7)
+
+There are exactly two write intents and no deletion:
+
+- **Append** a new review. All earlier reviews are preserved.
+- **Edit the current review** in place. Its `id` and `createdAt` are kept. Non-current
+  reviews are immutable.
+
+Implementation: `appendReview` and `editCurrentReview` in `researchLifecycle.ts`. These are
+the **only** implementation of the lifecycle rules: the future store and the client preview
+must call them rather than reimplement them.
+
+### 4.3 Resolved frequency and explicit intent (Implemented, Accepted O17)
+
+A review's frequency is **resolved when the review is built and stored on it**. Only the
+current review determines the live frequency; derivation never searches older reviews.
+
+| Situation | Resolved frequency stored on the review |
+| --- | --- |
+| Append, field omitted | The chronological predecessor's resolved frequency (none if there is no predecessor) |
+| Append, field `null` | None (explicitly cleared) |
+| Append, value | That value |
+| Edit current | The draft **must** state `null` or a value; omission is rejected (`REQUIRED`) |
+
+`nextReviewPeriodOverride` follows the same explicit-intent rule on edit: it must be stated
+as `null` (clear) or a period (set).
+
+### 4.4 Override lifecycle (Implemented, Accepted O3–O5 as refined by TASK-048)
+
+The override is a field **on a review**, and only the current review's override is used:
+
+```text
+nextReviewPeriod       = currentReview.nextReviewPeriodOverride ?? nextAutomaticReviewPeriod(anchor, frequency)
+nextReviewPeriodSource = 'override' | 'automatic' | none
+```
+
+| Situation | Effect |
+| --- | --- |
+| New current `EARNINGS` review, override omitted | The previous override is not inherited; the plan is automatic. |
+| New current `EVENT_DRIVEN` review, override omitted, resolved frequency unchanged | The previous override is inherited. |
+| New current `EVENT_DRIVEN` review, override omitted, frequency changed | The override is cleared; the plan is automatic. The UI must show both and allow re-entry. |
+| Explicit period / explicit `null` on append or edit | Sets / clears the override. |
+| Backdated append (does not become current) | Never changes the current thesis, frequency or override. Its own override is kept as history only. It may advance the anchor and therefore recompute an *automatic* plan. |
+| No anchor or no frequency | No automatic plan; a manual override is still allowed. |
+| Override at the same or an earlier checkpoint than the automatic result | Allowed and stored verbatim; `compareOverrideToAutomatic` classifies it so the UI can warn. |
+| Override outside 1900–2100 | Invalid. |
+
+### 4.5 Plan snapshots (Implemented, Accepted O7)
+
+`effectivePlannedPeriod` on a review records **the live plan immediately after the mutation
+that created or last corrected that review**. For a backdated append it is derived from the
+unchanged current review. No other review's snapshot is ever rewritten, and snapshots are
+never read by scheduling or summary derivation. They are a record, not an input. The UI must
+label them as such ("Plan after this entry"), never as "Next review".
+
+### 4.6 Summary (Implemented)
+
+`deriveResearchSummary(symbol, reviews)` returns `undefined` for an empty history, otherwise:
+`symbol`, `thesisStatus`, `reviewFrequency?`, `lastFundamentalReviewDate`,
+`lastReviewedEarningsPeriod?` (anchor, original label), `nextReviewPeriod?`,
+`nextReviewPeriodSource?`, `currentReviewId` and `reviewCount`. The caller must pass the
+**complete** history; a paginated subset produces a wrong summary.
+
+To preview the effect of correcting the current review, the client needs either the complete
+history reduced to the scheduling fields (`id`, `createdAt`, `reviewedAt`, `reviewType`,
+`reportingPeriod`, `thesisStatus`, `reviewFrequency`, `nextReviewPeriodOverride`), or two
+server-derived alternatives computed without the current review: the review that would
+become current, and the anchor that would remain. A loaded history page is never enough. The
+exact transport shape is TASK-050 (**Proposed**).
+
+---
+
+## 5. Validation and content rules (Implemented; Accepted O11, O16)
+
+Source: `researchValidation.ts`.
+
+| Field | Rule |
+| --- | --- |
+| `reviewedAt` | Strict `YYYY-MM-DD`, real calendar date, years 1900–2100, pure string arithmetic |
+| `monitoringFocus` | ≤ 250 UTF-16 code units after trimming; no control characters |
+| `comment` | ≤ 1,000 code units after CR/CRLF → LF and trimming; LF is the only allowed control character |
+| `sourceUrl` | Absolute `http`/`https` only; no credentials; normalized with `URL.href`; ≤ 2,048 characters **after** normalization; rejected if the normalized form contains `\` or `"` (O16); stored as the normalized form; **never fetched by the server** |
+| All free text | Lone surrogates and C0/DEL/C1 controls (including TAB) are rejected. The raw value is scanned before trimming. No Unicode normalization; plain text only. Empty after trimming means absent. |
+| Caller-supplied identity | `id` is 1–64 characters of `[A-Za-z0-9_-]`; `createdAt` is a canonical `toISOString()` value |
+
+**Future dates (O10b, Open).** The pure validator does not check for future dates, because
+that needs a clock. The proposed rule is to reject `reviewedAt` later than *today (UTC)
++ 1 day*, using only the server clock: real time zones run at most 14 hours ahead of UTC, so
+this never rejects a legitimate local "today". The alternative is a per-user time zone
+setting. The decision belongs to TASK-050 and the clock is injected in the application
+service.
+
+Display rules: plain text only (no `{@html}`), `white-space: pre-wrap`, and links rendered
+with `rel="noopener noreferrer nofollow"`.
+
+---
+
+## 6. Persistence target (Accepted O6, O6c, O12, O15)
+
+### 6.1 Storage primitive
+
+| Aspect | Decision |
+| --- | --- |
+| Storage | **One SQLite-backed Durable Object per authenticated user**, holding all of that user's Research (O6, Accepted 2026-12-11). |
+| Why not KV | The binding requirement below needs atomic read-check-write. KV has no compare-and-swap, so a revision pre-check on KV cannot close the lost-update window. |
+| Why not one object per symbol | An overview would need up to 1,000 object requests, and no single object could enforce the per-user symbol cap. |
+| Why not D1 | Technically capable, but it adds a separate relational database service with schema migrations as a deployment artifact. Embedded SQLite in a Durable Object was accepted as compatible with the "no relational database service" constraint (O6c, Accepted). |
+| Valuation data | Watchlists and Target Prices **stay in KV**. No migration (O6c, Accepted). |
+
+**Binding requirement** (TASK-047 follow-up): *A successfully acknowledged Research review must
+not be silently lost through a concurrent create or edit. A stale edit must not overwrite a
+newer accepted correction without detection.* UI single-flight guards, eventual consistency,
+revision pre-checks and retry IDs do not, on their own, satisfy this.
+
+### 6.2 Separate storage Worker and integration
+
+`@sveltejs/adapter-cloudflare` generates a Worker that exports only `default` and cannot
+export Durable Object classes, and `getPlatformProxy` requires a Durable Object binding to name
+another script. The only supported shape is therefore a **second Worker** (O15, Accepted):
+
+```mermaid
+flowchart LR
+    subgraph app["Worker 'watchlist' (adapter-generated)"]
+        routes["Research routes"] --> service["ResearchService"]
+        service --> repoIf["ResearchRepository (interface)"]
+        repoImpl["DurableObjectResearchRepository"] -.->|implements| repoIf
+    end
+    subgraph store["Storage Worker (hand-written, no public surface)"]
+        dobj["ResearchStore (Durable Object class)<br/>SQLite + transactionSync"]
+    end
+    shared["src/lib/shared (pure Research domain)"]
+    repoImpl -->|"typed RPC via script_name binding<br/>EU namespace"| dobj
+    service --> shared
+    dobj --> shared
+```
+
+- **Dependency direction:** the store depends only on the pure shared modules. The app depends
+  on the repository interface. Only `DurableObjectResearchRepository` knows a Durable Object
+  exists.
+- **Typed RPC:** `npm run gen` must pass both Wrangler configurations (`-c` twice) so the
+  binding is generated as `DurableObjectNamespace<ResearchStore>`. `check` and `build` need no
+  change (TASK-048a, verified locally and remotely).
+- **Errors across RPC:** expected outcomes (conflict, capacity, not found, key reuse, …) return
+  as discriminated result objects. **Every thrown error maps to the generic
+  `PERSISTENCE_ERROR`**, because thrown-error text is unreliable across the development proxy
+  and must never reach clients.
+- **No public surface:** the storage Worker has `workers_dev: false`, `preview_urls: false` and
+  no routes, and its default `fetch` rejects everything. Remote evidence: platform error 1042,
+  identical to a nonexistent Worker. A dashboard confirmation for the production storage
+  Worker is still required (residual limitation 3).
+
+### 6.3 Jurisdiction and object identity (Accepted O12)
+
+- Production Research objects use `jurisdiction("eu")` **exclusively**, with no fallback to the
+  default namespace (PO decision 2026-12-11).
+- `workerd` cannot emulate jurisdictions. Only local development may use the default namespace,
+  through an explicit, visibly named development switch that cannot be enabled in a deployed
+  Worker. Deployed configuration must name the jurisdiction and fail closed if it is missing
+  or not `eu`. A test must prove the production factory refuses the default namespace
+  (TASK-048b §25, requirement for TASK-049).
+- Changing jurisdiction later addresses a **different, empty object**. It requires an explicit
+  migration strategy and is effectively irreversible without one.
+- The guarantee covers where the Durable Object runs and stores data. It does **not** cover
+  request termination, Cloudflare Access or the SvelteKit Worker, and object IDs are logged
+  outside the jurisdiction. Physical residency is a documented platform guarantee only, not
+  independently verified (residual limitation 4).
+- **Proposed** (TASK-048b recommendation): derive object names from the authenticated subject
+  without exposing it, for example with a keyed hash, rather than using the raw `sub`.
+
+### 6.4 Transactions and data layout (Accepted principles; Proposed schema)
+
+- Each mutation does its asynchronous work first (validation, canonical hashing) and then runs
+  **one synchronous `transactionSync`** containing only SQL. A domain rejection after any write
+  must throw a private sentinel that is caught outside the transaction. Returning a rejection
+  from inside the callback after writing commits the writes (demonstrated by a negative
+  control in TASK-048a).
+- Durable Objects serialize the requests for one object, and `transactionSync` makes the body
+  atomic. Both properties were demonstrated on real SQLite: 50× per case locally and 30× per
+  case remotely, with zero failures.
+- **Maintained counters**, updated atomically with the mutation and with **no independent
+  mutable projection** (Accepted 2026-12-11). Per-append `COUNT(*)` reads grow with history
+  (measured N + ~4 rows read), whereas a maintained counter costs a constant 4 rows read and
+  5 rows written (measured locally and remotely).
+- Per-symbol summary rows are recomputed inside the same transaction from the pure functions.
+  Scheduling is never expressed in SQL.
+- Schema changes are additive and forward-only, with a `schema_version` in a `meta` table.
+  RPC changes are additive so an older app version keeps working during a rollout. Code
+  rollback does not reverse a migration.
+- **Proposed:** the Revision 2 schema (`meta`, `review`, `symbol_summary`; see the
+  [historical design §R7.3](stock-research-architecture-design.md#r73-recommended-design--per-user-sqlite-durable-object))
+  is the starting point. It must be revised for maintained counters, a unique `(symbol, seq)`
+  ordering index, and separate create and edit retry identities (§7).
+
+---
+
+## 7. Revisions, retries and recovery (Proposed — ADR-015)
+
+Only the binding requirement in §6.1 and the maintained counters are accepted. The mechanism
+below is the recommended design; TASK-049 must finalize it.
+
+| Aspect | Proposed rule |
+| --- | --- |
+| Revision | A monotonic per-user mutation counter in `meta`, incremented exactly once per accepted content mutation; rows record the revision at which they last changed. It is exposed on every read and write response. |
+| Edit precondition | `expectedRevision` is mandatory on edit and must equal the row's current revision; otherwise `409` with `currentRevision`, and nothing is written. |
+| Create precondition | `expectedRevision` is optional on create, so concurrent appends from two tabs both succeed. |
+| Only-current-is-editable | Checked inside the transaction, never against a stale read. |
+| Retry identity | The client sends a retry key. The **create** key and hash are immutable and kept **separate** from the **last-edit** key and hash (TASK-048a carry-forward). A replay with identical canonical content returns the current state (`idempotentReplay`); the same key with different content is `409`. Bounded edit-retry semantics, including retries after later edits, must be defined explicitly. |
+| Content hash | SHA-256 of the canonical serialization of validated fields, computed before the transaction. |
+| "PUT is idempotent" | Not claimed. Idempotency comes from the recorded key, not from the HTTP method. |
+
+**Recovery implications (verified, TASK-048b Part C).** Point-in-time restore of one object to a
+bookmark returned records, revisions and counters to a consistent earlier state. It also showed
+that:
+
+- revisions move **backwards** (6 → 3) and later writes **reuse** revision numbers for different
+  content (the next write produced revision 4 again);
+- retry keys issued after the bookmark are forgotten, so retrying an acknowledged-but-rolled-back
+  create creates a new review instead of replaying.
+
+A bare revision number therefore does not uniquely identify a state across a restore.
+**Proposed (not accepted):** make revision identity *generation-aware*. A recovery generation,
+renewed by every restore, would form part of the revision identity exposed to clients and of
+pagination cursors, so pre-restore revisions, cursors and retry expectations are recognized as
+stale instead of silently matching. Where the generation is stored, how it is renewed and how
+it appears in responses are undecided. Identity design belongs to **TASK-049**; the renewal and
+recovery procedure belongs to **TASK-056**. Recovery remains an operator-only, per-object
+procedure. No recovery endpoint may be added to the product.
+
+---
+
+## 8. Capacity, storage budget and pagination
+
+| Limit | Value | Status |
+| --- | --- | --- |
+| Reviews per symbol | 200 | Accepted (O9, O9b) |
+| Researched symbols per user | 1,000 | Accepted (O9, O9b) |
+| Storage budget per user object | **500,000,000 bytes**, enforced atomically, no automatic deletion | Accepted 2026-12-11 |
+| Per-object planning ceiling | 1 GB (the documentation's 1 GB vs 10 GB discrepancy is accepted as unresolved) | Accepted |
+| History page size | default 20, max 25 | Accepted (O9) |
+
+- Caps and the budget are checked against authoritative storage **inside the mutation's
+  transaction**, so concurrent appends cannot exceed them. At a cap, existing data stays readable
+  and the current review stays editable.
+- The caps alone cannot keep a worst-case user under 1 GB (1,000 × 200 maximal reviews ≈ 1.27 GB).
+  The byte budget is the real ceiling in pathological use; realistic use is about 3 MB per user.
+- **Storage-neutral and storage-reducing corrections must remain possible** (Accepted). Logical
+  size (application-computed UTF-8 bytes of stored fields) decides whether a correction grows
+  storage. Physical `databaseSize` (page-granular, transaction-consistent) is the budget gate
+  for growth. **Proposed rule:** if the logical delta is ≤ 0, admit; otherwise admit only if
+  `databaseSize + delta + overhead + slack ≤ 500,000,000`, else return a typed rejection (for
+  example `STORAGE_BUDGET_EXCEEDED`) before any write.
+- **Keyset pagination with revision-bound cursors** (TASK-049 requirement; details Proposed).
+  Order by `(reviewed_at DESC, created_at DESC, id DESC)`. The cursor carries the last key and
+  the revision at which the page was produced, at most 256 characters, strictly validated, and
+  never interpolated into SQL. Responses carry `historyChanged` when the revision has moved, as a
+  non-blocking "reload" signal. Offsets are rejected because they duplicate or skip rows when
+  reviews are appended or backdated.
+
+---
+
+## 9. API target (Proposed; finalized in TASK-050)
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/watchlists/{watchlistId}/research-summaries` | Summaries for the active Watchlist (ownership verified) |
+| `GET /api/research/{symbol}` | Detail; `assessed: false` for **confirmed** absence, never `404` for "no research" |
+| `GET /api/research/{symbol}/reviews?limit=&cursor=` | Keyset history page |
+| `POST /api/research/{symbol}/reviews` | Append (`201`, or `200` on idempotent replay) |
+| `PUT /api/research/{symbol}/reviews/{reviewId}` | Edit the current review (`expectedRevision` required) |
+
+- Authorization is the authenticated user plus a valid canonical symbol. Watchlist membership is
+  **not** required (B1, B4). No Research endpoint calls a market-data or FX provider.
+- **Confirmed absence vs unavailable (Accepted O1):** a successful read with no reviews returns
+  Not assessed. A storage failure returns `500 PERSISTENCE_ERROR` and must be shown as
+  *Research unavailable*, never as Not assessed.
+- **Request size (Accepted O11):** Research write bodies are capped at **8 KiB** as a raw
+  transport limit, read with the existing bounded reader before parsing. All other endpoints stay
+  at 4 KiB. The worst legal canonical create body measures 6,164 bytes, given the §5 rules.
+  Tests must use real serialized payloads: exactly 8,192 bytes is accepted and 8,193 is rejected,
+  and 4,096/4,097 on an existing endpoint is unchanged.
+- Proposed new error codes: `RESEARCH_CONFLICT`, `RESEARCH_REVIEW_NOT_FOUND`,
+  `RESEARCH_REVIEW_NOT_EDITABLE`, `RESEARCH_HISTORY_LIMIT_REACHED`,
+  `RESEARCH_SYMBOL_LIMIT_REACHED`, `RESEARCH_RETRY_KEY_REUSED` and a storage-budget rejection.
+  Existing codes are reused otherwise. There are no new warning codes, and no new infrastructure
+  error code: infrastructure failures map to `PERSISTENCE_ERROR`.
+
+---
+
+## 10. Frontend target
+
+Requirements carried from the TASK-047 follow-up and TASK-048a (Accepted as task directions);
+component structure **Proposed**:
+
+- A separate **`ResearchWorkspace`**, one instance per page like `WatchlistWorkspace`.
+  `WatchlistWorkspace` gains no Research knowledge. Valuation stays the default view, and
+  switching views keeps the Valuation filter, sort and allocation.
+- Summaries load **when the active Watchlist's Valuation rows become available**, because status
+  indicators are visible in the Valuation view. Switching to Research reuses them. A Research
+  failure never blocks Valuation.
+- **Three read states:** *Loading/unknown*, *Research unavailable* (with Retry) and confirmed
+  *Not assessed*. Unknown entries are never counted as Not assessed in status filters.
+- **Independent request generations** for summaries, detail and history, plus a separate save
+  lifecycle. A completed save is never reported as cancelled. Stale read responses must not
+  overwrite newer confirmed revisions. Save results and errors are scoped to the originating
+  drawer instance and symbol. Statuses from another Watchlist are never shown.
+- Explicit frequency clearing is preserved end to end. The edit form echoes the existing values
+  so nothing is cleared by omission.
+- An accessible native `<dialog>` drawer with focus management, `Escape`/backdrop/Cancel through
+  one handler, and dirty-close confirmation. Thesis colours are separate from distance colours,
+  with non-colour cues.
+- **Measure before widening:** characterize table fit before adding a Research indicator, and
+  give the Research Overview its **own measured** Table/Card breakpoint.
+- **No inert controls:** the history control appears only in the task that implements history.
+- History pagination with a "History changed · Reload" affordance; snapshots labelled as records.
+- A pre-save preview of the resulting anchor and next review period when a correction changes
+  `reviewType` or `reportingPeriod`, computed with the shared pure functions (§4.6).
+
+---
+
+## 11. Security and diagnostics target
+
+- Research identity comes only from `requireUserId()`. Byte-safe user ID validation (O13,
+  TASK-054) precedes Research persistence in the [roadmap](../ROADMAP.md).
+- Diagnostics carry only allowlisted context: symbol, review type, thesis status, review count,
+  revision and a closed `reason` enum. **No raw exception message is logged for Research**,
+  because storage errors can embed row content.
+- Never logged: review text, monitoring focus, Source URL, user ID, email, Access material,
+  payloads, cursors, object IDs, storage keys or SQL text.
+- Path and query parameters (`symbol`, `reviewId` ≤ 64 characters, `limit`, `cursor`) are
+  validated before any storage call. Unknown request fields are ignored. Column-level `UPDATE`s
+  cannot drop columns added by a newer deployment.
+
+---
+
+## 12. Operations target (Accepted O14, O15; procedures Proposed)
+
+| Concern | Target |
+| --- | --- |
+| Local development | One supervised command starts the storage Worker and then the app, with shared shutdown and failure propagation (supervisor demonstrated in TASK-048a). Valuation-only work still runs without the storage Worker. |
+| Deployment | **Fail-fast ordered deploy**: storage Worker (owns the class and the `new_sqlite_classes` migration) first, then the app only if that succeeds. This order was exercised remotely; binding to a not-yet-deployed script was not tested. |
+| Types | `npm run gen` with both configurations. |
+| Integration tests | `@cloudflare/vitest-plugin@1.10.2` (exact pin) in a separate configuration and `npm run test:integration`, run against real `workerd` and SQLite (O14). `npm run test` stays unchanged. A fake `sql` object is not evidence of atomicity. |
+| Recovery | Operator-only, per-object point-in-time restore: record the undo bookmark, inform the affected user, never restore in bulk and never from a client request. Optionally a read-only per-user export as an independent backup. |
+| Production deployment | Always a human-controlled action. |
+
+The operational runbook (deployment ordering, compatibility and migration procedure, recovery and
+generation renewal, monitoring, billing and dashboard checks, private-exposure checks) is the
+scope of **TASK-056** and does not exist yet.
+
+---
+
+## 13. Verified evidence and residual limitations
+
+| Task | Verdict | What it established |
+| --- | --- | --- |
+| TASK-048a | **PASS (local feasibility)** | Cross-script typed RPC in `npm run dev` and the built app; real-SQLite conflict detection, rollback, retry keys, atomic capacity, isolation, read-after-write and persistence (50× each); test tooling choice; two-process local workflow. Not remote. |
+| TASK-048b | **Done, verdict CONDITIONAL** | Remote on a temporary Free-plan account: ordered deployment with a SQLite migration, cross-script RPC, compatible redeployment, 30/30 correctness repetitions, EU namespace acceptance with stable and distinct IDs, SQL counters identical to local, atomic budget admission, storage-reducing correction, restore-to-bookmark PITR on a synthetic object, and cleanup of both temporary Workers. |
+
+Experiments demonstrate mechanisms. They are not guarantees about the future implementation, and
+documented platform properties are not upgraded to experimental facts here. **Residual limitations**
+(TASK-048b §28):
+
+1. Billing and dashboard equivalence of SQL counters, including rolled-back work, index rows and
+   `COUNT(*)`, is unverified.
+2. Storage-billing state and Durable Object usage metrics were not observed in the dashboard.
+3. Dashboard confirmation that the storage Worker exposes no workers.dev, preview or route URL is
+   missing. The version-URL pattern was inferred. This must be re-checked for the production
+   storage Worker.
+4. EU physical residency and end-to-end processing location are a documented guarantee only.
+5. PITR: undo-restore, 30-day retention, plan terms and **time-based bookmarks** (which failed
+   with "no history") are untested or unresolved.
+6. Per-object limit, 1 GB vs 10 GB: accepted under the 1 GB planning policy.
+7. Migration and class-lifecycle rollback, breaking-RPC rollouts and binding to a not-yet-deployed
+   store are documentation-only.
+8. The test tooling relies on a second (beta) miniflare/workerd copy; CI on a clean runner is
+   untested (accepted risk, O14).
+9. Undo, retention and migration/rollout procedures are not yet defined (TASK-056).
+
+---
+
+## 14. Open decisions
+
+| ID | Decision | Blocks |
+| --- | --- | --- |
+| **O10b** | Future-date policy for `reviewedAt`: `todayUTC + 1 day` tolerance (proposed) or an explicit per-user time zone | TASK-050 |
+| **O13** | Byte-safe user identity validation against actual KV key layouts, without truncating or normalizing existing identities | TASK-054 (precedes TASK-049) |
+
+All other Research decisions and their approval states are in the
+[decision register](../decisions/README.md#research-decision-register). Approval is never inferred
+from a recommendation or from a successful experiment.
+
+---
+
+## 15. Evidence and history
+
+| Document | Role |
+| --- | --- |
+| [`stock-research-architecture-design.md`](stock-research-architecture-design.md) | Historical design record: Revision 1 (KV proposal), Revision 2 (Durable Object proposal and rationale), TASK-048 implementation notes, spike supersession notes. Read it for discarded alternatives, measurements and reasoning. |
+| [`durable-object-compatibility-spike.md`](durable-object-compatibility-spike.md) | TASK-048a report (PASS, local feasibility) |
+| [`durable-object-compatibility-spike-fixtures.md`](durable-object-compatibility-spike-fixtures.md) | Verbatim, reproducible TASK-048a/048b fixtures |
+| [`durable-object-remote-operational-verification.md`](durable-object-remote-operational-verification.md) | TASK-048b report (CONDITIONAL): remote results, PO decisions, PITR, cleanup, residual limitations |
+| [`docs/tasks/047-*`, `048*`](../tasks/) | Task specifications and completion records |
+| [ADR-012](../decisions/ADR-012-research-domain-model.md) – [ADR-016](../decisions/ADR-016-research-resource-boundaries.md) | Decision records for the accepted parts of this design |

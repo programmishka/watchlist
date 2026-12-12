@@ -1,5 +1,11 @@
 # Frontend Architecture and Responsibility Audit (TASK-041)
 
+> **Historical audit record (marked by TASK-059).** The refactoring plan below was implemented
+> by TASK-042 to TASK-044. The current frontend architecture is described in
+> [`ARCHITECTURE.md` §10](../../ARCHITECTURE.md#10-frontend-architecture). References to
+> `ARCHITECTURE.md §N` in this document point to the pre-TASK-059 snapshot preserved at
+> [`history/architecture-before-task-059.md`](history/architecture-before-task-059.md).
+
 Status: audit only. No production code was changed as part of this document.
 
 This audit analyzes the current Svelte 5/SvelteKit frontend, based on the actual code as of this

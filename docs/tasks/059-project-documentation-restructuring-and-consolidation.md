@@ -2,7 +2,7 @@
 
 ## Status
 
-Ready
+Done
 
 ## Context and motivation
 
@@ -233,3 +233,14 @@ Report:
 12. Confirmation of documentation-only changes, no deployment and no Git staging/commit/push.
 
 Mark TASK-059 Done only after the acceptance criteria are met. Stop for Product Owner review. Do not begin TASK-054 or TASK-049 automatically.
+
+## Completion record (2026-12-12)
+
+Documentation-only. No application, test, dependency, generated-type or runtime-configuration file changed. Nothing was deployed, staged, committed or pushed.
+
+- **Rewritten:** `ARCHITECTURE.md` (by responsibility; 2,994 → about 1,190 lines), `README.md` (product-first; 591 → about 120 lines), `CLAUDE.md` (authoritative document list, deployment rule, documentation maintenance policy, completion checklist step).
+- **Created:** `docs/README.md`, `docs/ROADMAP.md`, `docs/decisions/` (index, Research decision register, ADR-001 – ADR-016), `docs/architecture/research-target-architecture.md`, `docs/development/development-guide.md`, `docs/development/agent-collaboration.md`, `docs/operations/deployment.md`, `docs/operations/diagnostics.md`.
+- **Preserved:** the verbatim pre-task `ARCHITECTURE.md` at `docs/architecture/history/architecture-before-task-059.md`. Additive "historical/evidence record" banners were added to the Research design record, both spike reports, the frontend audit and the input-boundary audit; their contents are otherwise unchanged. No file was moved or deleted.
+- **Link check:** 223 relative links and anchors in all new or changed documents resolve (temporary script outside the repository, removed afterwards).
+- **Verification:** `npm run lint` passed; `npm run test` passed (48 files, 1,187 tests); `npm run check` passed (0 errors, 0 warnings); `npm run build` passed; `npm run test:e2e` passed (326 passed, 102 skipped by the suite's per-project desktop/mobile scoping, exit 0). E2E was not strictly required, because no application, test or runtime configuration changed.
+- **Unresolved, for Product Owner review:** source-code comments still cite pre-TASK-059 `ARCHITECTURE.md` section numbers (comment-only fix, out of scope here); the specific TASK-045 naming concerns for TASK-057 are not recorded in the repository; "generation-aware revision identity" is recorded as a proposal only (no prior repository source); O10b and O13 remain open.

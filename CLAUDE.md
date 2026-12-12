@@ -4,21 +4,27 @@
 
 This repository contains a lightweight multi-user stock watchlist built with Svelte 5, SvelteKit, TypeScript, and Cloudflare.
 
-The authoritative architectural documentation is:
+The authoritative documentation is (map: `docs/README.md`):
 
-* `ARCHITECTURE.md`
-* accepted ADRs under `docs/adr/`
+* `ARCHITECTURE.md` — the current implemented architecture
+* ADRs and the decision register under `docs/decisions/`
+* `docs/architecture/research-target-architecture.md` — the accepted, not yet implemented Research target design
+* `docs/ROADMAP.md` — execution order, carry-forward requirements, open decisions, release gates
 * task specifications under `docs/tasks/`
+
+Documents marked as historical or evidence records (Research design revisions, spike reports,
+audits, `docs/architecture/history/`) explain how decisions were reached; they are not the
+current rules.
 
 ## Before Implementing a Task
 
 1. Read `ARCHITECTURE.md`.
 2. Read the complete task specification.
-3. Read ADRs relevant to the task.
+3. Read the ADRs, decision-register entries and target-design sections relevant to the task, and the task's carry-forward requirements in `docs/ROADMAP.md`.
 4. Inspect the existing code before making changes.
 5. Identify existing patterns and reuse them where appropriate.
 
-Do not change accepted architectural decisions as part of a feature task. If a task conflicts with the architecture, report the conflict instead of silently introducing a different design.
+Do not change accepted architectural decisions as part of a feature task. If a task conflicts with the architecture, report the conflict instead of silently introducing a different design. Treat decisions that the decision register lists as **Open** or **Proposed** as undecided: do not settle them silently.
 
 ## Architecture Rules
 
@@ -63,6 +69,18 @@ Git repository history is managed by the user.
 
 After completing a task, leave all changes in the working tree for the user
 to review and commit manually.
+
+## Deployment and Remote Resources
+
+Production deployment is a Product Owner action.
+
+- Do not run `npm run deploy` or `wrangler deploy` against production.
+- Do not create, modify or delete remote Cloudflare resources (Workers,
+  KV namespaces, Durable Objects, Secrets, Access policies), and do not
+  access production data, unless the task explicitly authorizes a bounded
+  action and the Product Owner approves each step.
+- Approval for one remote step does not imply approval for another
+  (for example creation does not imply deletion).
 
 ## Business Logic
 
@@ -190,10 +208,14 @@ Before considering a task complete:
 
 1. Verify every acceptance criterion from the task.
 2. Run the relevant automated checks.
-3. Review the change for violations of `ARCHITECTURE.md`.
+3. Review the change for violations of `ARCHITECTURE.md` and accepted ADRs.
 4. Ensure no secrets or credentials were introduced.
-5. Report any unresolved issues, assumptions, or deviations.
-6. Summarize what was changed and which checks were executed.
+5. Apply the documentation maintenance policy below: decide whether the change
+   affects the current architecture, a decision, the roadmap or an operational
+   procedure, and update only the affected authoritative document(s) in place.
+   Many tasks need no documentation change beyond their own task record.
+6. Report any unresolved issues, assumptions, or deviations.
+7. Summarize what was changed and which checks were executed.
 
 If an acceptance criterion cannot be satisfied, state that explicitly instead of silently omitting it.
 
@@ -218,12 +240,44 @@ Do not mark a task as `Done` if:
 Do not modify the status of unrelated tasks.
 
 ## Documentation Maintenance Policy
-- ARCHITECTURE.md describes the current implemented architecture, not the implementation history.
-- Update existing architecture sections in place when architectural behavior changes.
-- Do not append task-specific implementation reports to architecture documentation.
-- Record significant architectural decisions in ADRs.
-- Keep implementation history and task-specific verification results in task documents.
-- Clearly distinguish implemented architecture from accepted future designs.
-- Maintain the project roadmap and decision register.
-- Avoid duplicating authoritative technical rules across documents.
-- Verify documentation against the actual source code and configuration.
+
+Each kind of information has one authoritative home (see `docs/README.md`):
+
+| Information | Home |
+| --- | --- |
+| Current implemented architecture | `ARCHITECTURE.md` |
+| Significant decisions and their approval state | `docs/decisions/` (ADRs, decision register) |
+| Accepted but unimplemented design | `docs/architecture/research-target-architecture.md` (or a similar target-design document) |
+| Planning, order, open decisions, release gates | `docs/ROADMAP.md` |
+| Development and operational procedures | `docs/development/`, `docs/operations/` |
+| Task scope, implementation details, test counts, completion evidence | the task record in `docs/tasks/` or the relevant audit/spike report |
+
+Rules:
+
+1. `ARCHITECTURE.md` is the coherent description of the **current implemented**
+   architecture, organized by system responsibility. It is not a task log.
+2. When architecture changes, update the relevant existing sections in place.
+   Do not append a new section, a "TASK-NNN" heading or a supersession note
+   solely because a task completed.
+3. A task that does not change architecture need not change `ARCHITECTURE.md`.
+4. Significant decisions belong in ADRs. When a decision changes, update the
+   ADR's status and add a superseding ADR rather than rewriting history.
+5. Task-specific implementation details, test counts, verification results and
+   completion evidence belong in task records or the relevant audit/spike report,
+   never in `ARCHITECTURE.md`.
+6. Accepted future design stays clearly separate from implemented architecture
+   until it is realized. Then move the realized parts into `ARCHITECTURE.md`
+   and mark the target design accordingly.
+7. Update `docs/ROADMAP.md` and the decision register whenever a task's status,
+   dependencies or a decision's state changes.
+8. Keep operational instructions in their authoritative operational document,
+   and distinguish proven procedures from proposed ones.
+9. Verify documentation against source code and configuration. Avoid copying an
+   authoritative rule into several documents; link to it instead. Check that
+   changed links and section references still resolve.
+10. Never infer Product Owner approval from a recommendation, a completed task
+    or a successful experiment. Record approval only when it is explicit, and
+    leave undecided items marked Open or Proposed.
+11. Historical and evidence documents may be marked as historical or superseded,
+    but their original findings must not be rewritten or deleted.
+12. All documentation is written in English.

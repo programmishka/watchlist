@@ -1,5 +1,13 @@
 # Stock Research — Domain Model and Architecture Design
 
+> **Historical design record (marked by TASK-059).** The accepted Research target design is
+> now consolidated in [`research-target-architecture.md`](research-target-architecture.md),
+> which is authoritative and incorporates the decisions recorded in Parts III–VI below. This
+> document is preserved unchanged as the record of the original analysis, the alternatives
+> considered, the measurements and the supersession chain. References to `ARCHITECTURE.md §N`
+> in this document point to the pre-TASK-059 snapshot preserved at
+> [`history/architecture-before-task-059.md`](history/architecture-before-task-059.md).
+
 Status: **Design proposal, with one implemented slice.** The shared pure
 domain (fiscal scheduling, current-review/anchor selection, lifecycle,
 validation) was implemented by TASK-048 and is described in Part III. No

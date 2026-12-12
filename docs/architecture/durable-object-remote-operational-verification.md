@@ -1,5 +1,11 @@
 # TASK-048b — Durable Object Remote Deployment and Operational Verification
 
+> **Evidence record (marked by TASK-059).** The decisions and requirements recorded here are
+> consolidated in [`research-target-architecture.md`](research-target-architecture.md) and the
+> [decision register](../decisions/README.md#research-decision-register). References to
+> `ARCHITECTURE.md §N` point to the pre-TASK-059 snapshot in
+> [`history/architecture-before-task-059.md`](history/architecture-before-task-059.md).
+
 Dates: local phase 2026-12-03 (Part A) · authorized remote phase 2026-12-11 (Part B) · Part C (final phase) 2026-12-11 · Status: **investigation complete; remote resources deleted** · Verdict: **CONDITIONAL** (see §28 for residual limitations; TASK-049 recommendation in §28)
 
 This report extends [`durable-object-compatibility-spike.md`](./durable-object-compatibility-spike.md) (TASK-048a, preserved unchanged). **Part A** (§1–§16) is the local/documentation phase and is preserved as written; where **Part B** (§17 onward) states a newer fact, Part B supersedes it. Part A's statements "no remote action was taken" and "nothing deployed" describe 2026-12-03 only: two temporary Workers existed remotely between Part B and Part C and **have since been deleted (§27)**. All data is synthetic; production KV, secrets, routes, Access policies and the production Worker `watchlist` were not touched (the production Worker was only read via `wrangler deployments list` in 048a's name check). Nothing was staged, committed or pushed.

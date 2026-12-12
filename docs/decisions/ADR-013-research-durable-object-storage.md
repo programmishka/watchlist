@@ -1,0 +1,53 @@
+# ADR-013: Research storage — one SQLite-backed Durable Object per user in a separate Worker
+
+- **Status:** Accepted (O6, O6c, O15 approved by the Product Owner on 2026-12-11)
+- **Origin:** TASK-047 follow-up (Revision 2), TASK-048a (local spike), TASK-048b (remote verification)
+- **Implementation:** Not implemented (TASK-049). Nothing is deployed.
+- **Recorded:** by TASK-059 from the design record and the TASK-048a/048b reports
+
+## Context
+
+A binding requirement states that an acknowledged Research review must never be silently lost to a
+concurrent write, and that a stale edit must never overwrite a newer correction undetected. Workers
+KV has no compare-and-swap, so read-check-write on KV cannot meet this. The SvelteKit Cloudflare
+adapter cannot export Durable Object classes.
+
+## Decision
+
+- Store each user's Research in **one SQLite-backed Durable Object**, using `transactionSync` for
+  atomic mutations and maintained counters updated in the same transaction.
+- Host the Durable Object class in a **separate, hand-written storage Worker** with no public
+  surface. The application reaches it through a `script_name` binding using **typed RPC**.
+- Expected failures are returned as result objects. Thrown errors map to `PERSISTENCE_ERROR`.
+- **Watchlists and Target Prices stay in KV**; there is no migration (O6c).
+- Embedded SQLite inside a Durable Object is accepted as compatible with the constraint "no
+  relational database service" (O6c).
+
+## Rationale
+
+One object per user serializes that user's requests and allows exact per-user capacity checks.
+Overviews and summaries come from one object request. Point-in-time recovery exists for the object.
+The separate Worker is the only shape that both the adapter and `getPlatformProxy` support.
+
+## Alternatives considered
+
+1. **KV history plus projection** (Revision 1). Rejected: it cannot prevent lost updates and needed
+   repair machinery.
+2. **One Durable Object per symbol.** Rejected: an overview would need up to 1,000 requests, and no
+   object could enforce the user-wide cap.
+3. **D1.** Technically capable. Not chosen, because it adds a relational database service and schema
+   migrations as a deployment artifact.
+
+## Consequences and limitations
+
+- SQL enters the project, along with a second Worker, a two-process local development setup, a
+  two-configuration `npm run gen`, ordered deployment, and additive-only schema and RPC evolution.
+- Evidence: TASK-048a **PASS (local feasibility)**; TASK-048b **Done, CONDITIONAL**. Residual
+  limitations (billing equivalence, dashboard exposure confirmation, PITR details) are listed in the
+  [target design §13](../architecture/research-target-architecture.md#13-verified-evidence-and-residual-limitations).
+
+## Related
+
+[ADR-004](ADR-004-kv-per-user-documents.md), [ADR-014](ADR-014-research-eu-jurisdiction.md),
+[ADR-015](ADR-015-research-revision-and-idempotency.md), [ADR-016](ADR-016-research-resource-boundaries.md),
+[ADR-011](ADR-011-test-strategy.md).
