@@ -216,3 +216,14 @@ Do not mark a task as `Done` if:
 - a blocking issue remains unresolved.
 
 Do not modify the status of unrelated tasks.
+
+## Documentation Maintenance Policy
+- ARCHITECTURE.md describes the current implemented architecture, not the implementation history.
+- Update existing architecture sections in place when architectural behavior changes.
+- Do not append task-specific implementation reports to architecture documentation.
+- Record significant architectural decisions in ADRs.
+- Keep implementation history and task-specific verification results in task documents.
+- Clearly distinguish implemented architecture from accepted future designs.
+- Maintain the project roadmap and decision register.
+- Avoid duplicating authoritative technical rules across documents.
+- Verify documentation against the actual source code and configuration.
