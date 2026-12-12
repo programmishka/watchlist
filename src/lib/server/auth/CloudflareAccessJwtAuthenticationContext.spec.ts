@@ -147,6 +147,72 @@ describe('CloudflareAccessJwtAuthenticationContext.getAuthenticatedUser', () => 
 		expect(result).toEqual({ status: 'invalid-identity' });
 	});
 
+	it('authenticates a verified token whose sub is exactly 493 UTF-8 bytes, unchanged', async () => {
+		const { privateKey, getKey } = await createTestJwks();
+		const sub = 'é'.repeat(246) + 'a';
+		const token = await signToken(privateKey, { sub });
+
+		const result = await contextFor(requestWithToken(token), getKey).getAuthenticatedUser();
+
+		expect(result).toEqual({ status: 'authenticated', user: { id: sub, email: undefined } });
+	});
+
+	it('authenticates Unicode and case-sensitive subjects exactly as given, without trimming or normalizing', async () => {
+		const { privateKey, getKey } = await createTestJwks();
+		for (const sub of ['User-ABC', ' padded ', 'Zoë-用户-😀']) {
+			const token = await signToken(privateKey, { sub });
+			const result = await contextFor(requestWithToken(token), getKey).getAuthenticatedUser();
+			expect(result).toEqual({ status: 'authenticated', user: { id: sub, email: undefined } });
+		}
+	});
+
+	it('returns invalid-identity for a verified token whose sub is 494 UTF-8 bytes', async () => {
+		const { privateKey, getKey } = await createTestJwks();
+		const token = await signToken(privateKey, { sub: 'a'.repeat(494) });
+
+		const result = await contextFor(requestWithToken(token), getKey).getAuthenticatedUser();
+
+		expect(result).toEqual({ status: 'invalid-identity' });
+	});
+
+	it('returns invalid-identity when a short-in-characters sub exceeds the byte limit', async () => {
+		const { privateKey, getKey } = await createTestJwks();
+		const sub = '😀'.repeat(124); // 248 UTF-16 units, 496 bytes
+		const token = await signToken(privateKey, { sub });
+
+		const result = await contextFor(requestWithToken(token), getKey).getAuthenticatedUser();
+
+		expect(result).toEqual({ status: 'invalid-identity' });
+	});
+
+	it('returns invalid-identity for a verified token whose sub contains a lone surrogate', async () => {
+		const { privateKey, getKey } = await createTestJwks();
+		const token = await signToken(privateKey, { sub: 'user-\ud800' });
+
+		const result = await contextFor(requestWithToken(token), getKey).getAuthenticatedUser();
+
+		expect(result).toEqual({ status: 'invalid-identity' });
+	});
+
+	it('returns invalid-identity for a verified token whose sub is not a string', async () => {
+		const { privateKey, getKey } = await createTestJwks();
+		const token = await signToken(privateKey, { sub: 12345 });
+
+		const result = await contextFor(requestWithToken(token), getKey).getAuthenticatedUser();
+
+		expect(result).toEqual({ status: 'invalid-identity' });
+	});
+
+	it('still returns unauthenticated, not invalid-identity, for an invalid signature even with an over-long sub', async () => {
+		const { getKey } = await createTestJwks();
+		const attacker = await generateKeyPair('RS256');
+		const token = await signToken(attacker.privateKey, { sub: 'a'.repeat(600) });
+
+		const result = await contextFor(requestWithToken(token), getKey).getAuthenticatedUser();
+
+		expect(result).toEqual({ status: 'unauthenticated' });
+	});
+
 	it('never maps email from an unrelated request header', async () => {
 		const { privateKey, getKey } = await createTestJwks();
 		const token = await signToken(privateKey, { sub: 'user-1' });

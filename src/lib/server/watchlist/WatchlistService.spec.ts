@@ -629,3 +629,35 @@ describe('WatchlistService user isolation', () => {
 		expect(new Set(saveCallUserIds)).toEqual(new Set(['user-1', 'user-2']));
 	});
 });
+
+describe('WatchlistService.removeSymbol legacy exact-match semantics', () => {
+	function seeded(symbols: string[]) {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', {
+			activeWatchlistId: 'wl-1',
+			watchlists: [{ id: 'wl-1', name: 'Main', symbols }]
+		});
+		return { repository, service: new WatchlistService(repository) };
+	}
+
+	it('removes a historical lowercase or mixed-case symbol by exact match', async () => {
+		const { service } = seeded(['aapl', 'Gaw.L', 'MSFT']);
+
+		const afterLower = await service.removeSymbol('user-1', 'wl-1', 'aapl');
+		expect(afterLower.watchlists[0].symbols).toEqual(['Gaw.L', 'MSFT']);
+		const afterMixed = await service.removeSymbol('user-1', 'wl-1', ' Gaw.L ');
+		expect(afterMixed.watchlists[0].symbols).toEqual(['MSFT']);
+	});
+
+	it('does not remove a different-case symbol on a case mismatch', async () => {
+		const { repository, service } = seeded(['aapl', 'AAPL']);
+
+		const result = await service.removeSymbol('user-1', 'wl-1', 'AAPL');
+		expect(result.watchlists[0].symbols).toEqual(['aapl']);
+
+		await expect(service.removeSymbol('user-1', 'wl-1', 'Aapl')).rejects.toThrow(
+			SymbolNotFoundError
+		);
+		expect((await repository.get('user-1')).watchlists[0].symbols).toEqual(['aapl']);
+	});
+});

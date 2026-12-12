@@ -39,9 +39,11 @@ forward, not what this API needs.
 
 ## Consequences and limitations
 
-- Not every input is bounded: the user ID has no byte bound (O13, TASK-054); the stock-removal
-  path symbol is only trimmed and matched exactly, with no length bound (outside the final
-  TASK-038 scope); the number of Watchlists and retained Target Prices per user is unbounded.
+- The authenticated user ID is bounded to 493 UTF-8 bytes (O13, TASK-054), derived from the KV key
+  limit. The stock-removal path symbol keeps its trim-only, exact-match semantics but is bounded
+  to 1,024 decoded UTF-8 bytes before trimming and 256 after trimming (TASK-054); these removal
+  limits are conservative guidance, not measurements of production data. The number of
+  Watchlists and retained Target Prices per user remains unbounded (proposed TASK-061).
 - Bodyless requests (`GET`, `DELETE`) read no body, so the 4 KiB limit does not apply to them.
 - Research write endpoints are planned to use their own 8 KiB limit
   ([ADR-016](ADR-016-research-resource-boundaries.md)). All other endpoints stay at 4 KiB.

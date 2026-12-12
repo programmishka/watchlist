@@ -528,8 +528,10 @@ component structure **Proposed**:
 
 ## 11. Security and diagnostics target
 
-- Research identity comes only from `requireUserId()`. Byte-safe user ID validation (O13,
-  TASK-054) precedes Research persistence in the [roadmap](../ROADMAP.md).
+- Research identity comes only from `requireUserId()`, which enforces the shared server-side
+  user-identity policy (O13, implemented by TASK-054; see
+  [`ARCHITECTURE.md` §7.2](../../ARCHITECTURE.md#72-authentication-and-user-identity)). Research
+  applies that policy before deriving a Durable Object identity and does not restate or relax it.
 - Diagnostics carry only allowlisted context: symbol, review type, thesis status, review count,
   revision and a closed `reason` enum. **No raw exception message is logged for Research**,
   because storage errors can embed row content.
@@ -599,7 +601,7 @@ documented platform properties are not upgraded to experimental facts here. **Re
 | ID | Decision | Blocks |
 | --- | --- | --- |
 | **O10b** | Future-date policy for `reviewedAt`: `todayUTC + 1 day` tolerance (proposed) or an explicit per-user time zone | TASK-050 |
-| **O13** | Byte-safe user identity validation against actual KV key layouts, without truncating or normalizing existing identities | TASK-054 (precedes TASK-049) |
+| **O13** | Byte-safe user identity validation against actual KV key layouts, without truncating or normalizing existing identities | Implemented by TASK-054 (acceptance pending); reused by TASK-049 |
 
 All other Research decisions and their approval states are in the
 [decision register](../decisions/README.md#research-decision-register). Approval is never inferred

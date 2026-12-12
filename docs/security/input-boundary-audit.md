@@ -8,6 +8,15 @@
 
 Status: Complete (TASK-037); field/resource-bound findings closed by TASK-038; request-body-size finding closed by TASK-039
 
+> **Resolution note (TASK-054).** Two gaps this audit left open were later closed. The
+> authenticated user ID, which was only checked for being non-empty, is now bounded to
+> 493 UTF-8 bytes so every user-scoped KV key fits the 512-byte KV limit (O13). The stock-removal
+> path symbol, classified here as low risk (trim + equality only), now has explicit size and
+> well-formedness bounds (1,024 decoded UTF-8 bytes, 256 after trimming) while keeping trim-only
+> exact-match semantics so legacy symbols stay removable, instead of the 20-character/grammar rule
+> recommended in the table below. Current rules: [`ARCHITECTURE.md` §12](../../ARCHITECTURE.md#12-security-and-resource-boundaries).
+> The findings below are preserved unchanged as historical record.
+
 This document is the output of TASK-037. It is an **audit and design
 document only**. No validation behavior was changed while producing it. It
 defines the scope for TASK-038 (final field-level bounds) and identifies

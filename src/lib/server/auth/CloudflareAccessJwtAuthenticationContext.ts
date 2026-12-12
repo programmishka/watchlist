@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
-import { assertValidUserId } from '../persistence/UserId';
+import { isValidUserId } from '../persistence/UserId';
 import type { AuthenticatedUser } from './AuthenticatedUser';
 import type { AuthenticationContext, AuthenticationResult } from './AuthenticationContext';
 
@@ -56,7 +56,7 @@ export class CloudflareAccessJwtAuthenticationContext implements AuthenticationC
 			return { status: 'unauthenticated' };
 		}
 
-		let sub: string | undefined;
+		let sub: unknown;
 		let email: string | undefined;
 		try {
 			const { payload } = await jwtVerify(token, this.options.getKey, {
@@ -69,13 +69,11 @@ export class CloudflareAccessJwtAuthenticationContext implements AuthenticationC
 			return { status: 'unauthenticated' };
 		}
 
-		if (sub === undefined) {
-			return { status: 'invalid-identity' };
-		}
-
-		try {
-			assertValidUserId(sub);
-		} catch {
+		// Applied only after successful signature, issuer, audience and expiry
+		// verification. A signed token whose subject violates the user-identity
+		// policy (missing, blank, malformed Unicode, over-long) yields no
+		// identity; the distinction is never exposed to the client.
+		if (!isValidUserId(sub)) {
 			return { status: 'invalid-identity' };
 		}
 

@@ -68,7 +68,7 @@ evidence column. They are not inferred.
 | **O10b** | Future-date tolerance (`todayUTC + 1 day`) versus an explicit user time zone | **Open**, for TASK-050 | Design §R6.2; TASK-048b §25 |
 | O11 | Monitoring Focus 250, Comment 1,000, Source URL 2,048; Research bodies 8 KiB; others 4 KiB | **Accepted, conditional** on rejecting malformed Unicode and control characters (implemented by TASK-048) | Design §R10, §R16.4 |
 | O12 | Durable Object jurisdiction | **Approved: EU**, exclusive, no fallback (final) | TASK-048b report §25 |
-| **O13** | Byte-safe authenticated user ID validation at the authentication boundary | **Open**, for TASK-054 | Design §R10.6; TASK-048a §14; TASK-048b §25 |
+| **O13** | Byte-safe authenticated user ID validation at the authentication boundary | **Implemented by TASK-054** (technically Done; Product Owner acceptance pending). The policy is derived from the KV key limit (493 UTF-8 bytes, no truncation or normalization) instead of the design's proposed 256 maximum | Design §R10.6; TASK-048a §14; TASK-048b §25; TASK-054 |
 | O14 | `@cloudflare/vitest-plugin@1.10.2` for isolated storage integration tests; `vitest-pool-workers` not used | **Approved** 2026-12-11 | TASK-048b report §22 |
 | O15 | Second Worker; unified local dev command; fail-fast ordered deployment | **Approved** 2026-12-11 | TASK-048b report §22 |
 | O16 | Reject a normalized Source URL containing `\` or `"`; URL length measured after normalization | **Approved** 2026-12-11 | TASK-048b report §22; design §R16.3 |

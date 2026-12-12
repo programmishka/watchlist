@@ -381,3 +381,201 @@ describe('API route ownership (real +server.ts handlers, fake KV, no network)', 
 		expect(await kv.get('user:user-2:watchlists')).toBeNull();
 	});
 });
+
+/** KV double that fails the test if it is touched at all. */
+class ForbiddenKv {
+	calls = 0;
+	async get(): Promise<string | null> {
+		this.calls++;
+		throw new Error('KV must not be touched');
+	}
+	async put(): Promise<void> {
+		this.calls++;
+		throw new Error('KV must not be touched');
+	}
+}
+
+describe('Invalid authenticated identity (O13, real +server.ts handlers)', () => {
+	const INVALID_IDS = [
+		['empty', ''],
+		['whitespace-only', '   '],
+		['over-long (494 bytes)', 'a'.repeat(494)],
+		['malformed Unicode', 'user-\ud800']
+	];
+
+	const routes: Array<[string, (event: ReturnType<typeof unauthenticatedEvent>) => unknown]> = [
+		['GET /api/watchlists', (e) => watchlistsGet(e)],
+		['POST /api/watchlists', (e) => watchlistsPost(e)],
+		['PUT /api/watchlists/active', (e) => activePut(e)],
+		['DELETE /api/watchlists/active', (e) => activeDelete(e)],
+		['GET /api/watchlists/[id]', (e) => watchlistGet(e)],
+		['POST /api/watchlists/[id]/stocks', (e) => stocksPost(e)],
+		['DELETE /api/watchlists/[id]/stocks/[symbol]', (e) => stockDelete(e)],
+		['POST /api/watchlists/[id]/investment-allocation', (e) => investmentAllocationPost(e)],
+		['PUT /api/target-prices/[symbol]', (e) => targetPricePut(e)]
+	];
+
+	for (const [idLabel, id] of INVALID_IDS) {
+		it.each(routes)(
+			`returns 401 for a %s with a ${idLabel} identity and never touches KV`,
+			async (_route, call) => {
+				const kv = new ForbiddenKv();
+				const event = unauthenticatedEvent({
+					locals: { user: { id } },
+					platform: { env: { WATCHLIST_KV: kv } },
+					params: { watchlistId: 'wl-1', symbol: 'AAPL' },
+					request: jsonRequest({
+						name: 'Main',
+						watchlistId: 'wl-1',
+						symbol: 'AAPL',
+						targetPrice: 1,
+						totalSavings: 1
+					})
+				});
+
+				await expectApiError((await call(event)) as Response, 401, 'UNAUTHENTICATED');
+				expect(kv.calls).toBe(0);
+			}
+		);
+	}
+
+	it('keeps two distinct accepted identities (case- and Unicode-distinct) isolated', async () => {
+		const kv = new FakeKv();
+		const ids = ['User', 'user', 'Zoë-用户-😀', 'a'.repeat(493)];
+		for (const id of ids) {
+			const response = await watchlistsPost(
+				unauthenticatedEvent({
+					locals: { user: { id } },
+					platform: { env: { WATCHLIST_KV: kv } },
+					request: jsonRequest({ name: `List of ${id.slice(0, 8)}` })
+				})
+			);
+			expect(response.status).toBe(200);
+		}
+
+		for (const id of ids) {
+			const stored = JSON.parse((await kv.get(`user:${id}:watchlists`)) as string);
+			expect(stored.watchlists).toHaveLength(1);
+			expect(stored.watchlists[0].name).toBe(`List of ${id.slice(0, 8)}`);
+		}
+	});
+});
+
+describe('Stock removal symbol boundary (O13/TASK-054, real +server.ts handler)', () => {
+	const locals = { user: { id: 'user-1' } };
+
+	async function seededKv(symbols: string[]) {
+		const kv = new FakeKv();
+		await kv.put(
+			'user:user-1:watchlists',
+			JSON.stringify({
+				activeWatchlistId: 'wl-1',
+				watchlists: [{ id: 'wl-1', name: 'Main', symbols }]
+			})
+		);
+		return kv;
+	}
+
+	function removalEvent(symbol: string, kv: unknown) {
+		return unauthenticatedEvent({
+			locals,
+			params: { watchlistId: 'wl-1', symbol },
+			platform: kv === undefined ? undefined : { env: { WATCHLIST_KV: kv } }
+		});
+	}
+
+	it.each([
+		['empty', ''],
+		['whitespace-only', '   '],
+		['257 bytes', 'a'.repeat(257)],
+		['over-long multibyte (260 bytes)', '😀'.repeat(65)],
+		['1,025 raw bytes of padding', ' '.repeat(1020) + 'AAPLX'],
+		['excess whitespace around a long symbol', ' '.repeat(1500) + 'AAPL'],
+		['malformed Unicode', 'AA\ud800']
+	])(
+		'returns 400 INVALID_STOCK_SYMBOL for %s before any service, KV or provider work',
+		async (_label, symbol) => {
+			// platform undefined: reaching createApplicationServices would yield 500.
+			await expectApiError(
+				await stockDelete(removalEvent(symbol, undefined)),
+				400,
+				'INVALID_STOCK_SYMBOL'
+			);
+
+			const kv = new ForbiddenKv();
+			await expectApiError(
+				await stockDelete(removalEvent(symbol, kv)),
+				400,
+				'INVALID_STOCK_SYMBOL'
+			);
+			expect(kv.calls).toBe(0);
+		}
+	);
+
+	it('removes a legacy lowercase symbol by exact match and returns the composed Watchlist', async () => {
+		const kv = await seededKv(['aapl']);
+
+		const response = await stockDelete(removalEvent('aapl', kv));
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ id: 'wl-1', stocks: [] });
+		expect(
+			JSON.parse((await kv.get('user:user-1:watchlists')) as string).watchlists[0].symbols
+		).toEqual([]);
+	});
+
+	it('trims the path symbol before matching', async () => {
+		const kv = await seededKv(['MSFT']);
+
+		const response = await stockDelete(removalEvent('  MSFT  ', kv));
+
+		expect(response.status).toBe(200);
+	});
+
+	it('does not uppercase: a case mismatch is SYMBOL_NOT_FOUND and removes nothing', async () => {
+		const kv = await seededKv(['aapl']);
+
+		await expectApiError(await stockDelete(removalEvent('AAPL', kv)), 404, 'SYMBOL_NOT_FOUND');
+
+		expect(
+			JSON.parse((await kv.get('user:user-1:watchlists')) as string).watchlists[0].symbols
+		).toEqual(['aapl']);
+	});
+
+	it('removes a stored symbol at exactly 256 bytes (beyond the admission grammar)', async () => {
+		const legacy = 'x'.repeat(256);
+		const kv = await seededKv([legacy]);
+
+		const response = await stockDelete(removalEvent(legacy, kv));
+
+		expect(response.status).toBe(200);
+	});
+
+	it('accepts exactly 256 trimmed bytes with whitespace padding up to 1,024 raw bytes and reports absence as 404', async () => {
+		const kv = await seededKv(['AAPL']);
+		const symbol = ' '.repeat(384) + 'b'.repeat(256) + ' '.repeat(384);
+		expect(new TextEncoder().encode(symbol).length).toBe(1024);
+
+		await expectApiError(await stockDelete(removalEvent(symbol, kv)), 404, 'SYMBOL_NOT_FOUND');
+	});
+
+	it('returns 404 WATCHLIST_NOT_FOUND for a valid symbol in an unknown Watchlist', async () => {
+		const kv = new FakeKv();
+
+		await expectApiError(await stockDelete(removalEvent('AAPL', kv)), 404, 'WATCHLIST_NOT_FOUND');
+	});
+
+	it("does not touch another user's Watchlist containing the same symbol", async () => {
+		const kv = await seededKv(['AAPL']);
+		const other = JSON.stringify({
+			activeWatchlistId: 'wl-1',
+			watchlists: [{ id: 'wl-1', name: 'Other', symbols: ['AAPL'] }]
+		});
+		await kv.put('user:user-2:watchlists', other);
+
+		const response = await stockDelete(removalEvent('AAPL', kv));
+
+		expect(response.status).toBe(200);
+		expect(await kv.get('user:user-2:watchlists')).toBe(other);
+	});
+});

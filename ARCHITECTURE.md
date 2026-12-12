@@ -209,8 +209,10 @@ classDiagram
     TargetPrice ..> WatchlistStock : joined by symbol
 ```
 
-- **User.** Identified by the verified Cloudflare Access subject (`sub`). The application has
-  no stored user entity. Email is optional display metadata and is never used as a key.
+- **User.** Identified by the verified Cloudflare Access subject (`sub`), an opaque string that
+  must satisfy the user-identity policy ([§7.2](#72-authentication-and-user-identity)). The
+  application has no stored user entity. Email is optional display metadata and is never used as
+  a key.
 - **Watchlist.** `id` (opaque, server-generated; currently `crypto.randomUUID()`, not a committed format), `name` and an ordered list of `symbols`.
   Names may repeat. A symbol occurs at most once per Watchlist but may appear in several
   Watchlists. The user's most recently active Watchlist is persisted alongside the list.
@@ -255,14 +257,23 @@ path parameter**, so `aapl` and `AAPL` can never become separate stocks or Targe
 identities. The rule lives once in `src/lib/shared/stockSymbol.ts`. The browser uses it only
 to give earlier feedback.
 
-**Exception: stock removal.** `DELETE /api/watchlists/{id}/stocks/{symbol}` only trims the
-path symbol (an empty result is rejected with `400 INVALID_STOCK_SYMBOL`) and then removes an
-**exact** match from the stored list, or returns `404 SYMBOL_NOT_FOUND`. It applies no
-uppercase normalization, no grammar and no length bound, and it makes no provider call. As a
-consequence, symbols stored before canonicalization (for example lowercase ones) remain
-removable. The input-boundary audit classified this path as low risk (equality check only),
-and the final bound scope covered addition and the Target Price path only. The records do not
-state whether trim-only matching was deliberately retained for legacy symbols.
+**Exception: stock removal.** `DELETE /api/watchlists/{id}/stocks/{symbol}` keeps legacy
+semantics: the path symbol is only **trimmed** and then removed by **exact** match against the
+stored list, or `404 SYMBOL_NOT_FOUND` is returned. It applies no uppercase normalization, no
+canonical grammar, no equity resolution and makes no provider call. As a consequence, symbols
+stored before canonicalization (for example lowercase ones) remain removable, and `AAPL` never
+removes a stored `aapl`. The only additions are explicit size and well-formedness bounds
+(`src/lib/server/watchlist/removalSymbolBoundary.ts`), enforced in the route before services
+are built: the decoded parameter must be well-formed Unicode and at most **1,024 UTF-8 bytes**
+before trimming (so surrounding whitespace cannot bypass the bound), and the trimmed symbol must
+be non-empty and at most **256 UTF-8 bytes**. Violations return `400 INVALID_STOCK_SYMBOL`, the
+code removal already used for an empty symbol. Values are never truncated or rewritten.
+
+The limits are conservative guidance, not measurements of production data. Every symbol persisted
+through the API passed provider resolution at admission (TASK-012 onward; the canonical grammar
+and 20-character bound followed in TASK-029/TASK-038), and real provider symbols are far shorter
+than 256 bytes. The content of production KV was not inspected, so the absence of a stored
+over-limit symbol is an inference, not a verified fact.
 
 **Why equities only:** the product values companies individually against a Target Price.
 Instruments without a comparable per-company valuation are out of scope. Symbols stored
@@ -372,6 +383,8 @@ Implementation: `src/lib/server/domain/investmentAllocation.ts` (pure formulas) 
 | Dividend yield | `server/domain/dividendYield.ts` | Display only |
 | Market-cap conversion | `server/exchange-rates/marketCapConversion.ts` | Display only |
 | Symbol grammar and length | `shared/stockSymbol.ts` | Pre-validation for faster feedback |
+| Removal-symbol size bound | `server/watchlist/removalSymbolBoundary.ts` | None (server only) |
+| User identity (non-blank, well-formed, ≤ 493 UTF-8 bytes) | `server/persistence/UserId.ts` | None (server only) |
 | Watchlist name length | `shared/watchlistName.ts` | Pre-validation and `maxlength` |
 | Target Price bound | `shared/targetPrice.ts` (bound); `TargetPriceService` (validation) | Pre-validation and `maxlength` |
 | Total Savings bound | `shared/investmentSavings.ts` (bound); `assertValidTotalSavings` | Pre-validation and `maxlength` |
@@ -489,7 +502,8 @@ interface ExchangeRateProvider {
 
 The contracts share some conventions:
 
-- Repositories reject an empty or whitespace-only user ID.
+- Repositories reject any user ID that violates the user-identity policy
+  ([§7.2](#72-authentication-and-user-identity)) before touching KV.
 - On read, repositories validate the shape of the stored document. A corrupt document raises
   `PersistenceError` rather than being repaired silently.
 - Providers return "unknown" or "missing" as normal values and throw a provider-specific
@@ -503,7 +517,7 @@ request's platform bindings: the KV repositories, both adapters, one `ConsoleDia
 and all services. There is no mutable global service state. If the `WATCHLIST_KV` binding is
 missing, construction fails instead of falling back to an in-memory substitute. Routes that
 can reject a request early (oversized or malformed body, over-long Watchlist ID, invalid
-`totalSavings`) do so before building services. Field validation inside the services (name,
+`totalSavings`, invalid removal symbol) do so before building services. Field validation inside the services (name,
 symbol, Target Price) also runs before any repository access. Checks that depend on stored
 state (Watchlist existence, duplicates, capacity) necessarily run after reading the user's
 document, but before any provider call or write.
@@ -540,9 +554,39 @@ application therefore verifies the `Cf-Access-Jwt-Assertion` header itself
 - the verified `sub` becomes the user ID, and `email` is optional display metadata.
 
 Every failure (missing header, bad signature, wrong issuer or audience, expired token, JWKS
-failure, missing `sub`) results in **unauthenticated**, without telling the client why.
+failure, missing or unacceptable `sub`) results in **unauthenticated**, without telling the
+client why.
 Missing configuration also fails closed and logs a server-side error. There is no fallback
 identity.
+
+**User-identity policy.** The verified `sub` is an opaque identifier, used exactly as issued:
+never trimmed, case-folded, Unicode-normalized, truncated, hashed or replaced. It is accepted only
+if it is a string that is not empty or whitespace-only, is well-formed Unicode and is at most
+**493 UTF-8 bytes**. Lone surrogates are rejected because UTF-8 encoding would replace each with
+U+FFFD and so merge distinct identities. No other format is required (for example no UUID shape).
+
+The limit is derived, not chosen: Workers KV keys are limited to 512 bytes
+([Cloudflare KV limits](https://developers.cloudflare.com/kv/platform/limits/)), and the longest
+user-scoped key layout (`user:<id>:target-prices`) adds 19 fixed bytes, giving 512 − 19 = 493.
+`src/lib/server/persistence/kvKeyLayout.ts` holds the layout constants and the derived limit; a
+new user-scoped key layout must be added there. The policy itself is implemented once, in
+`src/lib/server/persistence/UserId.ts`, and applied at three points:
+
+1. **Authentication.** After the JWT signature, issuer, audience and expiry are verified, a
+   subject outside the policy yields no identity. The hook then leaves the user unset and the
+   protected API answers `401 UNAUTHENTICATED`, indistinguishable from any other authentication
+   failure. Nothing reaches services, KV or providers.
+2. **Request guard.** `requireUserId` re-checks the identity and treats a violation as
+   unauthenticated, so an invalid ID can never be passed to application services.
+3. **Key construction and repositories.** `watchlistsKey` and `targetPricesKey` (and therefore both
+   KV repositories) throw `InvalidUserIdError` before any KV call. This is an internal invariant
+   violation, not an authentication outcome: it maps to `500 INTERNAL_ERROR`, never to a provider
+   or persistence error, and its message carries only a bounded reason code
+   (`blank`, `malformed-unicode`, `too-long`, `not-a-string`), never the identity.
+
+Accepted identities produce exactly the same key bytes as before; no data was migrated. Any
+future user-scoped storage, including the planned Research storage, must apply the same policy
+before deriving a storage identity.
 
 **Local development.** `npm run dev` authenticates every request as the fixed synthetic user
 `local-development-user`. This context is selected only by SvelteKit's build-time `dev`
@@ -606,7 +650,7 @@ Errors use one stable shape that does not depend on internal class names:
 
 | Status | Codes |
 | --- | --- |
-| 400 | `INVALID_REQUEST`, `INVALID_WATCHLIST_NAME`, `INVALID_STOCK_SYMBOL` (stock addition), `INVALID_SYMBOL` (Target Price path), `INVALID_TARGET_PRICE`, `INVALID_TOTAL_SAVINGS` |
+| 400 | `INVALID_REQUEST`, `INVALID_WATCHLIST_NAME`, `INVALID_STOCK_SYMBOL` (stock addition and removal), `INVALID_SYMBOL` (Target Price path), `INVALID_TARGET_PRICE`, `INVALID_TOTAL_SAVINGS` |
 | 401 | `UNAUTHENTICATED` |
 | 404 | `WATCHLIST_NOT_FOUND`, `SYMBOL_NOT_FOUND` |
 | 409 | `DUPLICATE_SYMBOL`, `WATCHLIST_STOCK_LIMIT_REACHED`, `NO_ACTIVE_WATCHLIST` |
@@ -637,6 +681,9 @@ user:<userId>:watchlists      { "activeWatchlistId": "…", "watchlists": [ { "i
 user:<userId>:target-prices   { "AAPL": 180, "MSFT": 410.5 }
 ```
 
+- Every key is at most 512 bytes (the Workers KV limit) because the user ID is bounded to 493
+  UTF-8 bytes ([§7.2](#72-authentication-and-user-identity)). Key builders reject an identity
+  outside that policy.
 - A missing value reads as an empty document.
 - Target Prices are independent of Watchlist membership. Removing a stock or deleting a
   Watchlist never deletes a Target Price, so re-adding a stock restores the user's earlier
@@ -1016,11 +1063,11 @@ it has been read (but before any provider call or write).
 | Transport | JSON request body of `POST /api/watchlists`, `PUT /api/watchlists/active`, `POST …/stocks`, `PUT /api/target-prices/{symbol}`, `POST …/investment-allocation` | ≤ 4,096 bytes (`MAX_JSON_REQUEST_BODY_BYTES`) | After authentication, before parsing |
 | Field | Watchlist name | 1–50 UTF-16 code units after trimming | Before repository access |
 | Field | Stock symbol for **addition** and the **Target Price** path | ≤ 20 characters after normalization, canonical grammar | Before repository access |
-| Field | Stock symbol for **removal** (path) | Trimmed and non-empty only; exact match against stored symbols, no length or grammar bound ([§5.3](#53-equity-symbol-admission)) | Before repository access (match after read) |
+| Field | Stock symbol for **removal** (path) | Well-formed Unicode; ≤ 1,024 UTF-8 bytes decoded, non-empty and ≤ 256 UTF-8 bytes after trimming; exact match against stored symbols, no canonical grammar ([§5.3](#53-equity-symbol-admission)) | Before services are built (match after read) |
 | Field | Target Price | finite, `> 0`, `≤ 1,000,000`, no decimal-place limit | Before repository access |
 | Field | Total Savings | safe integer, `0..10,000,000` | Before services are built |
 | Field | Watchlist ID (path or body) | ≤ 64 characters (`400 INVALID_REQUEST`); otherwise unknown IDs return `404` | Before repository access |
-| Identity | Authenticated user ID (`sub`) | Non-empty only; **no length or byte bound** (O13, open) | Authentication boundary |
+| Identity | Authenticated user ID (`sub`) | Not blank, well-formed Unicode, ≤ 493 UTF-8 bytes ([§7.2](#72-authentication-and-user-identity)) | Authentication, request guard and key construction |
 | Resource | Stocks per Watchlist | ≤ 1,000 | After reading the stored document, before the provider call |
 | Resource | Watchlists per user, retained Target Prices | **Not bounded** by the application ([§15.3](#153-scalability)) | — |
 | Client-only UX | Company-name filter | ≤ 100 characters; never sent to the server | Browser only; not a security control |
@@ -1046,11 +1093,6 @@ from Cloudflare's much larger platform limit. See
 
 ### 12.3 Known security gaps
 
-- **User ID length.** The authenticated `sub` is checked only for being non-empty. An
-  unusually long identifier could exceed the KV key size limit. Byte-safe validation is open
-  decision **O13**, planned as TASK-054 ([roadmap](docs/ROADMAP.md)).
-- **Stock-removal path symbol** is not length-bounded ([§12.2](#122-input-and-resource-boundaries)).
-  It never reaches a provider and is only compared with stored symbols.
 - **Aggregate per-user data** (number of Watchlists, retained Target Prices) is unbounded.
 - **Diagnostics contain stock symbols** ([§13.2](#132-diagnostics)). Together with other
   context, such as request metadata recorded by the platform, symbols can indicate a user's
@@ -1217,11 +1259,10 @@ the first changes if usage grew.
 | Unofficial market data | Yahoo may change or rate-limit without notice; there is no fallback provider. |
 | No caching | Each composed load of a non-empty Watchlist calls Yahoo, and Frankfurter when non-USD market caps are present. |
 | Dividend yield `0` for missing data | A missing yield cannot be told apart from a genuine zero yield, and it is not diagnosed ([§5.5](#55-dividend-yield)); proposed TASK-060. |
-| Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated; they stay removable because removal matches trimmed symbols exactly ([§5.3](#53-equity-symbol-admission)). |
+| Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated; they stay removable because removal matches trimmed symbols exactly. A stored symbol above the 256-byte removal bound, which is not expected but not verified against production data, would be unreachable ([§5.3](#53-equity-symbol-admission)). |
 | Unbounded aggregate user data | Number of Watchlists and retained Target Prices per user ([§15.3](#153-scalability)). |
 | Target Price drafts across a breakpoint | An uncommitted Target Price edit and per-row messages are discarded when Table and Cards swap ([§10.5](#105-responsive-presentation)). |
 | Two symbol error codes | Stock addition reports `INVALID_STOCK_SYMBOL`; the Target Price path reports `INVALID_SYMBOL`. Both apply the same grammar. |
-| Unbounded user ID length | Open decision O13, TASK-054 ([§12.3](#123-known-security-gaps)). |
 | Editable Target Price representability | A stored value below about `1e-18` cannot be shown as plain decimal text within the 20-character input; it falls back to exponent notation and is treated as unchanged on blur. No such value is known to exist. |
 | No built-in authenticated local mode | `npm run preview` is unauthenticated without temporary synthetic test setup; real Access behaviour can only be verified after deployment ([§7.2](#72-authentication-and-user-identity)). |
 | Allocation remainder | Rounding down leaves less than 1 € per participating stock unallocated (up to 999 € for 1,000 stocks), and everything when no stock has a usable distance ([§5.7](#57-investment-allocation)). |

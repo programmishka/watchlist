@@ -49,8 +49,12 @@ address.
 - Normal `npm run preview` is unauthenticated (no Access token). An authenticated local round
   trip needs temporary synthetic signed JWTs and a JWKS mock (a test technique, not recorded as a
   script in the repository). Real Access behaviour can only be verified after deployment.
-- The user ID is only checked for being non-empty. Byte-safe validation against the KV key layout
-  is open decision **O13** (TASK-054).
+- The verified `sub` is used exactly as issued and validated by one server-side policy
+  (not blank, well-formed Unicode, at most 493 UTF-8 bytes, derived from the 512-byte KV key
+  limit), applied after JWT verification, in `requireUserId` and at key construction. An
+  unacceptable subject is indistinguishable from any other authentication failure (`401`).
+  Implemented by TASK-054 (decision **O13**, see the
+  [register](README.md#research-decision-register)); details in `ARCHITECTURE.md` §7.2.
 - A request-controlled input can never select the development identity.
 
 ## Related
