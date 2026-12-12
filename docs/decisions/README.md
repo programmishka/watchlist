@@ -38,12 +38,12 @@ each decision.
 | [ADR-008](ADR-008-server-side-resource-boundaries.md) | Explicit server-side input and request-body bounds | Accepted | Implemented |
 | [ADR-009](ADR-009-anomaly-only-diagnostics.md) | Anomaly-only structured diagnostics in Workers Logs | Accepted | Implemented |
 | [ADR-010](ADR-010-per-instance-watchlist-workspace.md) | Per-instance reactive `WatchlistWorkspace` | Accepted | Implemented |
-| [ADR-011](ADR-011-test-strategy.md) | Layered test strategy | Accepted | Partly (Research integration layer pending) |
-| [ADR-012](ADR-012-research-domain-model.md) | Research domain: identity and fiscal checkpoint scheduling | Accepted | Pure domain implemented, not wired |
-| [ADR-013](ADR-013-research-durable-object-storage.md) | Research storage: SQLite-backed Durable Object per user, separate Worker | Accepted | Not implemented |
-| [ADR-014](ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted | Not implemented |
-| [ADR-015](ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | **Proposed** | Not implemented |
-| [ADR-016](ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted | Limits implemented in the pure domain; enforcement pending |
+| [ADR-011](ADR-011-test-strategy.md) | Layered test strategy | Accepted | Implemented (Research integration layer added by TASK-049) |
+| [ADR-012](ADR-012-research-domain-model.md) | Research domain: identity and fiscal checkpoint scheduling | Accepted | Pure domain implemented; used by the storage layer; not wired to an API |
+| [ADR-013](ADR-013-research-durable-object-storage.md) | Research storage: SQLite-backed Durable Object per user, separate Worker | Accepted | Implemented locally (TASK-049); not wired, not deployed |
+| [ADR-014](ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted | Factory and configuration implemented locally (TASK-049); remote behaviour unverified |
+| [ADR-015](ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (decided in the PO-authored TASK-049 specification) | Implemented in the storage layer (TASK-049); recovery procedure pending (TASK-056) |
+| [ADR-016](ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted | Limits in the pure domain; capacity and budget enforced in the storage layer (TASK-049); request-size limit pending (TASK-050) |
 
 ## Research decision register
 
@@ -57,7 +57,7 @@ evidence column. They are not inferred.
 | O1 | `NOT_ASSESSED` is derived only after a successful authoritative read; only three thesis values are stored | **Accepted** | TASK-047 follow-up; design §R1 |
 | O2 | Earnings anchor = highest `(fiscalYear, checkpoint)` among earnings reviews | **Accepted** | TASK-047 follow-up; design §R3 |
 | O3–O5 | Override lifecycle, scoped to the *current* review | **Accepted**; refined by TASK-048 resolved frequency | Design §R4, §R16.5 |
-| O6 | One SQLite-backed Durable Object per authenticated user | **Approved** 2026-12-11 | TASK-048b report §22, §25 |
+| O6 | One SQLite-backed Durable Object per authenticated user | **Approved** 2026-12-11; implemented locally by TASK-049 | TASK-048b report §22, §25 |
 | O6b | Projection repair for KV design | **Resolved by removal** (no projection exists in the Durable Object design) | Design §R7.6 |
 | O6c | Embedded SQLite allowed for Research; Watchlists and Target Prices stay in KV; no migration | **Approved** 2026-12-11 | TASK-048b report §22 |
 | O7 | Append plus edit-current only; immutable history; no deletion; snapshots never rewritten | **Accepted** | Design §R5 |
@@ -67,31 +67,37 @@ evidence column. They are not inferred.
 | O10 | Date-only `YYYY-MM-DD`, backdating allowed, future dates rejected | **Accepted** except the tolerance (O10b) | Design §R6 |
 | **O10b** | Future-date tolerance (`todayUTC + 1 day`) versus an explicit user time zone | **Open**, for TASK-050 | Design §R6.2; TASK-048b §25 |
 | O11 | Monitoring Focus 250, Comment 1,000, Source URL 2,048; Research bodies 8 KiB; others 4 KiB | **Accepted, conditional** on rejecting malformed Unicode and control characters (implemented by TASK-048) | Design §R10, §R16.4 |
-| O12 | Durable Object jurisdiction | **Approved: EU**, exclusive, no fallback (final) | TASK-048b report §25 |
-| **O13** | Byte-safe authenticated user ID validation at the authentication boundary | **Implemented by TASK-054** (technically Done; Product Owner acceptance pending). The policy is derived from the KV key limit (493 UTF-8 bytes, no truncation or normalization) instead of the design's proposed 256 maximum | Design §R10.6; TASK-048a §14; TASK-048b §25; TASK-054 |
-| O14 | `@cloudflare/vitest-plugin@1.10.2` for isolated storage integration tests; `vitest-pool-workers` not used | **Approved** 2026-12-11 | TASK-048b report §22 |
-| O15 | Second Worker; unified local dev command; fail-fast ordered deployment | **Approved** 2026-12-11 | TASK-048b report §22 |
+| O12 | Durable Object jurisdiction | **Approved: EU**, exclusive, no fallback (final); factory implemented locally by TASK-049 | TASK-048b report §25 |
+| **O13** | Byte-safe authenticated user ID validation at the authentication boundary | **Accepted**: implemented by TASK-054; the Product Owner's acceptance of TASK-054/O13 and its implemented limits (user identity 493 UTF-8 bytes; stock removal 1,024 raw and 256 trimmed UTF-8 bytes) is recorded in the `Ready` TASK-049 specification (§2). The policy is derived from the KV key limit instead of the design's proposed 256 maximum. No production inspection or migration | Design §R10.6; TASK-048a §14; TASK-048b §25; TASK-054; TASK-049 §2 |
+| O14 | `@cloudflare/vitest-plugin@1.10.2` for isolated storage integration tests; `vitest-pool-workers` not used | **Approved** 2026-12-11; adopted by TASK-049 (`npm run test:integration`) | TASK-048b report §22 |
+| O15 | Second Worker; unified local dev command; fail-fast ordered deployment | **Approved** 2026-12-11; implemented by TASK-049 (deployment scripts tested with mocks only, never run remotely) | TASK-048b report §22 |
 | O16 | Reject a normalized Source URL containing `\` or `"`; URL length measured after normalization | **Approved** 2026-12-11 | TASK-048b report §22; design §R16.3 |
 | O17 | Explicit intent: `null` clears frequency or override; edits must state both fields | **Approved** 2026-12-11 | TASK-048b report §22; design §R16.1 |
-| — | 500,000,000-byte storage budget per user object, atomic, no automatic deletion; storage-neutral and reducing corrections must stay possible | **Approved** 2026-12-11 | TASK-048b report §22, §25, §26 |
-| — | Maintained counters updated atomically, no independent mutable projection | **Approved** 2026-12-11 | TASK-048b report §22, §25 |
+| — | 500,000,000-byte storage budget per user object, atomic, no automatic deletion; storage-neutral and reducing corrections must stay possible | **Approved** 2026-12-11; enforced in the storage layer by TASK-049 | TASK-048b report §22, §25, §26 |
+| — | Maintained counters updated atomically, no independent mutable projection | **Approved** 2026-12-11; implemented by TASK-049 | TASK-048b report §22, §25 |
 | — | 1 GB per-object planning ceiling (1 GB vs 10 GB discrepancy accepted as unresolved) | **Approved** | TASK-048b report §25 |
-| — | TASK-049 release | **Not released**; requires explicit Product Owner authorization | TASK-048b report §28 |
+| — | TASK-049 release | **Released for local implementation** by the Product Owner's `Ready` specification (authorizes local implementation and the design decisions stated in it; **not** deployment, remote resources, production data, recovery or the next task) | [TASK-049 §1](../tasks/049-transactional-research-persistence.md); TASK-048b report §28 |
 
 ### Proposals awaiting decision (not requirements)
 
 These come from the design and spike records. They are inputs for the named tasks and must not be
-treated as approved:
+treated as approved. Items decided by TASK-049 moved to the register above and to the ADRs.
 
 | Proposal | Target task |
 | --- | --- |
-| Revision model, edit and create preconditions, retry-key format and replay semantics ([ADR-015](ADR-015-research-revision-and-idempotency.md)) | TASK-049 |
-| Generation-aware revision identity after point-in-time restore | TASK-049 (identity), TASK-056 (renewal procedure) |
-| Keyed-hash Durable Object names as an **alternative** to the baseline `idFromName(userId)` (needs a secret, rotation and identity-migration plan) | TASK-049 (only if pursued) |
-| Storage-budget enforcement by an actual post-mutation `databaseSize` check inside `transactionSync` (appends and logically growing edits; sentinel rollback), and a typed `STORAGE_BUDGET_EXCEEDED` result | TASK-049 |
-| Keyset cursor format (`v`, last key, revision), `historyChanged` signal | TASK-049 / TASK-050 |
-| REST routes, DTOs and Research error codes | TASK-050 |
-| `ResearchWorkspace` structure, request generations, drawer and overview design | TASK-051 to TASK-053 |
+| Keyed-hash Durable Object names as an **alternative** to the baseline `idFromName(userId)` (needs a secret, rotation and identity-migration plan). TASK-049 did not pursue it | Only if a future task pursues it |
+| REST routes, DTOs, the public representation of generation and revisions, and Research error codes (including mapping the typed storage rejections) | TASK-050 |
+| `ResearchWorkspace` structure, request generations, generation-aware cache invalidation, drawer and overview design | TASK-051 to TASK-053 |
+| Recovery quiescence, generation renewal procedure, monitoring and private-exposure checks | TASK-056 |
+
+**Decided by TASK-049** (recorded in the ADRs, with the PO-authored `Ready` specification as the
+authorization source): the revision model, edit and create preconditions, retry-key format and replay
+semantics ([ADR-015](ADR-015-research-revision-and-idempotency.md)); generation-aware revision identity
+and the internal renewal primitive (ADR-015; the operational procedure remains TASK-056);
+storage-budget enforcement by the actual post-mutation `databaseSize` check with the typed
+`STORAGE_BUDGET_EXCEEDED` outcome ([ADR-016](ADR-016-research-resource-boundaries.md)); the keyset
+cursor format (generation, symbol, symbol state revision, last ordering key) with the
+`HISTORY_CHANGED` outcome. Their HTTP exposure is TASK-050.
 
 ### Executed operational approvals (historical)
 

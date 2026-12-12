@@ -43,7 +43,9 @@ export default defineConfig({
 		}
 	],
 	webServer: {
-		command: 'npm run dev',
+		// Valuation-only development server: every /api/* call is intercepted in the browser,
+		// so the storage Worker that `npm run dev` also supervises is not needed here.
+		command: 'npm run dev:valuation',
 		url: 'http://localhost:5173',
 		reuseExistingServer: !process.env.CI,
 		timeout: 30_000

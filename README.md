@@ -96,16 +96,19 @@ npm run dev
 ```
 
 `npm run dev` signs every request in as a fixed local development user and uses local, emulated KV
-storage. Market data is fetched live from Yahoo Finance and Frankfurter.
+storage. Market data is fetched live from Yahoo Finance and Frankfurter. It also starts the private
+Research storage Worker next to the app and stops both together; `npm run dev:valuation` runs the
+app alone when Research is not needed.
 
 ## Verification
 
 ```sh
-npm run test        # unit and application tests (Vitest)
-npm run test:e2e    # browser tests (Playwright; first run: npx playwright install chromium)
-npm run check       # type and Svelte checks
-npm run lint        # Prettier and ESLint
-npm run build       # production build
+npm run test              # unit and application tests (Vitest)
+npm run test:integration  # Research storage tests on real workerd and SQLite (Vitest)
+npm run test:e2e          # browser tests (Playwright; first run: npx playwright install chromium)
+npm run check             # type and Svelte checks
+npm run lint              # Prettier and ESLint
+npm run build             # production build
 ```
 
 More commands and local runtime modes are in the

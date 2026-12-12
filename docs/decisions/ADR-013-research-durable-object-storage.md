@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (O6, O6c, O15 approved by the Product Owner on 2026-12-11)
 - **Origin:** TASK-047 follow-up (Revision 2), TASK-048a (local spike), TASK-048b (remote verification)
-- **Implementation:** Not implemented (TASK-049). Nothing is deployed.
+- **Implementation:** Implemented locally by TASK-049 as infrastructure (storage Worker, schema, repository adapter, supervised local development, ordered deployment scripts); verified on real `workerd` and SQLite. **Not wired** to any route or UI, and **nothing is deployed**.
 - **Recorded:** by TASK-059 from the design record and the TASK-048a/048b reports
 
 ## Context
@@ -39,6 +39,18 @@ The separate Worker is the only shape that both the adapter and `getPlatformProx
    object could enforce the user-wide cap.
 3. **D1.** Technically capable. Not chosen, because it adds a relational database service and schema
    migrations as a deployment artifact.
+
+## Implementation (TASK-049)
+
+- Storage Worker `watchlist-research-store` (`src/research-store/`): `ResearchStore` exposes exactly five
+  RPC methods; schema and forward-only migrations, SQL access, transaction orchestration, cursor,
+  request hashing and logical size are separate small modules. The application side has the
+  `ResearchRepository` contract, a Durable Object adapter and a factory
+  (`src/lib/server/research/`). Details: [ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-implemented-infrastructure-not-wired).
+- The Worker is private **by configuration** (`workers_dev` and `preview_urls` off, no routes, default
+  `fetch` answers `404`). Tests verify the configuration; deployed exposure is not verified.
+- Scheduling is never expressed in SQL: the shared pure lifecycle and summary functions run inside the
+  mutation transaction, and summary rows are maintained transactionally.
 
 ## Consequences and limitations
 

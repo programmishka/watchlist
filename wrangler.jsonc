@@ -16,6 +16,18 @@
 			"id": "1be7f0e039e24a128957a523981f3381"
 		}
 	],
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "RESEARCH_STORE",
+				"class_name": "ResearchStore",
+				"script_name": "watchlist-research-store"
+			}
+		]
+	},
+	"vars": {
+		"RESEARCH_STORE_JURISDICTION": "eu"
+	},
 	"secrets": {
 		"required": ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD"]
 	},

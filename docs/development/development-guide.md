@@ -20,19 +20,22 @@ All commands are defined in `package.json`:
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Vite dev server with the synthetic local user and local KV |
+| `npm run dev` | Supervised: the private Research storage Worker, then the Vite dev server (synthetic local user, local KV) |
+| `npm run dev:valuation` | Vite dev server alone (Valuation only; no storage Worker) |
 | `npm run build` | `wrangler types --check`, then `vite build` (runs `clean` first) |
-| `npm run preview` | Runs the built Worker under local `workerd` on port 4173 |
+| `npm run preview` | Supervised: the storage Worker, then the built application Worker under local `workerd` on port 4173 |
+| `npm run preview:valuation` | The built Worker alone (Valuation only) |
 | `npm run check` | `wrangler types --check`, `svelte-kit sync`, `svelte-check` (runs `clean` first) |
 | `npm run check:watch` | `svelte-check` in watch mode |
 | `npm run test` | Vitest unit and application tests, single run |
 | `npm run test:unit` | Vitest in watch mode |
-| `npm run test:e2e` | Playwright browser tests (starts `npm run dev` automatically) |
+| `npm run test:integration` | Research storage tests on real `workerd` and SQLite (bundles the storage Worker first) |
+| `npm run test:e2e` | Playwright browser tests (starts `npm run dev:valuation` automatically) |
 | `npm run test:e2e:ui` | Playwright interactive UI mode |
 | `npm run lint` | `prettier --check .` and `eslint .` |
 | `npm run format` | `prettier --write .` |
-| `npm run gen` | Regenerates `worker-configuration.d.ts` from `wrangler.jsonc` (`wrangler types`) |
-| `npm run deploy` | Build, then `wrangler deploy` (production; see [deployment](../operations/deployment.md)) |
+| `npm run gen` | Cleans `.svelte-kit`, then regenerates `worker-configuration.d.ts` from **both** Wrangler configurations |
+| `npm run deploy` | Ordered, fail-fast production deployment: build, storage Worker, then application (human-controlled; see [deployment](../operations/deployment.md)) |
 | `npm run clean` | Removes `.svelte-kit` (used automatically by `prebuild`/`precheck`) |
 
 Use these scripts rather than reproducing their steps by hand. Do not delete `.svelte-kit` manually:
@@ -45,8 +48,10 @@ and all code are formatted.
 ## Local runtime modes
 
 ```text
-npm run dev     → synthetic user "local-development-user", real local KV, no Cloudflare account needed
-npm run preview → production authentication path under workerd; unauthenticated (401) without a token
+npm run dev               → storage Worker + app; synthetic user "local-development-user", real local KV
+npm run dev:valuation     → app only (Valuation); Research calls fail generically
+npm run preview           → storage Worker + built app; production authentication path (401 without a token)
+npm run preview:valuation → built app only
 ```
 
 - **`npm run dev`** authenticates every request as `local-development-user`. This identity is chosen
@@ -65,14 +70,47 @@ npm run preview → production authentication path under workerd; unauthenticate
   verifier itself is covered by unit tests that sign real JWTs against a local JWKS. Real Access
   behaviour (login, allowlist) can only be observed after deployment.
 
-Never delete the local `.wrangler/state` directory casually: it holds your local KV data.
+### The supervised two-Worker workflow (`scripts/dev.mjs`)
+
+Research storage lives in a second, private Worker (`src/research-store/`). `npm run dev` and
+`npm run preview` start it first, wait until its port accepts connections, then start the app, and
+wait for the app the same way.
+
+- **Ports:** storage Worker `8801` (inspector `9230`), app `5173` (dev) or `4173` (preview; inspector
+  `9231`). The supervisor refuses to start when one of these ports is already in use and never
+  touches a process it did not start.
+- **Failure and shutdown:** if either process exits or does not become ready within 90 seconds, the
+  other is stopped and the command exits non-zero. `Ctrl-C` (and `SIGTERM`/`SIGHUP`) stops the
+  process groups the supervisor started and nothing else. Process groups are POSIX-only
+  (macOS and Linux).
+- **State:** the storage Worker persists under `.wrangler/research-store-state`. Local Valuation KV
+  data in `.wrangler/state` is not touched. Do not delete either directory casually.
+- **Verification hook:** `node scripts/dev.mjs dev --run "<command>"` runs a command once both are
+  ready (it receives `DEV_BASE_URL`), tears everything down and exits with the command's status.
+- **Jurisdiction locally:** `workerd` cannot emulate Durable Object jurisdictions. `npm run dev`
+  uses the default namespace because SvelteKit's build-time `dev` flag is true; `npm run preview`
+  passes the visibly named value `LOCAL_DEVELOPMENT_ONLY_DEFAULT_NAMESPACE` for
+  `RESEARCH_STORE_JURISDICTION` with `--var`. Neither can be selected by a request, and the value
+  is absent from every committed deployment configuration (a unit test enforces this). Deployed
+  Workers require the committed value `eu` and otherwise fail closed.
+
+Nothing in the repository calls the Research store yet: there are no Research routes (TASK-050). To
+exercise it manually, add a temporary route that calls `createResearchRepository`, use a synthetic
+user only, and remove the route afterwards. Do not add a permanent test route.
 
 ## Generated Cloudflare types
 
-`worker-configuration.d.ts` is generated by `npm run gen` from `wrangler.jsonc` and must not be
-edited by hand. `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` appear on `Env` because `wrangler.jsonc`
-declares their names under `secrets.required`. Never add placeholder values to `vars` to influence
-generated types.
+`worker-configuration.d.ts` is generated by `npm run gen` from **both** Wrangler configurations
+(`wrangler.jsonc` and `src/research-store/wrangler.jsonc`) and must not be edited by hand. The
+two-configuration run is what types the cross-script binding as
+`DurableObjectNamespace<ResearchStore>`. `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` appear on `Env`
+because `wrangler.jsonc` declares their names under `secrets.required`. Never add placeholder values
+to `vars` to influence generated types.
+
+`npm run gen` removes `.svelte-kit` first: with `.svelte-kit/cloudflare` present Wrangler also emits
+a `mainModule` declaration, so the output (and its hash) would differ and `wrangler types --check`,
+which `check` and `build` run, would report the file as out of date. `check` and `build` need no
+extra arguments: the generated header records both configurations.
 
 ## Testing
 
@@ -86,6 +124,36 @@ Tests live next to the code (`*.spec.ts` under `src/`). They need no network acc
 KV, Yahoo or Frankfurter: repositories, providers and the client API are replaced by test doubles.
 Business logic changes require unit tests.
 
+### Research storage integration tests (Vitest on real `workerd`)
+
+```sh
+npm run test:integration
+```
+
+These tests run the storage Worker's Durable Object on real `workerd` with real SQLite, through
+`@cloudflare/vitest-plugin` (exact version `1.10.2`; the deprecated `vitest-pool-workers` is not
+used). They are a separate configuration (`vitest.integration.config.ts`) so `npm run test` keeps
+its Node runtime. A fake `sql` object would prove nothing about atomicity, so none is used here.
+
+- **`storage` project** (`tests/integration/`): the storage Worker is the test's main Worker. It covers
+  the schema and migrations, the shared lifecycle through persistence (including a seeded
+  model-based comparison against the pure functions), revisions and concurrency, retries, capacity,
+  the storage budget, rollback, pagination, isolation, the recovery simulation, the adapter, and
+  SQL cost measurements. `tests/integration/worker.ts` is a test-only entry that exports the
+  production class plus a subclass with tunable limits, so exact capacity and budget boundaries are
+  tested with tiny limits.
+- **`cross-script` project** (`tests/integration-cross/`): the caller Worker has no Durable Object
+  class; its binding resolves to the storage Worker bundled by `scripts/bundle-research-store.mjs`
+  (`wrangler deploy --dry-run`, which contacts nothing; it runs automatically as
+  `pretest:integration`).
+- Calling a Durable Object method that deliberately throws makes the pool report an unhandled error.
+  Tests that provoke one call it inside `runInDurableObject`; the single filtered exception is the
+  "refuses to start on a newer schema" test (see the config).
+- The plugin brings its own, newer Miniflare/`workerd` copy (a beta). Clean-runner CI behaviour is
+  untested and accepted (decision O14).
+- Test-file `console` output is not forwarded; the measurement test publishes its report as a test
+  annotation (run it with `--reporter=verbose`).
+
 ### Browser tests (Playwright)
 
 ```sh
@@ -98,8 +166,9 @@ npm run test:e2e:ui     # interactive
   route helpers are in `tests/e2e/fixtures/` and `tests/e2e/support/`.
 - Two projects: `chromium-desktop` (1280 × 900) and `chromium-mobile` (375 × 812).
 - Every `/api/*` request is intercepted at the browser network boundary, so tests do not depend on
-  Cloudflare Access, KV, Yahoo or Frankfurter. `npm run dev` is started automatically
-  (`http://localhost:5173`, reused if already running outside CI).
+  Cloudflare Access, KV, Yahoo or Frankfurter. `npm run dev:valuation` is started automatically
+  (`http://localhost:5173`, reused if already running outside CI). The storage Worker is not needed
+  because every `/api/*` call is intercepted.
 - Workers are pinned to 4. Higher parallelism produced intermittent failures on an 8-core machine,
   so change this number only on evidence.
 - User-visible behaviour changed by a UI task should be covered by a permanent spec. Temporary
@@ -109,7 +178,8 @@ npm run test:e2e:ui     # interactive
 
 ```sh
 npm run test
-npm run test:e2e   # when UI or API behaviour exercised by the UI changed
+npm run test:integration   # when Research storage code changed
+npm run test:e2e           # when UI or API behaviour exercised by the UI changed
 npm run check
 npm run lint
 npm run build

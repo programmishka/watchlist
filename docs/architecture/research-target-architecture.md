@@ -1,10 +1,13 @@
 # Stock Research — Target Architecture
 
-> **Status: accepted target design, mostly not implemented.**
-> Implemented: the pure Research domain in `src/lib/shared/` (TASK-048), which is not wired
-> into the application. **Not implemented and not deployed:** Research persistence, the
-> storage Worker, the REST API and the UI. The running system is the KV-based Valuation
-> application described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
+> **Status: accepted target design; persistence infrastructure implemented, API and UI not.**
+> Implemented: the pure Research domain in `src/lib/shared/` (TASK-048), and the Research
+> persistence infrastructure (TASK-049): the private storage Worker with its SQLite-backed
+> Durable Object, the application-owned repository and adapter, local development and the
+> integration tests. It is described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md#83-research-storage-implemented-infrastructure-not-wired)
+> and is **not wired** into the running application and **not deployed**. **Not implemented:**
+> the REST API (TASK-050) and the UI (TASK-051 to TASK-053). The running system is the KV-based
+> Valuation application described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
 >
 > This document is the **authoritative** consolidated description of the accepted Research
 > target design. It replaces reading the revision chain in
@@ -17,7 +20,7 @@ Every normative statement carries one of these labels:
 | Label | Meaning |
 | --- | --- |
 | **Accepted** | Approved by the Product Owner, or a binding requirement from a PO-authored task. Source given. |
-| **Implemented** | Exists in the repository today (pure domain only), with file reference. |
+| **Implemented** | Exists in the repository today (pure domain; persistence infrastructure by TASK-049), with file reference. Realized parts are described in `ARCHITECTURE.md`, not here. |
 | **Proposed** | Recommended design detail that has **not** been explicitly approved. Final shape decided in the named task. |
 | **Open** | Undecided. Listed in the [decision register](../decisions/README.md#research-decision-register). |
 
@@ -257,7 +260,12 @@ with `rel="noopener noreferrer nofollow"`.
 
 ---
 
-## 6. Persistence target (Accepted O6, O6c, O12, O15)
+## 6. Persistence target (Accepted O6, O6c, O12, O15; implemented by TASK-049)
+
+> **Implementation status:** realized by TASK-049 and now described in
+> [`ARCHITECTURE.md`, Research storage](../../ARCHITECTURE.md#83-research-storage-implemented-infrastructure-not-wired).
+> This section keeps the reasoning and the accepted rules; where the two differ, `ARCHITECTURE.md`
+> describes the code. Nothing is deployed.
 
 ### 6.1 Storage primitive
 
@@ -326,7 +334,7 @@ flowchart LR
   request termination, Cloudflare Access or the SvelteKit Worker, and object IDs are logged
   outside the jurisdiction. Physical residency is a documented platform guarantee only, not
   independently verified (residual limitation 4).
-- **Object identity baseline for TASK-049:** `env.RESEARCH_STORE.jurisdiction("eu").idFromName(userId)`,
+- **Object identity (implemented by TASK-049):** `env.RESEARCH_STORE.jurisdiction("eu").idFromName(userId)`,
   where `userId` is the verified Access `sub` returned by `requireUserId()`, never client input.
   This is the derivation designed in Revision 2 and exercised by the spikes (with synthetic
   identifiers, in both the default and the EU namespace). `idFromName` is deterministic, so no
@@ -359,36 +367,36 @@ flowchart LR
   mutable projection** (Accepted 2026-12-11). In the TASK-048b counter experiment, with a
   synthetic `MeasureStore` schema, a per-append `COUNT(*)` read N + ~4 rows, while a maintained
   counter cost a constant 4 rows read and 5 rows written, identical locally and remotely. Those
-  figures describe that experiment only, **not** a complete production append. TASK-049 must
-  measure its actual repository operations (review row and indexes, history ordering, summary,
-  counters and retry metadata) at representative history sizes. Billing equivalence of SQL
+  figures describe that experiment only, **not** a complete production append. TASK-049 measured
+  its actual repository operations (review row and indexes, history ordering, summary, counters and
+  retry metadata) at representative history sizes: an append writes 5 rows and reads up to 216 at 199
+  reviews, a correction writes 5, a replay writes 0 and a detail read reads 5 (figures and method in the
+  [task record](../tasks/049-transactional-research-persistence.md)). Billing equivalence of SQL
   cursor counters remains unverified.
 - Per-symbol summary rows are recomputed inside the same transaction from the pure functions.
   Scheduling is never expressed in SQL.
 - Schema changes are additive and forward-only, with a `schema_version` in a `meta` table.
   RPC changes are additive so an older app version keeps working during a rollout. Code
   rollback does not reverse a migration.
-- **Proposed:** the Revision 2 schema (`meta`, `review`, `symbol_summary`; see the
-  [historical design §R7.3](stock-research-architecture-design.md#r73-recommended-design--per-user-sqlite-durable-object))
-  is the starting point. It must be revised for maintained counters, a unique `(symbol, seq)`
-  ordering index, and separate create and edit retry identities (§7).
+- **Implemented:** the concrete schema (`meta`, `store_state`, `review`, `symbol_summary` with the history,
+  create-key and edit-key indexes) revises the Revision 2 starting point
+  ([historical design §R7.3](stock-research-architecture-design.md#r73-recommended-design--per-user-sqlite-durable-object))
+  for maintained counters, a correction context, the keyset ordering index and separate create and
+  edit retry identities. It is documented in `ARCHITECTURE.md`.
 
 ---
 
-## 7. Revisions, retries and recovery (Proposed — ADR-015)
+## 7. Revisions, retries and recovery (Accepted — ADR-015; implemented by TASK-049)
 
-Only the binding requirement in §6.1 and the maintained counters are accepted. The mechanism
-below is the recommended design; TASK-049 must finalize it.
-
-| Aspect | Proposed rule |
-| --- | --- |
-| Revision | A monotonic per-user mutation counter in `meta`, incremented exactly once per accepted content mutation; rows record the revision at which they last changed. It is exposed on every read and write response. |
-| Edit precondition | `expectedRevision` is mandatory on edit and must equal the row's current revision; otherwise `409` with `currentRevision`, and nothing is written. |
-| Create precondition | `expectedRevision` is optional on create, so concurrent appends from two tabs both succeed. |
-| Only-current-is-editable | Checked inside the transaction, never against a stale read. |
-| Retry identity | The client sends a retry key. The **create** key and hash are immutable and kept **separate** from the **last-edit** key and hash (TASK-048a carry-forward). A replay with identical canonical content returns the current state (`idempotentReplay`); the same key with different content is `409`. Bounded edit-retry semantics, including retries after later edits, must be defined explicitly. |
-| Content hash | SHA-256 of the canonical serialization of validated fields, computed before the transaction. |
-| "PUT is idempotent" | Not claimed. Idempotency comes from the recorded key, not from the HTTP method. |
+The mechanism was decided in the Product-Owner-authored TASK-049 specification (§6 revision identity,
+§7 idempotency) and is recorded, with its rationale and limits, in
+[ADR-015](../decisions/ADR-015-research-revision-and-idempotency.md). In short: a random, opaque storage
+**generation** plus a per-user **mutation revision** (safe integer, no wrap), a per-review last-modified
+revision and a per-symbol **state revision**; mandatory generation and symbol revision on edit; mandatory
+generation and optional symbol revision on append; bounded client retry keys scoped by generation, symbol
+and operation with a separate immutable create identity and a latest-only edit identity; replays never
+write; an accepted no-op edit is a revisioned mutation. The normative rules live in the ADR so that they
+are stated once.
 
 **Recovery implications (verified, TASK-048b Part C).** Point-in-time restore of one object to a
 bookmark returned records, revisions and counters to a consistent earlier state. It also showed
@@ -401,26 +409,25 @@ that:
 
 A bare revision number therefore does not uniquely identify a state across a restore.
 
-**Proposed (not accepted, ADR-015): generation-aware revision identity.** The identifiers
-involved must be kept apart:
+**Accepted (ADR-015): generation-aware revision identity.** The identifiers involved are kept apart:
 
 | Identifier | Scope | Problem after a restore |
 | --- | --- | --- |
-| **Storage generation** (proposed) | One per user object; changes only through recovery | Must be renewed, otherwise nothing distinguishes pre- and post-restore states |
+| **Storage generation** | One per user object; changes only through recovery | Must be renewed, otherwise nothing distinguishes pre- and post-restore states |
 | **Mutation revision** | Per user object, incremented per accepted mutation | Moves backwards and is reused for different content |
 | **Review revision** | Per review row, the mutation revision of its last change | Same as above, for the affected rows |
 | **Cursor** | Per history page: last key plus the revision it was produced at | A pre-restore cursor can silently match a reused revision |
 | **Retry identity** | Create key/hash and last-edit key/hash stored on rows | Post-bookmark keys are forgotten; a retried create becomes a new review |
 
-The idea is that clients see `(generation, revision)` rather than a bare revision, and cursors
-embed the generation, so stale expectations fail as conflicts instead of matching by accident.
-**Renewing the generation must be an explicit step of the recovery procedure.** Simply storing
-the generation in the object's SQLite database does not solve the problem, because a restore
-rolls that value back together with everything else. Where the generation lives, how and when
-it is renewed, how it is exposed, and what clients must do with forgotten retry keys are all
-undecided. Identity design belongs to **TASK-049**; the renewal and recovery procedure belongs
-to **TASK-056**. Recovery remains an operator-only, per-object procedure, and no recovery
-endpoint may be added to the product.
+Clients see `(generation, revision)` rather than a bare revision, and cursors embed the generation, so
+stale expectations fail as conflicts instead of matching by accident. **Renewing the generation is an
+explicit step of the recovery procedure** and nothing renews it automatically: storing it only in the
+object's SQLite database does not solve the problem, because a restore rolls that value back together
+with everything else. TASK-049 implemented the identity design and an internal renewal primitive that is
+not reachable over RPC or HTTP, and proved with a local simulation of restored metadata that old
+generations, cursors and retry identities can neither mutate nor match the renewed state. The operator
+procedure and the maintenance gate belong to **TASK-056**. Recovery remains an operator-only,
+per-object procedure, and no recovery endpoint may be added to the product.
 
 ---
 
@@ -446,7 +453,8 @@ endpoint may be added to the product.
   - **physical size**, `ctx.storage.sql.databaseSize`: whole 4 KiB pages including indexes, free
     pages and overhead. TASK-048b observed that it reflects the open transaction's pending writes
     and rolls back with it.
-- **Budget check — Proposed mechanism for TASK-049** (not approved, not implemented). For an
+- **Budget check — implemented by TASK-049** (mechanism as below; details and measured overhead in
+  [ADR-016](../decisions/ADR-016-research-resource-boundaries.md)). For an
   **append** or a **logically growing edit**, perform every write of the mutation inside
   `transactionSync` (review row and indexes, counters, summary row, retry metadata) and then read
   the **actual post-mutation** `databaseSize` before the transaction commits. If it exceeds
@@ -454,15 +462,17 @@ endpoint may be added to the product.
   writes roll back, and return a typed rejection (for example `STORAGE_BUDGET_EXCEEDED`).
   Logically neutral or reducing corrections are admitted without this check, even near the
   budget. A same-size edit may still allocate pages transiently; the headroom between the budget
-  and the 1 GB planning ceiling absorbs this, and TASK-049 must test the boundary at a small
-  synthetic budget. An estimate-based pre-check (for example `databaseSize` plus an estimated
+  and the 1 GB planning ceiling absorbs this; TASK-049 tests the exact boundary at a small synthetic
+  budget. An estimate-based pre-check (for example `databaseSize` plus an estimated
   delta) may be added to reject early, but it is optional and never replaces the actual
   measurement. This replaces the estimate-only formula proposed earlier.
-- **Keyset pagination with revision-bound cursors** (TASK-049 requirement; details Proposed).
+- **Keyset pagination with revision-bound cursors** (implemented by TASK-049; the cursor also binds the
+  generation and the symbol).
   Order by `(reviewed_at DESC, created_at DESC, id DESC)`. The cursor carries the last key and
   the revision at which the page was produced, at most 256 characters, strictly validated, and
-  never interpolated into SQL. Responses carry `historyChanged` when the revision has moved, as a
-  non-blocking "reload" signal. Offsets are rejected because they duplicate or skip rows when
+  never interpolated into SQL. A page request after a change of the symbol is answered with the typed
+  outcome `HISTORY_CHANGED` (and an old-generation cursor with `GENERATION_MISMATCH`), as a
+  non-blocking "reload" signal. Pagination is not a snapshot. Offsets are rejected because they duplicate or skip rows when
   reviews are appended or backdated.
 
 ---
@@ -543,14 +553,14 @@ component structure **Proposed**:
 
 ---
 
-## 12. Operations target (Accepted O14, O15; procedures Proposed)
+## 12. Operations target (Accepted O14, O15; tooling implemented by TASK-049, procedures Proposed)
 
 | Concern | Target |
 | --- | --- |
-| Local development | One supervised command starts the storage Worker and then the app, with shared shutdown and failure propagation (supervisor demonstrated in TASK-048a). Valuation-only work still runs without the storage Worker. |
-| Deployment | **Fail-fast ordered deploy**: storage Worker (owns the class and the `new_sqlite_classes` migration) first, then the app only if that succeeds. This order was exercised remotely; binding to a not-yet-deployed script was not tested. |
-| Types | `npm run gen` with both configurations. |
-| Integration tests | `@cloudflare/vitest-plugin@1.10.2` (exact pin) in a separate configuration and `npm run test:integration`, run against real `workerd` and SQLite (O14). `npm run test` stays unchanged. A fake `sql` object is not evidence of atomicity. |
+| Local development | **Implemented:** `npm run dev` and `npm run preview` start the storage Worker and then the app, with shared shutdown and failure propagation; `dev:valuation` and `preview:valuation` run the app alone. |
+| Deployment | **Fail-fast ordered deploy** (script implemented and tested with mocks only; never run remotely by TASK-049): build, then the storage Worker (owns the class and the `new_sqlite_classes` migration), then the app only if that succeeded. The order was exercised remotely by TASK-048b; binding to a not-yet-deployed script was not tested. |
+| Types | **Implemented:** `npm run gen` with both configurations (after cleaning `.svelte-kit`). |
+| Integration tests | **Implemented:** `@cloudflare/vitest-plugin@1.10.2` (exact pin) in a separate configuration and `npm run test:integration`, run against real `workerd` and SQLite (O14). `npm run test` is unchanged. A fake `sql` object is not evidence of atomicity. |
 | Recovery | Operator-only, per-object point-in-time restore: record the undo bookmark, inform the affected user, never restore in bulk and never from a client request. Optionally a read-only per-user export as an independent backup. |
 | Production deployment | Always a human-controlled action. |
 
@@ -566,13 +576,15 @@ scope of **TASK-056** and does not exist yet.
 | --- | --- | --- |
 | TASK-048a | **PASS (local feasibility)** | Cross-script typed RPC in `npm run dev` and the built app; real-SQLite conflict detection, rollback, retry keys, atomic capacity, isolation, read-after-write and persistence (50× each); test tooling choice; two-process local workflow. Not remote. |
 | TASK-048b | **Done, verdict CONDITIONAL** | Remote, on the project's **existing** Cloudflare Free-plan account (the same account that hosts the production Worker, which was only read, never changed), using two **temporary** Workers with synthetic data: ordered deployment with a SQLite migration, cross-script RPC, compatible redeployment, 30/30 correctness repetitions, EU namespace acceptance with stable and distinct IDs, SQL counters identical to local, atomic budget admission, storage-reducing correction, restore-to-bookmark PITR on a synthetic object, and cleanup of both temporary Workers. |
+| TASK-049 | **Done (technical completion)**, local only | Implemented the persistence infrastructure described in `ARCHITECTURE.md` and verified it on real `workerd` and SQLite: schema and migrations, transactional atomicity and rollback, generation-aware revisions, bounded retries, capacity and budget admission with measured SQL costs, keyset history, private-by-configuration storage Worker, supervised local workflow. **No remote verification.** |
 
 Not every gate passed. Final TASK-048b gate states: G1 plan entitlements **PARTIAL**; G2
 jurisdiction and identity **PASS** (residency documented only); G3 remote deployment **PASS**;
 G4 resource accounting **PARTIAL** (billing not verified); G5 test tooling **PASS** (isolated
 copy); G6 point-in-time recovery **PASS** for restore-to-bookmark only; G7 private storage Worker
-**PARTIAL**. None of the accepted target components (repository, storage Worker, API, UI) is
-implemented; the spike code was temporary and has been removed.
+**PARTIAL**. At the time of TASK-048b none of the accepted target components was implemented; the spike code was
+temporary and has been removed. TASK-049 later implemented the repository and the storage Worker locally;
+the API and the UI remain unimplemented.
 
 Experiments demonstrate mechanisms. They are not guarantees about the future implementation, and
 documented platform properties are not upgraded to experimental facts here. **Residual limitations**
@@ -601,7 +613,7 @@ documented platform properties are not upgraded to experimental facts here. **Re
 | ID | Decision | Blocks |
 | --- | --- | --- |
 | **O10b** | Future-date policy for `reviewedAt`: `todayUTC + 1 day` tolerance (proposed) or an explicit per-user time zone | TASK-050 |
-| **O13** | Byte-safe user identity validation against actual KV key layouts, without truncating or normalizing existing identities | Implemented by TASK-054 (acceptance pending); reused by TASK-049 |
+| **O13** | Byte-safe user identity validation against actual KV key layouts, without truncating or normalizing existing identities | Implemented by TASK-054; accepted (recorded in the TASK-049 specification); reused by TASK-049 |
 
 All other Research decisions and their approval states are in the
 [decision register](../decisions/README.md#research-decision-register). Approval is never inferred

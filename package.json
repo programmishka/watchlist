@@ -5,10 +5,12 @@
 	"type": "module",
 	"scripts": {
 		"clean": "node -e \"require('fs').rmSync('.svelte-kit', { recursive: true, force: true })\"",
-		"dev": "vite dev",
+		"dev": "node scripts/dev.mjs dev",
+		"dev:valuation": "vite dev",
 		"prebuild": "npm run clean",
 		"build": "wrangler types --check && vite build",
-		"preview": "wrangler dev .svelte-kit/cloudflare/_worker.js --port 4173",
+		"preview": "node scripts/dev.mjs preview",
+		"preview:valuation": "wrangler dev .svelte-kit/cloudflare/_worker.js --port 4173",
 		"precheck": "npm run clean",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "wrangler types --check && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
@@ -17,12 +19,16 @@
 		"format": "prettier --write .",
 		"test:unit": "vitest",
 		"test": "npm run test:unit -- --run",
+		"pretest:integration": "node scripts/bundle-research-store.mjs",
+		"test:integration": "vitest run --config vitest.integration.config.ts",
 		"test:e2e": "playwright test",
 		"test:e2e:ui": "playwright test --ui",
-		"gen": "wrangler types",
-		"deploy": "npm run build && wrangler deploy"
+		"pregen": "npm run clean",
+		"gen": "wrangler types -c wrangler.jsonc -c src/research-store/wrangler.jsonc",
+		"deploy": "node scripts/deploy-ordered.mjs"
 	},
 	"devDependencies": {
+		"@cloudflare/vitest-plugin": "1.10.2",
 		"@eslint/js": "^10.0.1",
 		"@playwright/test": "^1.62.1",
 		"@sveltejs/adapter-cloudflare": "^7.2.8",

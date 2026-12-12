@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (O12, final Product Owner decision 2026-12-11)
 - **Origin:** TASK-047 follow-up (O12 raised), TASK-048b (remote demonstration and decision)
-- **Implementation:** Not implemented (TASK-049)
+- **Implementation:** Implemented locally by TASK-049 (factory, configuration, tests). Not deployed; nothing about residency was verified remotely by TASK-049.
 - **Recorded:** by TASK-059 from `docs/architecture/durable-object-remote-operational-verification.md` §18, §25
 
 ## Context
@@ -23,6 +23,27 @@ empty object, so the choice must be made before the first production write.
   `jurisdiction("eu").idFromName(userId)` with the verified user ID. A keyed-hash name derivation
   was suggested in TASK-048b but is an unapproved alternative with key-lifecycle and migration
   costs ([target design §6.3](../architecture/research-target-architecture.md#63-jurisdiction-and-object-identity-accepted-o12)).
+
+## Implementation (TASK-049)
+
+- The committed, non-secret variable `RESEARCH_STORE_JURISDICTION = "eu"` names the jurisdiction. The
+  production factory (`createResearchObjectResolver`) accepts exactly that value and addresses objects
+  only through `jurisdiction("eu").idFromName(userId)`. A missing, empty, differently spelled or
+  otherwise different value, or a missing binding, throws a configuration error (a `PersistenceError`)
+  **before any object is addressed**. There is no keyed hash and no global fallback.
+- The user ID is validated with the TASK-054 identity policy and then used exactly as issued: never
+  trimmed, case-folded, normalized, truncated or hashed (unit-tested, including whitespace, case and
+  Unicode-form variants).
+- **Local only:** local `workerd` throws `Jurisdiction restrictions are not implemented in workerd`.
+  Two explicit paths use the default namespace locally: SvelteKit's build-time `dev` flag (never true in a
+  deployed bundle), and the visibly named value `LOCAL_DEVELOPMENT_ONLY_DEFAULT_NAMESPACE` that
+  `npm run preview` passes with `--var`. No request can select either. Tests prove that committed
+  configuration, the deploy scripts and the package manifest never contain the local value, and an
+  integration test shows that the EU path fails instead of falling back to the default namespace in a
+  real runtime.
+- **Not implemented, deliberately:** a check inside the storage Worker that the object reports
+  `jurisdiction === "eu"`. The runtime property was observed remotely (TASK-048b) but cannot be tested
+  locally, and a wrong check would lock out production.
 
 ## Rationale
 

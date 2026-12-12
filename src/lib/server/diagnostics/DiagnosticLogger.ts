@@ -8,7 +8,8 @@ export type DiagnosticEventName =
 	| 'market_data_provider_failure'
 	| 'market_cap_conversion_unavailable'
 	| 'fx_provider_failure'
-	| 'market_data_composition_anomaly';
+	| 'market_data_composition_anomaly'
+	| 'research_persistence_failure';
 
 /**
  * Structured diagnostic context. Deliberately excludes anything that could

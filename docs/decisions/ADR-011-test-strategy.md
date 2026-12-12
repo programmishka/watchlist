@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Origin:** TASK-001 (Vitest), TASK-018 (Playwright), TASK-025 (worker count), O14 (Research integration tests, approved 2026-12-11)
-- **Implementation:** Unit and E2E layers implemented. Research integration layer accepted, not implemented.
+- **Implementation:** Unit, E2E and Research integration layers implemented (the integration layer by TASK-049: `npm run test:integration`, `@cloudflare/vitest-plugin@1.10.2`, real `workerd` and SQLite, plus a cross-script project).
 - **Recorded:** by TASK-059 from the pre-TASK-059 `ARCHITECTURE.md` §27, `CLAUDE.md` and the TASK-048a/048b reports
 
 ## Context
