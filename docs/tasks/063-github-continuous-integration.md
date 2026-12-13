@@ -158,3 +158,245 @@ Preserve all existing carry-forward requirements. TASK-064 covers coverage measu
 Report files changed, workflow triggers, job names, runtime versions, action pins and their verification, permissions, cache strategy, artifact policy, exact commands and results, test counts and failures, local versus remote evidence, observed timings and usage, assumptions, deviations and outstanding decisions. Identify any main-branch checks still awaiting a normal release. State explicitly whether Phase A or both phases are complete.
 
 Confirm that no Git operations, remote settings changes, production access or deployment were performed by the implementation agent. Stop before TASK-053.
+
+---
+
+## 14. Phase A report — Local implementation complete — remote commissioning pending
+
+Status stays `Ready` (§10): Phase A is complete; Phase B (remote commissioning) is not.
+
+### 14.1 Product Owner decision during implementation
+
+- **Branch name:** the remote has no `development` branch; the integration branch is `develop`
+  (then at `69153c7`, TASK-052). The Product Owner chose `develop`. Everywhere this specification
+  says `development`, the implementation uses `develop`.
+
+### 14.2 Files
+
+| File | Change |
+| --- | --- |
+| `.github/workflows/ci.yml` | New: the CI workflow |
+| `playwright.config.ts` | `captureGitInfo: { commit: false, diff: false }` (privacy; see 14.6). No change to how tests run |
+| `docs/development/development-guide.md` | New section *Continuous integration* (architecture, triggers, jobs, environment, pins, security boundary, diagnostics, responsibilities, commissioning procedure); Node.js prerequisite made precise (22.13+); CI notes in the integration and Playwright subsections |
+| `ARCHITECTURE.md` | §14 and §15.1 updated in place (CI verifies, never deploys) |
+| `README.md` | Concise CI reference in *Verification* (no badge: the workflow is not on GitHub yet, so its identity is unverified) |
+| `CLAUDE.md` | New section *Continuous Integration*: workflow rules; local verification explicitly unchanged |
+| `docs/ROADMAP.md` | Agreed execution order (063, 053, 062, 064, 060, 061, 055, 056, 057, 065, 058); TASK-052 accepted for progression; carry-forward rows for 063, 064, 065 and new TASK-062 evidence; open decision on the post-commissioning verification policy |
+| `docs/README.md` | Documentation map entry for CI |
+| this record | Status unchanged (`Ready`); this report |
+
+No ADR was added: the specification places CI in the development guide and does not ask for a decision
+record. ADR-011's limitation "CI on a clean runner is untested" is left as written until
+commissioning evidence exists (see 14.9).
+
+### 14.3 Workflow
+
+- **Triggers:** `pull_request` (default activity types: opened, synchronize, reopened) and `push`, both
+  for `develop` and `main`; `workflow_dispatch`. No `pull_request_target`, no path filters, no
+  deployment trigger.
+- **Concurrency:** `ci-${{ github.event_name }}-${{ github.ref }}`, `cancel-in-progress: true`. It cancels
+  only a superseded run of the same event type and the same PR (`refs/pull/<n>/merge`) or branch. PR
+  and push runs never cancel each other. PR runs verify the merge candidate, push runs the merged
+  commit (development guide).
+- **Jobs (stable check names):** `Static Analysis` (`npm run gen`, `check`, `lint`; lint also runs when
+  `check` fails), `Unit Tests` (`test`), `Storage Integration` (`test:integration`), `Browser Tests`
+  (`npx playwright install --with-deps chromium`, `test:e2e`), `Build Verification` (`gen`, `build`), and
+  `CI Gate` (`if: always()`, needs all five, succeeds only if all five are `success`).
+- **Time limits:** 15 min per job, Browser Tests 30 min with a 20 min limit on the test step (so a
+  hung test run fails the step and still uploads diagnostics), CI Gate 5 min. First values, from
+  local timings (14.7) with a wide margin for slower runners; adjust from measured durations only.
+- **Runtime:** `ubuntu-24.04` (explicit; `ubuntu-latest` now points to 26.04; Playwright 1.62 knows
+  both). Node.js `24.24.0` (LTS line, maintenance until 2028-04-30, latest 24.x release on 2026-12-07).
+  All 343 `engines.node` ranges in `package-lock.json` were checked programmatically: 24.24.0 and
+  22.13.0 satisfy all except `@img/sharp-win32-ia32` (Windows-ia32 only, never installed); 22.12.0
+  fails ESLint's range, so the documented minimum is 22.13. `@types/node ^24` matches. No dependency
+  or lockfile change.
+- **Permissions:** workflow-level `contents: read` only; no job overrides; `persist-credentials: false`
+  on every checkout; no `secrets.*` reference; no `github.event.*` expression anywhere; `run` steps use
+  only environment variables (fed from trusted `needs.*.result` and `runner.temp`).
+- **Cache:** `actions/setup-node` `cache: npm` (npm's download cache, keyed by OS, architecture and
+  the lockfile hash). `node_modules`, `.svelte-kit`, `.wrangler`, browsers and build output are not
+  cached or shared.
+- **Wrangler:** `WRANGLER_SEND_METRICS=false`. Verified locally: Wrangler logged "Dispatching
+  disabled" for every metrics event.
+
+### 14.4 Action pins and their verification
+
+| Action | Release | Commit SHA | Verification |
+| --- | --- | --- | --- |
+| `actions/checkout` | v7.0.1 (2026-07-20) | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `git ls-remote` on the upstream repository; GitHub API `git/ref/tags/v7.0.1` → object type `commit`; release not draft or prerelease; same commit as `v7` |
+| `actions/setup-node` | v7.2.0 (2026-12-02) | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` | as above; same commit as `v7` |
+| `actions/upload-artifact` | v7.0.2 (2026-10-07) | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | as above; same commit as `v7` |
+
+All three are lightweight tags pointing directly at commits, so no peeling was needed. The release
+notes of each v7.0.0 (the major-version change) and of each pinned release were read; intermediate
+releases (setup-node v7.1.0, upload-artifact v7.0.1) were not. Every input used was checked against
+the `action.yml` at the pinned commit. All three run on the `node24` action
+runtime. No pin was unverifiable.
+
+### 14.5 Artifact policy
+
+- Only the Browser Tests job uploads, and only when the job failed or the run had flaky tests
+  (JSON `stats.flaky > 0`). A green run without flaky tests uploads nothing. Presence of
+  `test-results/` is not a usable signal: the local green run still left 19 directories there
+  (Research layout screenshots attached by design).
+- Name `browser-tests-diagnostics-attempt-<run_attempt>`; contents: HTML report, `test-results/`
+  (traces, failure screenshots), Playwright JSON results, combined Playwright and dev-server log;
+  `retention-days: 7`; `if-no-files-found: warn`; hidden files excluded (default).
+- The upload runs after the test step and summary. It cannot turn a failed job green, and no step
+  uses `continue-on-error`.
+- Sizes in the local run: report 3.7 MB, JSON results 0.9 MB, log 0.12 MB (green run, for scale only).
+
+### 14.6 Privacy finding and configuration change
+
+Playwright 1.62 defaults `captureGitInfo` to on when it detects CI. On GitHub Actions it then stores
+the commit's author and committer names and e-mail addresses, the commit message, and (for pull
+requests, after fetching the base commit from `origin`) a diff of up to 100,000 characters in the
+report metadata. The HTML report is uploaded as a public artifact, so this would publish personal
+data. `playwright.config.ts` now sets `captureGitInfo: { commit: false, diff: false }`. There is no
+environment-variable alternative in this version.
+
+Controlled check (isolated clone, `GITHUB_ACTIONS=true`, synthetic `pull_request` event, one spec,
+desktop project):
+
+| Configuration | `gitCommit` | `gitDiff` | Author e-mail occurrences in the JSON report |
+| --- | --- | --- | --- |
+| Repository configuration (setting present) | absent | absent | 0 |
+| Negative control (setting removed by a temporary config in the clone) | present (author, committer, body, branch, …) | 14,087 characters | 6 |
+
+The remaining `ci` metadata (commit and run links, PR number and title) is already public on GitHub.
+
+### 14.7 Phase A verification
+
+**Workflow validation**
+
+- `actionlint` 1.7.12 with `shellcheck` 0.12.0 (both downloaded into a temporary directory outside the
+  repository, SHA-256 verified against the release checksums and the GitHub release asset digest; no
+  project dependency): **0 errors** (syntax, expressions, contexts, `needs`, action inputs at the
+  pinned versions, embedded shell scripts). `pyflakes` was not installed (no Python in the workflow).
+- Structural check of the parsed YAML: triggers as above; every non-gate job is in the gate's `needs`;
+  every `uses` is a 40-hex SHA; `persist-credentials: false` on every checkout; no `continue-on-error`,
+  `secrets`, `pull_request_target`, `head_ref` or `github.event` interpolation.
+- **Gate semantics:** the gate's `run` script was extracted from the YAML and executed under the
+  workflow shell (`bash --noprofile --norc -eo pipefail`): all `success` → exit 0; one `failure`, one
+  `cancelled`, one `skipped`, one missing result, or a mix → exit 1. That `always()` makes the gate run
+  after failed, skipped or cancelled dependencies is documented GitHub behaviour, verified by
+  actionlint only syntactically. It is **not** exercised remotely yet.
+- **Summary step:** extracted and run against a synthetic results file (flaky 3 → table and
+  `flaky=3`), a missing file (`flaky=0`, exit 0) and the real full-run results (below).
+- **Failure propagation through `tee`:** under the workflow shell, `false 2>&1 | tee …` exits 1.
+- **Reporter and log forwarding:** a targeted run of `watchlist-tabs.spec.ts` with the CI reporter
+  arguments and `DEBUG=pw:webserver` (working tree, Node 26.8.1, not CI mode): exit 0, 31 passed and
+  5 skipped; Vite's output appeared in the log with a `[WebServer]` prefix; the JSON stats were written.
+
+**Clean-install path (isolated clone)**
+
+A fresh `git clone` of the local repository at `129fa45` into `/tmp`, with the working-tree changes
+copied over (identical files). Every command ran under `env -i` with Node.js 24.24.0 (official
+darwin-arm64 build, SHA-256 verified against `SHASUMS256.txt`), npm 11.21.3, an empty throwaway `HOME`
+(no Wrangler login or other credentials reachable), an empty npm cache, `CI=true` and
+`WRANGLER_SEND_METRICS=false`. The order proves which jobs need generated types: tests first, while
+`worker-configuration.d.ts` did not exist.
+
+| Step (job) | Command | Result | Local time |
+| --- | --- | --- | --- |
+| all jobs | `npm ci` (empty cache) | exit 0; 335 packages; lockfile unchanged | 48 s |
+| Unit Tests | `npm run test` | **1,966 passed** (77 files) | 4 s |
+| Storage Integration | `npm run test:integration` | **95 passed** (14 files); bundling with `wrangler deploy --dry-run` contacted nothing | 6 s |
+| Browser Tests | `npx playwright install chromium` (browsers already cached; `--with-deps` is Linux-only) | exit 0 | 1 s |
+| Browser Tests | the workflow's test step script, verbatim | exit 0: **506 passed, 126 skipped, 0 failed, 0 flaky**, 0 retried results of 632 | 91 s |
+| Browser Tests | the workflow's summary script, verbatim | table written, `flaky=0` | — |
+| Static Analysis | `npm run gen`, `npm run check`, `npm run lint` | exit 0 each; svelte-check 0 errors, 0 warnings; Prettier and ESLint clean | 1 s, 7 s, 8 s |
+| Build Verification | `npm run gen`, `npm run build` | exit 0 each | 1 s, 4 s |
+| negative control | `npm run check` without `npm run gen` | exit 1: `Types file not found at worker-configuration.d.ts` | — |
+
+The generated types are deterministic: the header hash (`ab6a739d…`) equals that of the existing
+local file. No tracked file changed in the clone.
+
+**Final tree (working tree, local Node.js 26.8.1, not CI mode):** `npm run test` 1,966 passed;
+`npm run test:integration` 95 passed; `npm run check` 0 errors, 0 warnings; `npm run lint` clean;
+`npm run build` succeeded; actionlint 0 errors. The full E2E suite ran **once** (the clone run above,
+identical files). Following the verification-efficiency policy, the successful full run was not
+repeated. No E2E failure occurred, so no diagnosis rerun was needed.
+
+### 14.8 E2E reliability evidence (for TASK-062)
+
+- Carried forward unchanged: the TASK-049 to TASK-052 intermittent failures and the TASK-052 Vite
+  reload evidence (ROADMAP, TASK-062 row). Nothing here resolves them, and a green CI run would not
+  prove them resolved.
+- **New observation:** the targeted working-tree run (one spec, nothing else running, no source
+  change) logged `[vite] (client) page reload .svelte-kit/generated/client/nodes/1.js` about 14 s into
+  the run; all its tests passed. The rewrite therefore happens without a concurrent `check`, `build`
+  or `gen`. The full clone run (fresh `.svelte-kit` from `npm ci`, CI mode) logged **no** `page reload`
+  and no dependency-optimizer message. Two runs prove nothing about the cause; recorded as evidence only.
+- In CI no other job shares the Browser Tests filesystem, and nothing else writes to `.svelte-kit`
+  during the run. Vite's watcher ignores `test-results/` but not `playwright-report/`, which Playwright
+  writes after the tests (the reload at the end of a run seen in TASK-052); logs and JSON results go
+  to `$RUNNER_TEMP`, outside the watched root.
+- The existing configuration retries failed tests twice under CI. CI therefore reports intermittent
+  failures as *flaky* (job summary, artifact) rather than failing. This is unchanged by design and
+  recorded for TASK-062. Not observed: a cold dependency-optimizer reload on fresh runners (hypothesis).
+- The standard public-repository runner has 4 vCPUs; the suite keeps 4 workers (host load: TASK-062).
+- No E2E request reaches a real service in the specs run: every `/api/*` call is intercepted, and the
+  pages have no server `load`. There is no network-level block, though. An unmocked `/api/*` request
+  would reach the dev server (synthetic local user, empty local KV). Recorded, not changed.
+
+### 14.9 Other findings, assumptions and deviations
+
+- **Linux not executed locally:** no Docker or Linux host is available. Linux compatibility of the
+  pinned `@cloudflare/vitest-plugin` 1.10.2 and its beta `workerd` is established only by inspection:
+  the lockfile contains `@cloudflare/workerd-linux-64` for both `workerd` copies and the Linux x64
+  `esbuild`, `rolldown`, `lightningcss` and `sharp` binaries. The first real proof is the commissioning
+  run.
+- **npm 11.21.3 (bundled with Node 24.24.0)** prints `install-scripts … not yet covered by
+  allowScripts` for `esbuild`, `workerd` and `fsevents`. With the default `strict-allow-scripts=false`
+  the scripts still run (npm's `config` documentation; confirmed by the hard-linked native `workerd`
+  and `esbuild` binaries in the clone). Not changed here; an `allowScripts` policy is a candidate for
+  TASK-064.
+- `npm ci` reports 35 advisories from `npm audit` (1 low, 18 moderate, 14 high, 2 critical). Not
+  assessed or changed (TASK-064: dependency scanning).
+- **Reporter override:** CI passes `--reporter=list,html,json`, which replaces the configured
+  `html` reporter for that run with the same default output folder (`playwright-report`). The HTML
+  report never opens without a TTY. Local runs are unchanged.
+- **Assumption:** standard GitHub-hosted runners are free for public repositories and their artifact
+  storage is not billed. To be confirmed from the run's *Usage* view during commissioning.
+- **Outstanding decisions:** the post-commissioning verification policy (ROADMAP, open decisions);
+  whether ADR-011's "CI on a clean runner is untested" limitation should be updated once commissioning
+  succeeds; required checks and branch protection (TASK-064).
+
+### 14.10 Boundaries kept
+
+The implementation agent performed no Git operation beyond read-only inspection (`git status`, `git
+diff`, `git log`, `git ls-remote`, and a local `git clone` into `/tmp` for the isolated check). It did not
+stage, commit, push, open PRs, change GitHub settings, trigger workflow runs, access production data,
+use credentials, or deploy anything. External network access was limited to public, unauthenticated
+reads: upstream tags and release metadata of the three actions and of actionlint and shellcheck, the
+Node.js release index and schedule, the runner-images README, the `node-versions` manifest, and npm
+registry downloads for `npm ci`.
+
+## 15. Phase B — Product Owner commissioning
+
+Procedure: [development guide, *Commissioning procedure*](../development/development-guide.md#commissioning-procedure-product-owner).
+Suggested PR: from this feature branch into `develop`.
+
+### 15.1 Remote evidence
+
+**None yet.** No remote run has been observed by the implementation agent. Record here only results
+supplied by the Product Owner:
+
+| Item | Value |
+| --- | --- |
+| Settings check (Actions enabled, read-only token, PR creation by Actions disabled, contributor approval policy) | pending |
+| PR run into `develop`: URL, verified commit (merge candidate) SHA | pending |
+| Job results and durations (Static Analysis, Unit Tests, Storage Integration, Browser Tests, Build Verification, CI Gate) | pending |
+| Elapsed run time / summed job time (*Usage*) | pending |
+| Browser test counts from the job summary (passed, failed, flaky, skipped) | pending |
+| Secrets or production resources requested or used | pending (expected: none) |
+| Artifacts produced (expected: none for a green run without flaky tests) | pending |
+| Post-merge `push` run on `develop`: URL, SHA, result | pending |
+| `main` PR and push triggers | not exercised until the next normal release PR |
+| Optional negative control (separately authorized) | not performed |
+
+`Done` requires a successful `develop` PR run and post-merge run, accepted by the Product Owner.
+Stable check names for TASK-064: `Static Analysis`, `Unit Tests`, `Storage Integration`,
+`Browser Tests`, `Build Verification`, `CI Gate`.

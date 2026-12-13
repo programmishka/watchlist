@@ -6,7 +6,9 @@ How to set up, run, test and verify the project locally. Architecture is describ
 
 ## Prerequisites
 
-- Node.js (current LTS or newer) and npm.
+- Node.js 22.13 or newer and npm. The dependencies' `engines` ranges in `package-lock.json` require
+  at least 22.13 (ESLint; Vite and Miniflare need 22.12), and `.npmrc` sets `engine-strict`. CI uses
+  Node.js 24 LTS ([Continuous integration](#continuous-integration)).
 - No Cloudflare account is needed for local development.
 
 ```sh
@@ -153,8 +155,9 @@ its Node runtime. A fake `sql` object would prove nothing about atomicity, so no
 - Calling a Durable Object method that deliberately throws makes the pool report an unhandled error.
   Tests that provoke one call it inside `runInDurableObject`; the single filtered exception is the
   "refuses to start on a newer schema" test (see the config).
-- The plugin brings its own, newer Miniflare/`workerd` copy (a beta). Clean-runner CI behaviour is
-  untested and accepted (decision O14).
+- The plugin brings its own, newer Miniflare/`workerd` copy (a beta), accepted by decision O14. CI
+  runs the suite on a clean Linux runner (the *Storage Integration* job); its remote result is
+  recorded in the [TASK-063 record](../tasks/063-github-continuous-integration.md) once commissioned.
 - Test-file `console` output is not forwarded; the measurement test publishes its report as a test
   annotation (run it with `--reporter=verbose`).
 
@@ -182,6 +185,12 @@ npm run test:e2e:ui     # interactive
   attached to the report).
 - Workers are pinned to 4. Higher parallelism produced intermittent failures on an 8-core machine,
   so change this number only on evidence.
+- Under `CI=true` (set by GitHub Actions) the configuration retries a failed test twice, records a
+  trace on the first retry, forbids `test.only` and never reuses a running server. Locally none of
+  this applies.
+- Git metadata capture is disabled (`captureGitInfo`): under CI Playwright would otherwise put
+  commit author and committer e-mail addresses and a diff into the report, which CI uploads as a
+  public artifact.
 - User-visible behaviour changed by a UI task should be covered by a permanent spec. Temporary
   browser scripts are for one-off diagnostics only and must be removed afterwards.
 
@@ -195,6 +204,178 @@ npm run check
 npm run lint
 npm run build
 ```
+
+These local requirements, and the verification-efficiency rules in [`CLAUDE.md`](../../CLAUDE.md),
+stay in force until the Product Owner accepts CI commissioning. See
+[Verification responsibilities](#verification-responsibilities-local-and-ci).
+
+## Continuous integration
+
+GitHub Actions runs the existing verification commands in a clean, reproducible environment. The
+workflow is [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), named **CI**. CI only
+verifies: it has no deployment trigger, no secrets, no Cloudflare credentials, no remote Cloudflare
+bindings and no production data. Production deployment remains a manual Product Owner action
+([deployment](../operations/deployment.md)).
+
+> **Status:** implemented in the repository; remote commissioning by the Product Owner is pending
+> (see the [TASK-063 record](../tasks/063-github-continuous-integration.md)). Until a run is
+> recorded there, nothing on this page is evidence that CI passes on GitHub.
+
+### Triggers
+
+| Event | Scope | What is verified |
+| --- | --- | --- |
+| `pull_request` | PRs targeting `develop` or `main`; opened, updated (new commits) and reopened | The merge candidate (`refs/pull/<n>/merge`): the PR head merged into the current base |
+| `push` | `develop` and `main` | The commit that actually landed on the branch (post-merge) |
+| `workflow_dispatch` | Any branch, started by the owner from the Actions tab | The selected branch head |
+
+- PR runs and post-merge push runs are **intentionally distinct**. The PR run checks a merge
+  candidate computed when the run started. Other merges can change the base before the PR is
+  merged, so the push run verifies the commit the branch really contains.
+- `pull_request` is used, never `pull_request_target`. Fork PRs therefore get a read-only token and no
+  secrets. The repository's approval policy for outside contributors still applies.
+- There are no path filters: every PR and push runs every job, so a required check can never be
+  bypassed by the files a change touches.
+- Retargeting a PR to another base branch does not start a run (GitHub's default `pull_request`
+  activity types). Push a commit, or close and reopen the PR.
+- **Concurrency:** one active run per event type and ref (`ci-<event>-<ref>`). A newer push to the
+  same PR or branch cancels the superseded run; other PRs, other branches and the PR-versus-push
+  pair are never cancelled. A cancelled run ends with a failed *CI Gate*, never a success.
+
+### Jobs
+
+Every job runs on its own fresh runner with its own checkout, `npm ci` and generated files. Nothing
+is shared between jobs except npm's download cache, which is read-only input to `npm ci`.
+
+| Job (check name) | Commands | Time limit |
+| --- | --- | --- |
+| **Static Analysis** | `npm run gen`, `npm run check`, `npm run lint` | 15 min |
+| **Unit Tests** | `npm run test` | 15 min |
+| **Storage Integration** | `npm run test:integration` (real local `workerd` and SQLite) | 15 min |
+| **Browser Tests** | `npx playwright install --with-deps chromium`, `npm run test:e2e` (both projects) | 30 min (test step 20 min) |
+| **Build Verification** | `npm run gen`, `npm run build` | 15 min |
+| **CI Gate** | Aggregates the five results | 5 min |
+
+- **CI Gate** runs whenever the workflow runs (`if: always()`), even when a job failed, was skipped,
+  cancelled or timed out. It succeeds only if all five jobs report `success`, and fails otherwise.
+  It is the stable name intended for a future required status check (TASK-064). No check is
+  required and no branch protection is configured yet.
+- **Generated types:** `worker-configuration.d.ts` is git-ignored, so a clean checkout has none.
+  Static Analysis and Build Verification run `npm run gen` first, because `check` and `build` verify
+  the file with `wrangler types --check`. Generation uses only the local configuration files and the
+  installed `workerd`. It needs no login or remote resource. Unit, integration and browser tests do
+  not type-check and do not need the file. `npm ci` runs `prepare` (`svelte-kit sync`) in every job.
+- No `continue-on-error`, no changed retries, timeouts, assertions or skip rules. A failed,
+  cancelled or timed-out job is never reported as successful. The time limits are generous first
+  values. Adjust them only from measured commissioning durations.
+
+### Environment
+
+| Item | Choice | Reason |
+| --- | --- | --- |
+| Runner | `ubuntu-24.04` (standard GitHub-hosted, x64) | Explicit label, so the image does not silently move with `ubuntu-latest` (now 26.04). Playwright 1.62 supports it. Free for public repositories; no larger or self-hosted runners. |
+| Node.js | `24.24.0` (workflow `env.NODE_VERSION`) | LTS line supported until April 2028 (in maintenance since October 2026). Satisfies every `engines` range in the lockfile (on the 22 line they need at least 22.13) and matches `@types/node ^24`, so it is no runtime upgrade beyond what the project already declares. Pinned exactly; bump deliberately. |
+| Install | `npm ci` | Installs exactly `package-lock.json` (with its Linux `workerd`, `esbuild`, `rolldown`, `lightningcss` and `sharp` binaries); never rewrites the lockfile. |
+| Cache | `actions/setup-node` `cache: npm` | Caches npm's download directory, keyed by runner OS and architecture and the lockfile hash. `node_modules`, `.svelte-kit`, `.wrangler`, build output and browsers are not cached. |
+| Browsers | Repository-pinned Playwright CLI, `--with-deps chromium` | Installs the Chromium build matching `@playwright/test` and its Linux libraries on every run (not cached: restoring takes about as long as downloading). |
+| Telemetry | `WRANGLER_SEND_METRICS=false` | Wrangler runs only locally (type generation, `--dry-run` bundling). |
+
+**Action pins.** Every action is pinned to a full commit SHA, with the release in a comment:
+
+| Action | Release | Commit |
+| --- | --- | --- |
+| `actions/checkout` | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
+| `actions/setup-node` | v7.2.0 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` |
+| `actions/upload-artifact` | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
+
+To update a pin, read the SHA from the upstream release tag (for example
+`git ls-remote --tags https://github.com/actions/checkout`; for annotated tags use the peeled `^{}`
+commit), check the release notes, and update the SHA and its comment together. Never type a SHA by
+hand. Automated update tooling is TASK-064 scope.
+
+### Security boundary
+
+- Workflow token: `permissions: contents: read` for every job. No write, deployment, `id-token`
+  (OIDC) or other permission. Checkout does not persist the token (`persist-credentials: false`).
+- No secrets are referenced. CI needs none: tests use synthetic fixtures, local KV and local
+  `workerd`, and browser tests intercept every `/api/*` request.
+- Event data (PR titles, branch names and other inputs) is never interpolated into shell commands.
+  Expressions in `run` steps are limited to trusted contexts, passed through environment variables.
+- Public repository: assume workflow logs and artifacts are public. Nothing secret exists in the
+  environment to leak. Playwright's git metadata capture is disabled, so reports carry no author or
+  committer e-mail addresses. Synthetic data is the only data in the fixtures.
+- Out of scope here (TASK-064): dependency and secret scanning, CodeQL, coverage baselines, workflow
+  security scanning, required checks and branch protection.
+
+### Browser test diagnostics
+
+The *Browser Tests* job keeps the existing runtime (`npm run dev:valuation`, 4 workers, the CI
+settings above). Its only CI additions:
+
+- Reporters `list` (job log), `html` and `json` (via `--reporter`; the configuration's `html` reporter
+  is otherwise unchanged).
+- `DEBUG=pw:webserver` forwards the dev server's output into the job log: Vite's start-up, the
+  dependency optimizer and any `page reload` messages, which are evidence for TASK-062. Playwright's
+  own web-server polling lines are included too.
+- The combined log and the JSON results are written to `$RUNNER_TEMP`, outside the workspace, so
+  Vite's file watcher cannot react to them.
+- The run's counts (passed, failed, flaky, skipped, duration) are added to the job summary.
+  A **flaky** test failed and then passed on a retry. With `retries: 2`, such a test does not fail
+  the job, so the counts are the place to see intermittent failures.
+- **Artifact** `browser-tests-diagnostics-attempt-<n>`: uploaded only when the job failed or had
+  flaky tests. It contains the HTML report, `test-results/` (traces, failure screenshots), the JSON
+  results and the combined log, and is kept for **7 days**. Successful runs without flaky tests
+  upload nothing. The upload runs after the tests, so it cannot change their result.
+
+CI jobs share no filesystem. While Playwright runs, the browser job runs nothing else that writes
+to `.svelte-kit`. Locally, running `npm run check`, `npm run build` or `npm run gen` during an E2E run
+deletes and regenerates `.svelte-kit`, and so can trigger Vite reloads. CI rules that out but does not
+remove the reloads already observed without it (TASK-062). A green CI run does not show that the
+intermittent E2E failures are resolved.
+
+### Verification responsibilities (local and CI)
+
+| Who | What |
+| --- | --- |
+| Implementation agent | Runs the local verification required by `CLAUDE.md` (unchanged), edits the workflow only within a task, never triggers runs, changes GitHub settings, or stages, commits or pushes |
+| Product Owner | Commits, pushes and opens PRs, which start CI; reads results; merges; changes repository settings; records commissioning evidence |
+| CI | Re-runs the complete suite on a clean Linux runner for every PR into, and push to, `develop` and `main` |
+
+**Proposed policy after commissioning (not in force):** targeted local tests plus `check`, `lint` and
+`build` during a task, and the full regression suite in GitHub CI before merge. Run additional local
+checks when risk or task scope warrants it. The Product Owner decides on this once CI
+commissioning is accepted. Until then, the local rules above and in `CLAUDE.md` apply unchanged.
+
+### Commissioning procedure (Product Owner)
+
+Commissioning proves that the workflow works on GitHub. Only the owner performs these steps;
+record the results in the [TASK-063 record](../tasks/063-github-continuous-integration.md).
+
+1. **Repository settings** (Settings → Actions → General), check without loosening anything:
+   Actions enabled; *Workflow permissions* = **Read repository contents and packages permissions**;
+   **Allow GitHub Actions to create and approve pull requests** unchecked; the existing approval
+   policy for outside contributors' workflows retained.
+2. **Commit and PR:** review the change on a feature branch, commit, push, and open a PR into
+   `develop`. The PR starts the run.
+3. **Inspect the run** (Actions tab → *CI*): six jobs, the five verification jobs plus *CI Gate*,
+   all green. Record the run URL, the commit SHA verified (for a PR, the merge commit shown in the
+   checkout step), each job's result and duration, the total elapsed time, the summed job time
+   (run page → *Usage*), and the browser test counts from the job summary. Confirm that no secret,
+   credential or production resource was asked for or used, and skim the logs and any artifact for
+   unexpected content.
+4. **Failure behaviour:** the gate semantics were tested locally. A remote negative control (for
+   example a deliberately failing commit on a throw-away PR that is never merged) is optional and
+   needs separate authorization. Never merge a deliberately failing change.
+5. **Merge and post-merge run:** after review, merge into `develop` and confirm the `push` run on
+   `develop` passes. The `main` triggers are verified with the next normal release PR into `main` and
+   its merge; do not merge into `main` only to test CI.
+6. **Check names for TASK-064:** `Static Analysis`, `Unit Tests`, `Storage Integration`,
+   `Browser Tests`, `Build Verification`, `CI Gate` (workflow `CI`). Do not enable required checks or
+   branch protection before TASK-064.
+
+After a successful run, a status badge can be added to the README. Its URL depends on the workflow
+being on GitHub:
+`[![CI](https://github.com/programmishka/watchlist/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/programmishka/watchlist/actions/workflows/ci.yml)`.
 
 ## Conventions
 

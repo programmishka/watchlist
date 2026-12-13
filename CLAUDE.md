@@ -167,6 +167,36 @@ Backend-only tasks do not necessarily need Playwright unless they change an API 
 * The policy limits how often tests are run, not what is tested: it never
   reduces existing test coverage.
 
+## Continuous Integration
+
+GitHub Actions CI (`.github/workflows/ci.yml`, workflow `CI`) re-runs the
+verification suite for pull requests into, and pushes to, `develop` and
+`main`. Details: `docs/development/development-guide.md`, section
+"Continuous integration".
+
+* CI does not replace local verification. Until the Product Owner accepts CI
+  commissioning and decides on the proposed policy recorded in the development
+  guide, the Testing, Browser E2E Testing and Verification Efficiency rules
+  above apply unchanged. Do not cite a CI run as evidence for checks you did
+  not run yourself.
+* The agent never triggers, re-runs or cancels workflow runs and never changes
+  GitHub repository settings. Only the Product Owner's pushes and pull
+  requests start CI.
+* Change the workflow only when a task requires it. Keep these properties:
+  - verification only: no deployment trigger or step;
+  - `permissions: contents: read`, `persist-credentials: false`, no secrets,
+    no Cloudflare credentials, no remote resources;
+  - `pull_request`, never `pull_request_target`, and no path filters;
+  - untrusted event data (PR titles, branch names) never interpolated into
+    shell commands;
+  - actions pinned to full commit SHAs read from the upstream release tags,
+    never invented;
+  - no `continue-on-error`, and no changed retries, timeouts or assertions
+    merely to make CI pass;
+  - stable job names, and the aggregate `CI Gate` stays green only when every
+    verification job succeeds.
+* Keep CI artifacts free of credentials and personal data; they are public.
+
 ## Security
 
 Never commit or expose:

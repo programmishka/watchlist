@@ -1615,7 +1615,8 @@ request is correctly unauthenticated ([§7.2](#72-authentication-and-user-identi
 `npm run preview:valuation` runs the built Worker alone. **Production today is a single Worker.** The
 Research design adds a second Worker, but that is not deployed. Deployment is a manual, human-controlled
 `npm run deploy`, which is prepared as an ordered, fail-fast sequence (build, storage Worker, then
-application); that sequence was tested with mocks only and has never been run remotely. There is no CI
+application); that sequence was tested with mocks only and has never been run remotely. GitHub Actions
+CI verifies pull requests and pushes ([§15.1](#151-testability)) but never deploys: there is no
 deployment pipeline and no separate staging environment.
 
 This document describes the repository. Which commit is deployed in production is decided
@@ -1645,6 +1646,12 @@ and recorded by the Product Owner, not here. Procedures are in
   call intercepted in the browser, Research endpoints included (an automatic default fixture in
   `tests/e2e/support/test.ts` mocks them for the Valuation specs). Workers are pinned to 4, following
   evidence of flaky failures at higher parallelism.
+- **Continuous integration (GitHub Actions, `.github/workflows/ci.yml`):** every pull request into,
+  and push to, `develop` and `main` runs five isolated jobs (*Static Analysis*, *Unit Tests*,
+  *Storage Integration*, *Browser Tests*, *Build Verification*) on standard Ubuntu runners with
+  Node.js 24. An aggregate *CI Gate* job succeeds only when all five succeed. CI is verification
+  only: read-only token, no secrets, no Cloudflare credentials or remote resources, no deployment.
+  Remote commissioning is pending (TASK-063).
 - **Not automated:** real Cloudflare Access, KV, Yahoo and Frankfurter behaviour, which is
   checked by the post-deployment smoke test.
 
