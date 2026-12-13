@@ -13,6 +13,7 @@ Start with the repository [`README.md`](../README.md) for the product overview, 
 | **Accepted future design** (not implemented) | [`architecture/research-target-architecture.md`](architecture/research-target-architecture.md) | Developers of version 4.0.0 |
 | Planning, execution order, open decisions, release gates | [`ROADMAP.md`](ROADMAP.md) | Product Owner, agents |
 | Local development, scripts, testing | [`development/development-guide.md`](development/development-guide.md) | Developers |
+| Research REST API contract (endpoints, DTOs, errors, versions, retries, previews) | [`development/research-api.md`](development/research-api.md) | Developers, Research UI implementers |
 | How humans and AI agents collaborate | [`development/agent-collaboration.md`](development/agent-collaboration.md) | Everyone |
 | Agent working rules | [`CLAUDE.md`](../CLAUDE.md) | Implementation agent |
 | Production deployment and smoke test | [`operations/deployment.md`](operations/deployment.md) | Product Owner (operator) |

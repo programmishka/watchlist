@@ -11,7 +11,7 @@ import type {
 
 /**
  * Application-owned persistence boundary for Stock Research (ADR-013). Callers
- * (the future Research application service, TASK-050) depend on this interface
+ * (the Research application services, TASK-050) depend on this interface
  * only: no Cloudflare binding, RPC stub, SQL or Durable Object detail is
  * visible here.
  *

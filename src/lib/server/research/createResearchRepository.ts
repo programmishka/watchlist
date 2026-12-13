@@ -11,9 +11,9 @@ import { createResearchObjectResolver } from './researchStorageConfig';
  * neither can be influenced by a request. A missing binding or a jurisdiction
  * other than `eu` throws before any object is addressed.
  *
- * Not wired into `createApplicationServices` yet: the Research application
- * service, routes and DTOs belong to TASK-050, so no running code path uses
- * this factory.
+ * Used only by `createResearchServices` (TASK-050), never by
+ * `createApplicationServices`: Valuation routes must work without a Research
+ * binding.
  */
 export function createResearchRepository(
 	env: Pick<Env, 'RESEARCH_STORE' | 'RESEARCH_STORE_JURISDICTION'> | undefined,

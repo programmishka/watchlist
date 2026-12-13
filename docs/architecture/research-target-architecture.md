@@ -1,12 +1,12 @@
 # Stock Research — Target Architecture
 
-> **Status: accepted target design; persistence infrastructure implemented, API and UI not.**
-> Implemented: the pure Research domain in `src/lib/shared/` (TASK-048), and the Research
-> persistence infrastructure (TASK-049): the private storage Worker with its SQLite-backed
+> **Status: accepted target design; persistence infrastructure and REST API implemented, UI not.**
+> Implemented: the pure Research domain in `src/lib/shared/` (TASK-048), the Research
+> persistence infrastructure (TASK-049) and the application services and REST API (TASK-050): the private storage Worker with its SQLite-backed
 > Durable Object, the application-owned repository and adapter, local development and the
-> integration tests. It is described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md#83-research-storage-implemented-infrastructure-not-wired)
-> and is **not wired** into the running application and **not deployed**. **Not implemented:**
-> the REST API (TASK-050) and the UI (TASK-051 to TASK-053). The running system is the KV-based
+> integration tests. It is described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed)
+> and [`docs/development/research-api.md`](../development/research-api.md); it is **not deployed** and no UI uses
+> it. **Not implemented:** the UI (TASK-051 to TASK-053). The running system is the KV-based
 > Valuation application described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
 >
 > This document is the **authoritative** consolidated description of the accepted Research
@@ -231,7 +231,8 @@ history reduced to the scheduling fields (`id`, `createdAt`, `reviewedAt`, `revi
 `reportingPeriod`, `thesisStatus`, `reviewFrequency`, `nextReviewPeriodOverride`), or two
 server-derived alternatives computed without the current review: the review that would
 become current, and the anchor that would remain. A loaded history page is never enough. The
-exact transport shape is TASK-050 (**Proposed**).
+transport shape is implemented by TASK-050 (`previewContext` of the detail response and
+`shared/researchPreview.ts`; see the [API contract](../development/research-api.md#7-previews-for-task-051)).
 
 ---
 
@@ -248,12 +249,11 @@ Source: `researchValidation.ts`.
 | All free text | Lone surrogates and C0/DEL/C1 controls (including TAB) are rejected. The raw value is scanned before trimming. No Unicode normalization; plain text only. Empty after trimming means absent. |
 | Caller-supplied identity | `id` is 1–64 characters of `[A-Za-z0-9_-]`; `createdAt` is a canonical `toISOString()` value |
 
-**Future dates (O10b, Open).** The pure validator does not check for future dates, because
-that needs a clock. The proposed rule is to reject `reviewedAt` later than *today (UTC)
-+ 1 day*, using only the server clock: real time zones run at most 14 hours ahead of UTC, so
-this never rejects a legitimate local "today". The alternative is a per-user time zone
-setting. The decision belongs to TASK-050 and the clock is injected in the application
-service.
+**Future dates (O10b, Accepted and Implemented by TASK-050).** The pure validator does not check for future
+dates, because that needs a clock. The rule rejects `reviewedAt` later than *today (UTC) + 1 day*, using only
+the injected server clock: real time zones run at most 14 hours ahead of UTC, so this never rejects a legitimate
+local "today". A per-user time zone setting was not chosen. The rule is `shared/researchDatePolicy.ts`, applied by
+`ResearchMutationService` to append and correction.
 
 Display rules: plain text only (no `{@html}`), `white-space: pre-wrap`, and links rendered
 with `rel="noopener noreferrer nofollow"`.
@@ -263,7 +263,7 @@ with `rel="noopener noreferrer nofollow"`.
 ## 6. Persistence target (Accepted O6, O6c, O12, O15; implemented by TASK-049)
 
 > **Implementation status:** realized by TASK-049 and now described in
-> [`ARCHITECTURE.md`, Research storage](../../ARCHITECTURE.md#83-research-storage-implemented-infrastructure-not-wired).
+> [`ARCHITECTURE.md`, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed).
 > This section keeps the reasoning and the accepted rules; where the two differ, `ARCHITECTURE.md`
 > describes the code. Nothing is deployed.
 
@@ -477,15 +477,15 @@ per-object procedure, and no recovery endpoint may be added to the product.
 
 ---
 
-## 9. API target (Proposed; finalized in TASK-050)
+## 9. API (Implemented by TASK-050; the contract is in [`docs/development/research-api.md`](../development/research-api.md))
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/watchlists/{watchlistId}/research-summaries` | Summaries for the active Watchlist (ownership verified) |
+| `GET /api/watchlists/{watchlistId}/research-summaries` | Summaries for the stored membership of an owned Watchlist |
 | `GET /api/research/{symbol}` | Detail; `assessed: false` for **confirmed** absence, never `404` for "no research" |
 | `GET /api/research/{symbol}/reviews?limit=&cursor=` | Keyset history page |
 | `POST /api/research/{symbol}/reviews` | Append (`201`, or `200` on idempotent replay) |
-| `PUT /api/research/{symbol}/reviews/{reviewId}` | Edit the current review (`expectedRevision` required) |
+| `PUT /api/research/{symbol}/reviews/{reviewId}` | Edit the current review (`expectedGeneration` and `expectedSymbolRevision` required) |
 
 - Authorization is the authenticated user plus a valid canonical symbol. Watchlist membership is
   **not** required (B1, B4). No Research endpoint calls a market-data or FX provider.
@@ -494,12 +494,13 @@ per-object procedure, and no recovery endpoint may be added to the product.
   *Research unavailable*, never as Not assessed.
 - **Request size (Accepted O11):** Research write bodies are capped at **8 KiB** as a raw
   transport limit, read with the existing bounded reader before parsing. All other endpoints stay
-  at 4 KiB. The worst legal canonical create body measures 6,164 bytes, given the §5 rules.
+  at 4 KiB. The worst legal canonical create body was estimated at 6,164 bytes in the design; TASK-050 measured the actual request body at 6,288 bytes (6,080 for the review fields alone, plus retry key, generation and revision).
   Tests must use real serialized payloads: exactly 8,192 bytes is accepted and 8,193 is rejected,
   and 4,096/4,097 on an existing endpoint is unchanged.
-- Proposed new error codes: `RESEARCH_CONFLICT`, `RESEARCH_REVIEW_NOT_FOUND`,
+- New error codes (implemented, final mapping in the API contract): `RESEARCH_CONFLICT`, `RESEARCH_REVIEW_NOT_FOUND`,
   `RESEARCH_REVIEW_NOT_EDITABLE`, `RESEARCH_HISTORY_LIMIT_REACHED`,
-  `RESEARCH_SYMBOL_LIMIT_REACHED`, `RESEARCH_RETRY_KEY_REUSED` and a storage-budget rejection.
+  `RESEARCH_SYMBOL_LIMIT_REACHED`, `RESEARCH_RETRY_KEY_REUSED`, `INVALID_RESEARCH_REVIEW`, `INVALID_CURSOR` and
+  `STORAGE_BUDGET_EXCEEDED`.
   Existing codes are reused otherwise. There are no new warning codes, and no new infrastructure
   error code: infrastructure failures map to `PERSISTENCE_ERROR`.
 
@@ -612,7 +613,7 @@ documented platform properties are not upgraded to experimental facts here. **Re
 
 | ID | Decision | Blocks |
 | --- | --- | --- |
-| **O10b** | Future-date policy for `reviewedAt`: `todayUTC + 1 day` tolerance (proposed) or an explicit per-user time zone | TASK-050 |
+| ~~O10b~~ | Future-date policy for `reviewedAt`: **resolved** (`todayUTC + 1 day`, inclusive; accepted and implemented by TASK-050) | — |
 | **O13** | Byte-safe user identity validation against actual KV key layouts, without truncating or normalizing existing identities | Implemented by TASK-054; accepted (recorded in the TASK-049 specification); reused by TASK-049 |
 
 All other Research decisions and their approval states are in the

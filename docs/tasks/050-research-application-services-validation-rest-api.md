@@ -1,6 +1,6 @@
 # TASK-050 — Research Application Services, Validation and REST API
 
-**Status:** Ready  
+**Status:** Done  
 **Target release:** 4.0.0  
 **Prerequisites:** TASK-048, TASK-048a, TASK-048b, TASK-054 and TASK-049 completed; Product Owner release of this task.  
 **Next task:** TASK-051 — Research Workspace and Detail Drawer (not authorized by this task).
@@ -153,3 +153,130 @@ Carry forward: TASK-051 must avoid unchanged-draft saves, protect against stale 
 Report files changed, service responsibilities, composition strategy, exact endpoint/DTO contracts and status codes, O10b examples, transport byte measurements, preview context choice and equivalence evidence, revision/retry behavior, isolation and privacy evidence, integration runtime coverage, test counts and failures/retries, documentation updates, and every assumption/deviation or unresolved decision. Explicitly state whether any repository contract changed and why. Include any local runtime limitations and distinguish observed behavior from assumptions.
 
 Mark TASK-050 Done only after technical acceptance criteria and required verification are satisfied. Leave all changes in the working tree for Product Owner review. Technical completion is not Product Owner acceptance. Stop before TASK-051. Do not stage, commit, push or deploy.
+
+---
+
+## 14. Completion report
+
+Technical completion only; Product Owner acceptance is a separate step. TASK-051 was not started.
+
+### 14.1 Files changed
+
+- **New, shared (client-safe):** `researchDatePolicy.ts` (O10b), `researchApi.ts` (transport types),
+  `researchPreview.ts` (preview helpers), with specs.
+- **New, server:** `research/ResearchQueryService.ts`, `ResearchMutationService.ts`, `researchErrors.ts`,
+  `researchOutcomes.ts`, `researchBoundary.ts`, `researchClock.ts`, `researchDiagnostics.ts`,
+  `researchTestDoubles.ts` (tests only); `api/researchRequests.ts`, `researchDto.ts`, `researchHandlers.ts`.
+- **New, routes:** `GET …/research-summaries`, `GET /api/research/{symbol}`, `GET`/`POST …/reviews`,
+  `PUT …/reviews/{reviewId}` (five endpoints; no sixth, no public storage endpoint).
+- **Modified:** `requestBody.ts` (`parseJsonBody(request, maxBytes = 4096)`, `MAX_RESEARCH_REQUEST_BODY_BYTES`),
+  `errorMapping.ts` and `ApiError.ts` (Research codes, typed `details`), `createApplicationServices.ts` (new
+  `createResearchServices`; `createApplicationServices` itself is unchanged), `DiagnosticLogger.ts` (one event name),
+  `vitest.integration.config.ts` (aliases for the storage project), and comment updates in four source files.
+- **Tests:** unit specs for every new module, `researchRoutes.spec.ts` (97 route tests),
+  `tests/integration/research-api.test.ts` (10 HTTP-to-storage tests on real `workerd`), `tests/integration/stubs/`.
+- **Docs:** new `docs/development/research-api.md` (the contract); in-place updates to `ARCHITECTURE.md` (new §7.5,
+  §6, §7.4, §8.3, §12.2, §13.2, §16), ADR-012/013/015/016, the decision register, the roadmap, the target design,
+  the development guide and `docs/README.md`.
+
+### 14.2 Design
+
+- **Services.** `ResearchQueryService` (summaries, detail, history) depends on `ResearchRepository` and, for membership
+  lookup only, `WatchlistRepository`. `ResearchMutationService` (append, correct) adds the injected clock and the
+  server-generated review ID. Neither knows Cloudflare, SQL, providers or HTTP. Query and mutation are separate because
+  their dependencies differ (membership lookup versus clock and ID generation).
+- **Composition.** `createResearchServices(platform, { developmentBuild, clock?, generateReviewId? })` is separate from
+  `createApplicationServices`. Valuation never builds a Research repository; Research never builds a provider. A missing
+  binding or a wrong jurisdiction fails closed as `500 PERSISTENCE_ERROR` before any object is addressed. It also needs
+  `WATCHLIST_KV` (summaries only).
+- **Validation order.** Authentication → path symbol and review ID → query → bounded body (8,192 bytes, before JSON
+  parsing) → shared validators and metadata checks → services → clock policy → storage.
+- **Repository contract: unchanged.** The existing `correctionContext` was sufficient for the preview context.
+
+### 14.3 Endpoints and status codes
+
+Specified with examples in [`docs/development/research-api.md`](../development/research-api.md). Success: summaries,
+detail, history `200`; append `201` (`200` on replay); edit `200` including replay. Final error mapping: `400`
+`INVALID_REQUEST`, `INVALID_SYMBOL`, `INVALID_RESEARCH_REVIEW` (field reasons), `INVALID_CURSOR`; `401`
+`UNAUTHENTICATED`; `404` `WATCHLIST_NOT_FOUND`, `RESEARCH_REVIEW_NOT_FOUND`; `409` `RESEARCH_CONFLICT` (generation
+mismatch and stale revision, with the current version), `RESEARCH_REVIEW_NOT_EDITABLE`, `RESEARCH_RETRY_KEY_REUSED`,
+`RESEARCH_HISTORY_LIMIT_REACHED`, `RESEARCH_SYMBOL_LIMIT_REACHED`, `STORAGE_BUDGET_EXCEEDED`; `413`
+`PAYLOAD_TOO_LARGE`; `500` `PERSISTENCE_ERROR` (also the exhausted revision counter, a store contract failure and
+`invalid` store outcomes), `INTERNAL_ERROR` (unusable clock). `HISTORY_CHANGED` is a `200` with
+`historyChanged: true`, no records and the current version; a cursor of another generation is `409 RESEARCH_CONFLICT`.
+
+### 14.4 O10b
+
+Accepted and implemented: a review date may not be later than UTC today + 1 day, inclusive. Examples (tested): on UTC
+2026-12-31, `2027-01-01` passes and `2027-01-02` fails with `DATE_IN_FUTURE`; `2028-02-28` permits `2028-02-29`;
+`2027-02-28` permits `2027-03-01` but not `2027-03-02`; `23:30-05:00` on 31 Dec is already 1 Jan UTC. An invalid clock
+(Invalid Date, thrown error, non-Date, year outside 1900–2100) fails with `INTERNAL_ERROR`, never bypasses the check
+and is diagnosed with a closed reason. Applies to append and correction.
+
+### 14.5 Transport byte measurements
+
+Largest legal canonical body (64-character retry key, 64-character generation, 16-digit revision, 1,000-unit comment and
+250-unit focus of 3-byte characters, 2,048-character URL, both periods): **6,288 bytes** for append and edit (6,080 for
+the review fields alone). Quote-, LF- and astral-heavy comments are smaller. Exactly 8,192 bytes passes and 8,193 fails
+(`413` before JSON parsing, padded with an ignored unknown field) for both append and edit, at reader and route level;
+4,096 passes and 4,097 fails on the default limit; absent, misleading small, misleading large and malformed
+`Content-Length` and chunked streams are covered; the stream is cancelled once the limit is exceeded. No limit was
+raised and nothing was truncated.
+
+### 14.6 Preview context
+
+Chosen: `currentReview` + `previewContext { alternativeCurrent, alternativeAnchor }` (scheduling fields only) +
+`summary.reviewCount`, i.e. the store's existing correction context; no bounded history projection was needed. The
+live summary depends only on the current review, the earnings anchor and the count, and a maximum over a union equals
+the maximum of the maxima. `researchPreview.ts` runs the **real** shared lifecycle over the reduced set; it adds no
+rule. Evidence: named scenarios (empty history, demotion, changed period or type, removal of the highest anchor, tied
+checkpoints with label retention, backdated append, inherited/cleared/set frequency, override reset and preservation,
+no-op, invalid drafts) and 8 seeds × 40 random histories × 12 comparisons (about 3,800) equal the full-history functions;
+permanent negative controls show each context field is necessary; 13 scenarios (7 appends including the first, 6 corrections) against the **real store** over HTTP
+equal the authoritative result. Limitations (documented): non-authoritative; `currentReviewId` is a placeholder when the
+candidate becomes current; a candidate is assumed to sort after existing reviews on a date tie; a backdated append's
+own stored frequency is not previewed.
+
+### 14.7 Revision, retry, isolation, privacy
+
+Preconditions are forwarded exactly as sent; a stale one is never replaced by a freshly read revision (the services
+perform no read at all). Replays write nothing (revision unchanged, tested over HTTP); a create retry survives later
+edits; the latest edit retry replays; a no-op edit is a revisioned mutation; key reuse with another intent is `409`. The
+mutation response is the transaction's own result. Isolation: identical symbols and review IDs for two users address
+different objects, a foreign generation or review ID cannot be used, identities are used exactly as issued, invalid
+identities get `401` without touching storage. Privacy: thrown store errors containing synthetic secrets (SQL, comment,
+URL, user ID, retry key) never appear in a response or in logged console output; DTOs are mapped field by field (a
+poisoned storage object with hash/object-ID fields leaks nothing); diagnostics use a closed `operation`/`reason`
+vocabulary. Research requests make no `fetch` call and write no Valuation KV (spied); Valuation routes and composition
+work without any Research binding or configuration.
+
+### 14.8 Verification (actually executed)
+
+| Check | Result |
+| --- | --- |
+| `npm run test` | 68 files, **1,747 passed** (TASK-049's record states 62 files and 1,454 tests; I did not re-measure a baseline before starting) |
+| `npm run test:integration` | 14 files, **95 passed** (85 existing + 10 new) |
+| `npm run check` | 0 errors, 0 warnings (788 files) |
+| `npm run lint` | Prettier and ESLint clean |
+| `npm run build` | Succeeded |
+| `npm run test:e2e` | **First run: 324 passed, 2 failed, 102 skipped.** The two failures were `stock-cards.spec.ts` (desktop) "Card→Table…" and "Table→Card…", the first timing out on `Allocated savings: €900`. Isolated re-run with `--repeat-each=3`: all passed. Second full run: **326 passed, 102 skipped, 0 failed.** Cause not identified; the tests mock `/api/*` and this task changes no Valuation or client code, but that is **not proven** pre-existing, so it is recorded as an observed intermittent failure. The 102 skips are the existing desktop-only and mobile-only guards |
+| Built Worker smoke (`npm run preview`) | All five Research endpoints and a Valuation endpoint returned `401` (production auth path, no token); processes stopped |
+
+An existing guard test (the local-only namespace value may appear only in allowlisted files) caught a literal in my first
+route spec; the spec was changed, the guard was not.
+
+### 14.9 Limitations, assumptions, deviations
+
+- **Not done / not observed:** an authenticated end-to-end round trip through the built Worker (it needs temporary local
+  JWKS fixtures; TASK-056 owns that procedure). The HTTP-to-storage tests call the real `+server.ts` handlers on `workerd`
+  with injected `locals.user`; the authentication hook is covered by its own unit tests. No remote resource, production
+  data, deployment, Git staging, commit or push was used.
+- **Integration setup:** the storage project aliases `$lib` and a test-only `$app/environment` stub (`dev: true`) because
+  local `workerd` cannot emulate jurisdictions; the EU path is covered by unit tests and the existing adapter tests.
+- **Choices made within the specification:** flat request bodies; `Cache-Control: no-store` on Research responses;
+  query parameters other than `limit`/`cursor` are rejected; summaries cover the first 1,000 stored symbols and flag
+  `membershipTruncated` (no entries for the rest); `REVISION_EXHAUSTED` and store `invalid` outcomes map to
+  `PERSISTENCE_ERROR`; `STORAGE_BUDGET_EXCEEDED` keeps the unprefixed name given in the specification; the preview
+  helpers are in `shared/` (needed for the sufficiency proof and for TASK-051).
+- **Unresolved:** none blocking. Billing, deployed exposure, PITR and ordered deployment remain TASK-056/058 gates; the
+  mobile Add-stock flake (TASK-057) and the E2E intermittence above are untouched.

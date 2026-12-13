@@ -8,8 +8,10 @@
 - **Origin:** TASK-047 follow-up (Revision 2, §R8), TASK-048a carry-forward, TASK-048b point-in-time
   recovery findings, TASK-049
 - **Implementation:** Implemented in the storage layer by TASK-049 (`src/research-store/`) and tested
-  against real SQLite. **Not yet reachable by users:** there is no Research API or UI; transport
-  (REST DTOs, status mapping) is TASK-050, client handling TASK-051, the recovery procedure TASK-056.
+  against real SQLite. Transported by the Research REST API (TASK-050): every response carries the
+  generation and revisions, and the typed outcomes map to stable status and error codes
+  ([`docs/development/research-api.md`](../development/research-api.md)). **Not yet reachable by users:**
+  there is no UI; client handling is TASK-051, the recovery procedure TASK-056.
 - **Recorded:** by TASK-059; finalized by TASK-049
 
 ## Context
@@ -93,7 +95,7 @@ restore: after renewal a client that reuses an old key makes a new create.
 
 History cursors embed the generation, the symbol and the symbol's state revision, so an old-generation
 cursor is rejected (`GENERATION_MISMATCH`) and a same-generation change returns `HISTORY_CHANGED`
-(see [ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-implemented-infrastructure-not-wired)).
+(see [ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed)).
 
 ## Rationale
 
@@ -122,12 +124,16 @@ special case.
   opaque and not numerically ordered.
 - Retry safety across an administrative restore is best-effort by design.
 - Revision exhaustion is practically unreachable (2^53 − 1 mutations) and is rejected, not wrapped.
-- The REST representation of generations and revisions, and the mapping of these outcomes to HTTP
-  status codes and error codes, are TASK-050.
+- REST representation (TASK-050): `{ generation, revision, symbolRevision }`, with the generation documented as
+  opaque and unordered. `GENERATION_MISMATCH` and `REVISION_CONFLICT` are `409 RESEARCH_CONFLICT` (details: the
+  current version), `REVIEW_NOT_CURRENT` is `409 RESEARCH_REVIEW_NOT_EDITABLE`, `RETRY_KEY_REUSED` is
+  `409 RESEARCH_RETRY_KEY_REUSED`, `HISTORY_CHANGED` is a `200` with `historyChanged: true`, and a revision-counter
+  exhaustion is a generic `500 PERSISTENCE_ERROR`. A replay is `200` with `replayed: true` (an append otherwise
+  `201`). The API never substitutes a freshly read revision for the client's precondition.
 
 ## Related
 
-[ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-implemented-infrastructure-not-wired);
+[ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed);
 [Target design §7](../architecture/research-target-architecture.md#7-revisions-retries-and-recovery-accepted--adr-015-implemented-by-task-049);
 [ADR-013](ADR-013-research-durable-object-storage.md); [ADR-016](ADR-016-research-resource-boundaries.md);
 [TASK-049](../tasks/049-transactional-research-persistence.md); [roadmap](../ROADMAP.md).

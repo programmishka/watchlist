@@ -107,7 +107,7 @@ export type SchedulingReview = Pick<
  * loading the whole history: the review that would become current, and the
  * review that would remain the earnings anchor, if the current review were
  * removed from the comparison. Both are derived by the shared pure functions
- * and maintained transactionally. The public DTO is decided in TASK-050.
+ * and maintained transactionally. The public DTO is `ResearchPreviewContextDto` (TASK-050).
  */
 export interface CorrectionContext {
 	readonly alternativeCurrent?: SchedulingReview;

@@ -142,6 +142,10 @@ its Node runtime. A fake `sql` object would prove nothing about atomicity, so no
   SQL cost measurements. `tests/integration/worker.ts` is a test-only entry that exports the
   production class plus a subclass with tunable limits, so exact capacity and budget boundaries are
   tested with tiny limits.
+- The `storage` project also covers the **HTTP-to-storage boundary** (`tests/integration/research-api.test.ts`): the real
+  `+server.ts` Research handlers, application services and repository adapter run against the real Durable Object.
+  The project aliases `$lib` and a test-only `$app/environment` stub (`dev: true`, because local `workerd` cannot emulate
+  jurisdictions); authentication is not part of it (the hook runs before the route), so tests inject `locals.user`.
 - **`cross-script` project** (`tests/integration-cross/`): the caller Worker has no Durable Object
   class; its binding resolves to the storage Worker bundled by `scripts/bundle-research-store.mjs`
   (`wrangler deploy --dry-run`, which contacts nothing; it runs automatically as

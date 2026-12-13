@@ -1,6 +1,7 @@
 # TASK-049 — Transactional Research Persistence
 
 **Status:** Done  
+**Product Owner acceptance:** recorded through the delivery of the `Ready` TASK-050 specification (§1), together with TASK-054; the TASK-048b conditional verdict and residual limitations are preserved.  
 **Target release:** 4.0.0  
 **Prerequisites:** TASK-048, TASK-048a, TASK-048b, TASK-054 and TASK-059 (including follow-up).
 

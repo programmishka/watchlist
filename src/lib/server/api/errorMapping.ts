@@ -17,13 +17,87 @@ import {
 	WatchlistNotFoundError,
 	WatchlistStockLimitReachedError
 } from '../watchlist/WatchlistServiceErrors';
+import type { ApiErrorDetails } from '../../shared/researchApi';
+import {
+	InvalidResearchClockError,
+	InvalidResearchSymbolError,
+	ResearchRejectedError,
+	ResearchValidationError,
+	type ResearchRejectionKind
+} from '../research/researchErrors';
 import type { ApiErrorCode, ApiErrorResponse } from './ApiError';
 import { InvalidRequestError, PayloadTooLargeError, UnauthenticatedError } from './errors';
 
-function errorResponse(status: number, code: ApiErrorCode, message: string): Response {
-	const body: ApiErrorResponse = { error: { code, message } };
+function errorResponse(
+	status: number,
+	code: ApiErrorCode,
+	message: string,
+	details?: ApiErrorDetails
+): Response {
+	const body: ApiErrorResponse = {
+		error: { code, message, ...(details !== undefined && { details }) }
+	};
 	return json(body, { status });
 }
+
+/**
+ * Final mapping of the Research rejection kinds (TASK-050). Messages are fixed
+ * and generic; the only detail ever attached is the requesting user's own
+ * current version, so a client can reload and retry with fresh preconditions.
+ */
+const RESEARCH_REJECTIONS: Record<
+	ResearchRejectionKind,
+	{ status: number; code: ApiErrorCode; message: string; withVersion: boolean }
+> = {
+	CONFLICT: {
+		status: 409,
+		code: 'RESEARCH_CONFLICT',
+		message: 'The research data changed. Reload it and try again.',
+		withVersion: true
+	},
+	REVIEW_NOT_FOUND: {
+		status: 404,
+		code: 'RESEARCH_REVIEW_NOT_FOUND',
+		message: 'The review does not exist.',
+		withVersion: false
+	},
+	REVIEW_NOT_EDITABLE: {
+		status: 409,
+		code: 'RESEARCH_REVIEW_NOT_EDITABLE',
+		message: 'Only the current review can be corrected.',
+		withVersion: true
+	},
+	RETRY_KEY_REUSED: {
+		status: 409,
+		code: 'RESEARCH_RETRY_KEY_REUSED',
+		message: 'The retry key was already used for a different request.',
+		withVersion: false
+	},
+	HISTORY_LIMIT_REACHED: {
+		status: 409,
+		code: 'RESEARCH_HISTORY_LIMIT_REACHED',
+		message: 'This stock has reached the maximum number of reviews.',
+		withVersion: false
+	},
+	SYMBOL_LIMIT_REACHED: {
+		status: 409,
+		code: 'RESEARCH_SYMBOL_LIMIT_REACHED',
+		message: 'The maximum number of researched stocks has been reached.',
+		withVersion: false
+	},
+	STORAGE_BUDGET_EXCEEDED: {
+		status: 409,
+		code: 'STORAGE_BUDGET_EXCEEDED',
+		message: 'The research storage budget has been reached.',
+		withVersion: false
+	},
+	INVALID_CURSOR: {
+		status: 400,
+		code: 'INVALID_CURSOR',
+		message: 'The history cursor is invalid.',
+		withVersion: false
+	}
+};
 
 /**
  * Centralizes error-to-HTTP mapping so individual routes don't each
@@ -39,6 +113,26 @@ export function mapErrorToResponse(error: unknown): Response {
 	}
 	if (error instanceof PayloadTooLargeError) {
 		return errorResponse(413, 'PAYLOAD_TOO_LARGE', 'Request body is too large.');
+	}
+	if (error instanceof ResearchValidationError) {
+		return errorResponse(400, 'INVALID_RESEARCH_REVIEW', 'The research review is invalid.', {
+			fields: error.fields
+		});
+	}
+	if (error instanceof InvalidResearchSymbolError) {
+		return errorResponse(400, 'INVALID_SYMBOL', 'The stock symbol is invalid.');
+	}
+	if (error instanceof ResearchRejectedError) {
+		const rejection = RESEARCH_REJECTIONS[error.kind];
+		return errorResponse(
+			rejection.status,
+			rejection.code,
+			rejection.message,
+			rejection.withVersion && error.current !== undefined ? { current: error.current } : undefined
+		);
+	}
+	if (error instanceof InvalidResearchClockError) {
+		return errorResponse(500, 'INTERNAL_ERROR', 'An unexpected error occurred.');
 	}
 	if (error instanceof InvalidWatchlistNameError) {
 		return errorResponse(400, 'INVALID_WATCHLIST_NAME', 'The watchlist name is invalid.');

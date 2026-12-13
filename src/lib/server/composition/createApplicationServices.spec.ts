@@ -4,7 +4,14 @@ import { AddStockToWatchlistService } from '../watchlist/AddStockToWatchlistServ
 import { WatchlistQueryService } from '../watchlist/WatchlistQueryService';
 import { WatchlistService } from '../watchlist/WatchlistService';
 import { TargetPriceService } from '../target-price/TargetPriceService';
-import { createApplicationServices, PlatformUnavailableError } from './createApplicationServices';
+import { ResearchMutationService } from '../research/ResearchMutationService';
+import { ResearchQueryService } from '../research/ResearchQueryService';
+import { ResearchStorageConfigurationError } from '../research/researchStorageConfig';
+import {
+	createApplicationServices,
+	createResearchServices,
+	PlatformUnavailableError
+} from './createApplicationServices';
 
 class FakeKv {
 	async get(): Promise<string | null> {
@@ -35,5 +42,99 @@ describe('createApplicationServices', () => {
 		expect(services.watchlistQueryService).toBeInstanceOf(WatchlistQueryService);
 		expect(services.investmentAllocationService).toBeInstanceOf(InvestmentAllocationService);
 		expect(services.marketDataProvider).toBeDefined();
+	});
+});
+
+const namespaceDouble = {
+	idFromName: () => ({}),
+	get: () => ({}),
+	jurisdiction: () => namespaceDouble
+};
+
+describe('createApplicationServices without Research infrastructure (TASK-050)', () => {
+	it('builds the Valuation graph from the KV binding alone, with no Research binding or variable', () => {
+		const platform = { env: { WATCHLIST_KV: new FakeKv() } } as unknown as App.Platform;
+		expect(() => createApplicationServices(platform)).not.toThrow();
+		expect(Object.keys(createApplicationServices(platform)).sort()).toEqual([
+			'addStockToWatchlistService',
+			'investmentAllocationService',
+			'marketDataProvider',
+			'targetPriceService',
+			'watchlistQueryService',
+			'watchlistService'
+		]);
+	});
+
+	it('still builds when the Research configuration is wrong', () => {
+		const platform = {
+			env: { WATCHLIST_KV: new FakeKv(), RESEARCH_STORE_JURISDICTION: 'definitely-wrong' }
+		} as unknown as App.Platform;
+		expect(() => createApplicationServices(platform)).not.toThrow();
+	});
+});
+
+describe('createResearchServices', () => {
+	const platform = (env: Record<string, unknown>) => ({ env }) as unknown as App.Platform;
+
+	it('throws PlatformUnavailableError without a platform or without the KV binding', () => {
+		expect(() => createResearchServices(undefined, { developmentBuild: true })).toThrow(
+			PlatformUnavailableError
+		);
+		expect(() =>
+			createResearchServices(
+				platform({ RESEARCH_STORE: namespaceDouble, RESEARCH_STORE_JURISDICTION: 'eu' }),
+				{ developmentBuild: true }
+			)
+		).toThrow(PlatformUnavailableError);
+	});
+
+	it('fails closed as a configuration PersistenceError when the Research binding is missing', () => {
+		expect(() =>
+			createResearchServices(
+				platform({ WATCHLIST_KV: new FakeKv(), RESEARCH_STORE_JURISDICTION: 'eu' }),
+				{ developmentBuild: false }
+			)
+		).toThrow(ResearchStorageConfigurationError);
+	});
+
+	it('fails closed for any deployed jurisdiction other than "eu", and never falls back', () => {
+		for (const jurisdiction of [undefined, '', 'us', 'EU', 'none']) {
+			expect(() =>
+				createResearchServices(
+					platform({
+						WATCHLIST_KV: new FakeKv(),
+						RESEARCH_STORE: namespaceDouble,
+						RESEARCH_STORE_JURISDICTION: jurisdiction
+					}),
+					{ developmentBuild: false }
+				)
+			).toThrow(ResearchStorageConfigurationError);
+		}
+	});
+
+	it('builds the query and mutation services without any market-data or exchange-rate provider', () => {
+		const services = createResearchServices(
+			platform({
+				WATCHLIST_KV: new FakeKv(),
+				RESEARCH_STORE: namespaceDouble,
+				RESEARCH_STORE_JURISDICTION: 'eu'
+			}),
+			{ developmentBuild: false }
+		);
+		expect(services.researchQueryService).toBeInstanceOf(ResearchQueryService);
+		expect(services.researchMutationService).toBeInstanceOf(ResearchMutationService);
+		expect(Object.keys(services).sort()).toEqual([
+			'researchMutationService',
+			'researchQueryService'
+		]);
+	});
+
+	it('accepts the build-time development flag instead of a jurisdiction variable', () => {
+		expect(() =>
+			createResearchServices(
+				platform({ WATCHLIST_KV: new FakeKv(), RESEARCH_STORE: namespaceDouble }),
+				{ developmentBuild: true }
+			)
+		).not.toThrow();
 	});
 });

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (O9, O9b, O11 accepted in the TASK-047 follow-up; storage budget, maintained counters and the 1 GB planning ceiling approved on 2026-12-11)
 - **Origin:** TASK-047 follow-up, TASK-048 (measurements, O16), TASK-048b (budget)
-- **Implementation:** Field limits and policy constants in `src/lib/shared/research.ts` and `researchValidation.ts` (TASK-048). Capacity and the storage budget are **enforced atomically in the storage layer** by TASK-049. The 8 KiB request limit and the API are not implemented (TASK-050).
+- **Implementation:** Field limits and policy constants in `src/lib/shared/research.ts` and `researchValidation.ts` (TASK-048). Capacity and the storage budget are **enforced atomically in the storage layer** by TASK-049. The 8 KiB request limit is implemented by TASK-050 (`MAX_RESEARCH_REQUEST_BODY_BYTES` through the bounded streaming reader; Research `POST`/`PUT` only); the largest legal canonical append or edit body measures 6,288 bytes.
 - **Recorded:** by TASK-059
 
 ## Context

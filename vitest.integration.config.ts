@@ -1,4 +1,5 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 /**
@@ -37,6 +38,17 @@ export default defineConfig({
 		},
 		projects: [
 			{
+				// The Research route modules import SvelteKit aliases; the HTTP-to-storage tests call
+				// the real `+server.ts` handlers, so the aliases resolve to the real source and a
+				// `dev: true` stub (local namespace; workerd cannot emulate jurisdictions).
+				resolve: {
+					alias: {
+						$lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
+						'$app/environment': fileURLToPath(
+							new URL('./tests/integration/stubs/appEnvironment.ts', import.meta.url)
+						)
+					}
+				},
 				plugins: [
 					cloudflareTest({ wrangler: { configPath: './tests/integration/wrangler.jsonc' } })
 				],

@@ -9,7 +9,8 @@ export type DiagnosticEventName =
 	| 'market_cap_conversion_unavailable'
 	| 'fx_provider_failure'
 	| 'market_data_composition_anomaly'
-	| 'research_persistence_failure';
+	| 'research_persistence_failure'
+	| 'research_application_anomaly';
 
 /**
  * Structured diagnostic context. Deliberately excludes anything that could

@@ -29,13 +29,12 @@ import { parseStockSymbol } from './stockSymbol';
  *
  * - **Future-date policy (O10b).** Whether `reviewedAt` may lie in the future
  *   depends on the current time, so it is *not* part of this structural
- *   validator. The proposed rule — reject a date after `todayUTC + 1 day`,
- *   using the server clock only — is **not yet approved**; its authoritative
- *   enforcement is deferred to TASK-050 (the application service, where the
- *   clock is injected).
+ *   validator. The accepted rule (a date after UTC today + 1 day is rejected)
+ *   lives in `researchDatePolicy.ts` and is enforced by the application
+ *   service, where the clock is injected (TASK-050).
  * - **Capacity** (200 reviews/symbol, 1,000 symbols/user): TASK-049.
- * - **Transport size** (8 KiB research cap, 4 KiB default): a future API
- *   requirement; no request-body change is made here.
+ * - **Transport size** (8 KiB research cap, 4 KiB default): enforced by the
+ *   API's bounded body reader (TASK-050); not a concern of this validator.
  *
  * ## Free-text rules (exact behavior)
  *

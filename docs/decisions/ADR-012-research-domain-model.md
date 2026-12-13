@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Origin:** TASK-047 (binding product decisions), TASK-047 follow-up (O1–O11), TASK-048 (implementation and corrections), O17 (approved 2026-12-11)
-- **Implementation:** Pure domain implemented in `src/lib/shared/` (TASK-048); not wired into the application
+- **Implementation:** Pure domain implemented in `src/lib/shared/` (TASK-048); used by the storage layer (TASK-049) and exposed through the Research API (TASK-050); no UI yet
 - **Recorded:** by TASK-059 from `docs/architecture/stock-research-architecture-design.md` and the TASK-048b report
 
 ## Context
@@ -40,7 +40,7 @@ by TASK-048); a persistable `NOT_ASSESSED` status (rejected in favour of derivat
 
 ## Consequences and limitations
 
-- The future-date policy for `reviewedAt` is open (**O10b**, TASK-050).
+- The future-date policy for `reviewedAt` (**O10b**: not later than the UTC date plus one day, inclusive) is implemented by TASK-050 in `researchDatePolicy.ts` and applied by the application service with an injected clock; the pure validators stay clock-free.
 - Callers must supply the complete history to derive a summary.
 
 ## Related
