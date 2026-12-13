@@ -1,11 +1,5 @@
 <script lang="ts">
-	import type { PlanPreviewView } from '$lib/client/researchPlanPreview';
-	import {
-		formatFiscalPeriod,
-		nextReviewSourceLabel,
-		REVIEW_FREQUENCY_LABELS,
-		THESIS_STATUS_LABELS
-	} from '$lib/client/researchPresentation';
+	import { previewHighlights, type PlanPreviewView } from '$lib/client/researchPlanPreview';
 	import type { ReviewFormMode } from '$lib/client/researchDraft';
 
 	interface Props {
@@ -15,91 +9,52 @@
 	}
 
 	let { preview, mode, eventDriven }: Props = $props();
+
+	let highlights = $derived(
+		preview.kind === 'ready' ? previewHighlights(preview, { mode, eventDriven }) : undefined
+	);
 </script>
 
 <!--
-	Non-authoritative preview (TASK-051 §7): the shared lifecycle run over the
+	Non-authoritative outcome of the draft: the shared lifecycle run over the
 	detail's correction context. It appears only for a valid draft based on the
-	displayed data, and the server's own result replaces it after saving.
+	displayed data, and the server's own result replaces it after saving. The
+	next review period itself is shown in the Review schedule section.
 -->
 <section class="preview" aria-labelledby="research-preview-heading">
-	<h4 id="research-preview-heading">Preview of the result</h4>
+	<h4 id="research-preview-heading">Review outcome preview</h4>
 	<p class="caveat">Not authoritative: the server recalculates this when you save.</p>
 
-	{#if preview.kind === 'ready'}
+	{#if highlights}
 		<dl>
-			<div>
-				<dt>Thesis</dt>
-				<dd>
-					{THESIS_STATUS_LABELS[preview.after.thesisStatus]}
-					{#if preview.before && preview.before.thesisStatus !== preview.after.thesisStatus}
-						<span class="was">(was {THESIS_STATUS_LABELS[preview.before.thesisStatus]})</span>
-					{/if}
-				</dd>
-			</div>
-			<div>
-				<dt>Earnings anchor</dt>
-				<dd>
-					{formatFiscalPeriod(preview.after.lastReviewedEarningsPeriod)}
-					{#if preview.anchorChange === 'moves' && preview.before}
-						<span class="was"
-							>(moves from {formatFiscalPeriod(preview.before.lastReviewedEarningsPeriod)})</span
-						>
-					{:else if preview.anchorChange === 'unchanged'}
-						<span class="was">(unchanged)</span>
-					{/if}
-				</dd>
-			</div>
-			<div>
-				<dt>Review frequency</dt>
-				<dd>
-					{preview.after.reviewFrequency
-						? REVIEW_FREQUENCY_LABELS[preview.after.reviewFrequency]
-						: 'Not set'}
-				</dd>
-			</div>
-			<div>
-				<dt>Next review period</dt>
-				<dd>
-					{formatFiscalPeriod(preview.after.nextReviewPeriod)}
-					{#if preview.after.nextReviewPeriodSource}
-						<span class="was">({nextReviewSourceLabel(preview.after.nextReviewPeriodSource)})</span>
-					{/if}
-				</dd>
-			</div>
+			{#each highlights.rows as row (row.key)}
+				<div data-preview-row={row.key}>
+					<dt>{row.label}</dt>
+					<dd>
+						{row.value}
+						{#if row.detail}<span class="was">({row.detail})</span>{/if}
+					</dd>
+				</div>
+			{/each}
 		</dl>
 
-		<ul class="notes">
-			{#if mode === 'append' && !preview.becomesCurrent}
-				<li>
-					This review is dated earlier than the current review. It will be added to the history, but
-					the current review and plan stay as they are.
-				</li>
-			{/if}
-			{#if preview.demotesCorrectedReview}
-				<li>
-					After this correction the corrected review is no longer the current review; the previous
-					review becomes current.
-				</li>
-			{/if}
-			{#if eventDriven}
-				<li>An event-driven review does not move the earnings anchor.</li>
-			{/if}
-			{#if preview.overrideWarning}
-				<li class="warning">{preview.overrideWarning}</li>
-			{/if}
-		</ul>
+		{#if highlights.notes.length > 0}
+			<ul class="notes">
+				{#each highlights.notes as note (note)}
+					<li>{note}</li>
+				{/each}
+			</ul>
+		{/if}
 	{:else}
 		<p class="placeholder">
-			Complete the required fields to see the resulting thesis, earnings anchor and next review
-			period.
+			Complete the required fields to see the resulting thesis and schedule.
 		</p>
 	{/if}
 </section>
 
 <style>
 	.preview {
-		padding: 0.75rem 0.9rem;
+		padding: 0.7rem 0.9rem;
 		border: 1px dashed var(--color-border);
 		border-radius: var(--radius);
 		background: #fafbfc;
@@ -125,7 +80,7 @@
 
 	dl > div {
 		display: grid;
-		grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
+		grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr);
 		gap: 0.6rem;
 	}
 
@@ -136,6 +91,7 @@
 
 	dd {
 		margin: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.was {
@@ -147,15 +103,6 @@
 		margin: 0.6rem 0 0;
 		padding-left: 1.1rem;
 		font-size: 0.9rem;
-	}
-
-	.notes:empty {
-		display: none;
-	}
-
-	.warning {
-		color: var(--color-warning);
-		font-weight: 600;
 	}
 
 	@media (max-width: 30rem) {

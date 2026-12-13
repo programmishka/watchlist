@@ -13,6 +13,7 @@ import {
 	type ResearchApi
 } from './researchApi';
 import {
+	buildFormContext,
 	futureDateAdvisory,
 	isUnchangedCorrection,
 	mapServerFieldErrors,
@@ -20,6 +21,7 @@ import {
 	parseReviewForm,
 	reviewValuesEqual,
 	reviewValuesFromReview,
+	type ReviewFormContext,
 	type ReviewFormErrors,
 	type ReviewFormMode,
 	type ReviewFormValues
@@ -162,6 +164,8 @@ export interface ResearchFormView {
 	readonly mode: ReviewFormMode;
 	/** The symbol has no review yet: this is its first review. */
 	readonly isFirstReview: boolean;
+	/** Stored facts the form words its choices around (existing frequency, manual period, year suggestions). */
+	readonly context: ReviewFormContext;
 	readonly values: ReviewFormValues;
 	readonly errors: ReviewFormErrors;
 	readonly dateAdvisory?: string;
@@ -344,6 +348,7 @@ export class ResearchWorkspace {
 		return {
 			mode: draft.mode,
 			isFirstReview: drawer.detail?.assessed === false,
+			context: buildFormContext(drawer.detail, draft.mode, this.now()),
 			values: draft.values,
 			errors: this.fieldErrors,
 			dateAdvisory: this.dateAdvisory,

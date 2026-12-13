@@ -1107,11 +1107,15 @@ layout space.
   per-row validation error or save warning are discarded on remount, and the new cell starts
   from the persisted value. This follows from the component code and is not covered by a
   test; it is recorded as a limitation ([§15.4](#154-known-limitations)).
-- **Research marker.** The status marker sits beside the company name (Table: inside the Name cell; Cards:
-  at the end of the card header, with the status written out), so it adds no column and the Valuation
-  columns keep their measured widths: at 1120, 1280 and 1600 px the Name cell stays 168, 328 and 648 px, the
-  Target Price input 96 px, and neither the table container nor the page overflows. The Research drawer is
-  owned by the page, not by Table or Cards, so it survives a breakpoint change ([§10.6](#106-research-workspace-indicators-and-detail-drawer)).
+- **Research marker.** The status marker follows the company name directly (Table: inside the Name cell,
+  immediately after the name; Cards: at the end of the card header, with the status written out and wrapping
+  when the header is narrow), so it adds no column and the Valuation columns keep their measured widths: at
+  1120, 1280 and 1600 px the Name cell stays 168, 328 and 648 px, the Target Price input 96 px, and neither the
+  table container nor the page overflows. A long name truncates with an ellipsis and keeps its full text as a
+  tooltip; the 32 px marker never shrinks and cannot overlap the next cell. The marker's native tooltip states
+  the complete status (thesis, last review, next review period and its schedule), its accessible name contains
+  the symbol and the status, and keyboard focus draws an outline. The Research drawer is owned by the page,
+  not by Table or Cards, so it survives a breakpoint change ([§10.6](#106-research-workspace-indicators-and-detail-drawer)).
 - **Navigation.** `partitionWatchlistsForNavigation` (pure) always shows the active Watchlist
   directly. It fills the remaining slots with the earliest inactive Watchlists and moves the
   rest into a native `<details>` disclosure. Server order is preserved and identity is by
@@ -1169,23 +1173,57 @@ continuing. Only one save per symbol can be unresolved; saves for different symb
 **Drawer.** One native modal `<dialog>` owned by the page: a right-hand panel from 768 px, full width
 below. Escape, backdrop and Cancel share one close policy (a dirty draft needs the native confirmation; a
 draft with an unresolved save is kept for its symbol). Focus moves to the heading on open and returns to the
-opening control, or to the same stock's control if a Table/Card switch replaced it. The drawer shows
-loading, *Research unavailable* with Retry (never a blank editable form), confirmed *Not assessed*, or the
-current review as plain text (comments keep their line breaks; the source URL is a link only for http(s),
-with `rel="noopener noreferrer nofollow"`, and is never fetched), plus read-only Valuation context copied
-from the loaded row. Actions are *Add review* (including the first) and *Edit current review*. Historical
-reviews are not editable and there is no history control yet.
+opening control, or to the same stock's control if a Table/Card switch replaced it. The dialog is named
+*Research · SYMBOL*. A compact header holds the symbol, the company name, the **one** status of the stock
+(glyph and words) and Close. Below it a read-only strip shows Price, Target Price and Distance, copied from the
+loaded row. The drawer shows loading, *Research unavailable* with Retry (never a blank editable form),
+confirmed *Not assessed* with *Add first review*, or the current review as plain text: a prominent **next
+review period** with its schedule (*Automatic schedule*, *Manual schedule* or *Not scheduled* with the missing
+input named; a fiscal period is never presented as a calendar due date), the last review, review type, the
+current review's reporting period, the effective frequency, the **latest reviewed earnings period** (the
+user-facing name of the earnings anchor, kept apart from the current review's own period) and the review count;
+then monitoring focus, comment (line breaks kept) and the source URL (a link only for http(s), with
+`rel="noopener noreferrer nofollow"`, never fetched). Actions are *Add review* and *Edit current review*;
+historical reviews are not editable and there is no history control yet. A save is confirmed by a compact
+`role="status"` line (and by the notification region when the drawer was closed meanwhile), not a dismissible
+banner.
 
-**Form and preview.** Frequency and the manual next-review period keep three states (omitted, `null`,
-value) end to end: on append *keep previous* and *follow the automatic schedule* omit the field, *No
-frequency* and *automatic* send `null`; a correction always sends both explicitly and echoes the stored
-values. The thesis-based frequency suggestion is offered, never applied. A correction identical to the
-stored review (compared semantically) is not sent. The date defaults to the local calendar date; the
-browser's future-date check is advisory and the server's O10b rule (UTC today + 1 day) decides. The pre-save
-preview runs the shared lifecycle over the detail's correction context through `researchPreview.ts` and is
-labelled non-authoritative. It appears only for a valid draft based on the displayed detail and shows the
-resulting thesis, earnings anchor, next period and its source, whether a backdated append becomes current,
-and a warning (never a block) for an override at or before the automatic checkpoint.
+**Form and preview.** The form has three sections. *Review details*: date and type, then period and fiscal
+year, then the thesis as three labelled radio options with the status glyphs (none preselected on a first
+review). *Review schedule*: frequency radios, the calculated **next review period** with its schedule, and the
+schedule source. *Research notes*: monitoring focus, comment and source link. The drawer's own width decides
+between one and two columns. Fiscal years are a bounded native `<select>` for both the reporting period and the
+manual next-review period: every year the shared domain accepts (1900–2100, `fiscalPeriod.ts`) stays reachable,
+with a window of nearby years first (`researchFiscalYears.ts`). The calendar year suggests where the window
+starts for a first review, a later review centres on the last relevant fiscal year (never before the calendar
+year) and a correction centres on the stored year; nothing is pre-selected and an unset optional period stays
+unset.
+
+Frequency and the manual next-review period keep three states (omitted, `null`, value) end to end, and the
+radio wording follows what is stored (`frequencyChoices`, `overrideChoices` in `researchDraft.ts`): on an append
+*Not set* / *Keep existing (Quarterly)* omit the field and *No scheduled review* sends `null`; *Use automatic
+schedule* / *Apply standard handling* omit the override, *Keep existing manual period* sends that period
+explicitly, *Reset to automatic schedule* sends `null` and *Set period manually* sends the chosen period; a
+correction always sends both explicitly and echoes the stored values. Reset and keep choices exist only where a
+manual period is stored. The thesis-based frequency suggestion is offered, never applied. A correction identical
+to the stored review (compared semantically) is not sent. The date defaults to the local calendar date; the
+browser's future-date check is advisory and the server's O10b rule (UTC today + 1 day) decides. An error is
+attached to the one control that is wrong (a bad fiscal year does not mark the period) and the first invalid
+control, or the first option of an invalid radio group, receives focus.
+
+The pre-save *Review outcome preview* runs the shared lifecycle over the detail's correction context through
+`researchPreview.ts` and is labelled non-authoritative. It appears only for a valid draft based on the displayed
+detail. The calculated next period is shown in the schedule section (with a warning, never a block, for an
+override at or before the automatic checkpoint); the preview lists the resulting thesis and, only where they
+change, the frequency, the latest reviewed earnings period and the manual period. Its explanations are derived
+from the compared results, so *Current thesis remains unchanged* appears only for a non-current backdated
+review and *Regular review schedule remains unchanged* only when an event-driven review actually leaves
+frequency, period and source as they were.
+
+**Presentation formats.** Review dates are date-only values formatted in the browser locale and in UTC
+(`13.12.2026` in de-DE, `12/13/2026` in en-US), so no timezone changes the calendar day; drafts, the API and
+storage keep `YYYY-MM-DD`. Fiscal periods read `FY2027`, `Q3 FY2026`, `H1 FY2026` with the reported label kept
+(`Q4` and `H2` are not shown as `FY`); a missing value is `—`. Both live in `researchPresentation.ts`.
 
 ---
 

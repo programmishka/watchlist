@@ -1,17 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
+	buildFormContext,
+	frequencyChoices,
 	futureDateAdvisory,
 	isUnchangedCorrection,
 	localDateString,
 	mapServerFieldErrors,
+	manualPeriodMatches,
 	newReviewValues,
+	overrideChoices,
+	overridePatchFor,
 	parseReviewForm,
 	reviewValuesEqual,
 	reviewValuesFromReview,
 	suggestedFrequencyFor,
 	type ReviewFormValues
 } from './researchDraft';
-import { review } from './researchTestFixtures';
+import { assessedDetail, review, unassessedDetail } from './researchTestFixtures';
 
 const NOW = new Date(2026, 11, 13, 10, 0, 0);
 
@@ -136,8 +141,27 @@ describe('parseReviewForm (append)', () => {
 		if (!parsed.ok) {
 			expect(parsed.errors.thesisStatus).toBe('Choose a thesis status.');
 			expect(parsed.errors.reviewedAt).toBe('Enter the review date.');
-			expect(parsed.errors.override).toBeDefined();
+			// Each field-specific error belongs to its own control only.
+			expect(parsed.errors.overrideFiscalYear).toBeDefined();
+			expect(parsed.errors.overridePeriod).toBeDefined();
+			expect(parsed.errors.reportingPeriod).toBeUndefined();
+			expect(parsed.errors.fiscalYear).toBeUndefined();
 		}
+	});
+
+	it('blames only the control that is wrong, never a valid sibling', () => {
+		const badYear = parseReviewForm(values({ fiscalYear: '' }), 'append');
+		expect(!badYear.ok && Object.keys(badYear.errors)).toEqual(['fiscalYear']);
+		const badPeriod = parseReviewForm(values({ period: '' }), 'append');
+		expect(!badPeriod.ok && Object.keys(badPeriod.errors)).toEqual(['period']);
+		// Nothing chosen at all is a whole-period error, and an optional period may stay unset.
+		const none = parseReviewForm(values({ fiscalYear: '', period: '' }), 'append');
+		expect(!none.ok && Object.keys(none.errors)).toEqual(['reportingPeriod']);
+		const optional = parseReviewForm(
+			values({ reviewType: 'EVENT_DRIVEN', fiscalYear: '', period: '' }),
+			'append'
+		);
+		expect(optional.ok && optional.draft.reportingPeriod).toBeUndefined();
 	});
 
 	it('rejects impossible dates with the shared date rule (no local conversion)', () => {
@@ -225,8 +249,8 @@ describe('advisories and server errors', () => {
 			])
 		).toEqual({
 			reviewedAt: expect.stringContaining('server allows'),
-			reportingPeriod: expect.stringContaining('fiscal year'),
-			override: expect.stringContaining('fiscal period'),
+			fiscalYear: expect.stringContaining('fiscal year'),
+			overridePeriod: expect.stringContaining('fiscal period'),
 			form: expect.stringContaining('Try saving again')
 		});
 	});
@@ -275,5 +299,225 @@ describe('isUnchangedCorrection', () => {
 	it('treats an absent stored frequency and an explicit null as the same intent', () => {
 		const stored = review({ reviewFrequency: undefined });
 		expect(isUnchangedCorrection(stored, correction({ frequency: 'NONE' }))).toBe(true);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Form intent: what each control means for the payload
+// ---------------------------------------------------------------------------
+
+describe('form context', () => {
+	it('suggests the current calendar year for a first review and selects nothing', () => {
+		const context = buildFormContext(unassessedDetail('AAPL'), 'append', NOW);
+		expect(context).toMatchObject({
+			isFirstReview: true,
+			reportingYearAnchor: 2026,
+			overrideYearAnchor: 2026
+		});
+		expect(newReviewValues(NOW).fiscalYear).toBe('');
+	});
+
+	it('centres a later review on the last relevant year, never before the calendar year', () => {
+		const recent = assessedDetail('AAPL', {
+			summary: { lastReviewedEarningsPeriod: { fiscalYear: 2027, period: 'Q1' } }
+		});
+		expect(buildFormContext(recent, 'append', NOW).reportingYearAnchor).toBe(2027);
+		const stale = assessedDetail('AAPL', {
+			summary: { lastReviewedEarningsPeriod: { fiscalYear: 2019, period: 'Q1' } }
+		});
+		expect(buildFormContext(stale, 'append', NOW).reportingYearAnchor).toBe(2026);
+	});
+
+	it('centres a correction on the stored period so the stored value stays in the window', () => {
+		const detail = assessedDetail('AAPL', {
+			review: { reportingPeriod: { fiscalYear: 2019, period: 'Q2' } }
+		});
+		expect(buildFormContext(detail, 'edit', NOW).reportingYearAnchor).toBe(2019);
+	});
+
+	it('carries the stored frequency and manual period the choices are worded around', () => {
+		const detail = assessedDetail('AAPL', {
+			review: { nextReviewPeriodOverride: { fiscalYear: 2028, period: 'H1' } }
+		});
+		const context = buildFormContext(detail, 'append', NOW);
+		expect(context.existingFrequency).toBe('QUARTERLY');
+		expect(context.existingOverride).toEqual({ fiscalYear: 2028, period: 'H1' });
+		expect(context.overrideYearAnchor).toBe(2028);
+	});
+});
+
+describe('frequency choices', () => {
+	const first = buildFormContext(unassessedDetail('AAPL'), 'append', NOW);
+	const later = buildFormContext(assessedDetail('AAPL'), 'append', NOW);
+	const edit = buildFormContext(assessedDetail('AAPL'), 'edit', NOW);
+
+	it('offers "Not set" (omit) for a first review and "Keep existing" afterwards', () => {
+		expect(frequencyChoices(first)[0]).toEqual({ value: 'INHERIT', label: 'Not set' });
+		expect(frequencyChoices(later)[0]).toEqual({
+			value: 'INHERIT',
+			label: 'Keep existing (Quarterly)'
+		});
+	});
+
+	it('keeps omission and an explicit "No scheduled review" as separate choices', () => {
+		const labels = frequencyChoices(later).map((choice) => choice.value);
+		expect(labels).toEqual(['INHERIT', 'ANNUALLY', 'SEMI_ANNUALLY', 'QUARTERLY', 'NONE']);
+	});
+
+	it('never offers omission on a correction, which always states the value', () => {
+		expect(frequencyChoices(edit).map((choice) => choice.value)).toEqual([
+			'ANNUALLY',
+			'SEMI_ANNUALLY',
+			'QUARTERLY',
+			'NONE'
+		]);
+	});
+
+	it.each([
+		['INHERIT', undefined],
+		['NONE', null],
+		['SEMI_ANNUALLY', 'SEMI_ANNUALLY']
+	] as const)('maps the %s choice to the payload value %s', (frequency, expected) => {
+		const parsed = parseReviewForm(values({ frequency }), 'append');
+		expect(parsed.ok).toBe(true);
+		if (parsed.ok && parsed.mode === 'append') {
+			expect('reviewFrequency' in parsed.draft).toBe(expected !== undefined);
+			expect(parsed.draft.reviewFrequency).toBe(expected);
+		}
+	});
+});
+
+describe('next review period choices and payload', () => {
+	const MANUAL = { fiscalYear: 2028, period: 'H1' } as const;
+	const withManual = (mode: 'append' | 'edit') =>
+		buildFormContext(
+			assessedDetail('AAPL', { review: { nextReviewPeriodOverride: MANUAL } }),
+			mode,
+			NOW
+		);
+	const withoutManual = (mode: 'append' | 'edit') =>
+		buildFormContext(assessedDetail('AAPL'), mode, NOW);
+
+	it('words the choices for an append without a manual period', () => {
+		expect(overrideChoices(withoutManual('append'), values())).toEqual([
+			{ value: 'DEFAULT', label: 'Use automatic schedule' },
+			{ value: 'SET', label: 'Set period manually' }
+		]);
+	});
+
+	it('offers keeping and resetting only when a manual period exists', () => {
+		const choices = overrideChoices(withManual('append'), values());
+		expect(choices).toEqual([
+			{ value: 'DEFAULT', label: 'Apply standard handling' },
+			{ value: 'SET', label: 'Keep existing manual period' },
+			{ value: 'NONE', label: 'Reset to automatic schedule' }
+		]);
+		const changed = values({
+			overrideChoice: 'SET',
+			overrideFiscalYear: '2030',
+			overridePeriod: 'Q1'
+		});
+		expect(overrideChoices(withManual('append'), changed)[1].label).toBe('Change manual period');
+		const kept = values({
+			overrideChoice: 'SET',
+			overrideFiscalYear: '2028',
+			overridePeriod: 'H1'
+		});
+		expect(overrideChoices(withManual('append'), kept)[1].label).toBe(
+			'Keep existing manual period'
+		);
+	});
+
+	it('words a correction around the stored state', () => {
+		expect(overrideChoices(withoutManual('edit'), values({ overrideChoice: 'NONE' }))).toEqual([
+			{ value: 'NONE', label: 'Use automatic schedule' },
+			{ value: 'SET', label: 'Set period manually' }
+		]);
+		expect(
+			overrideChoices(withManual('edit'), values({ overrideChoice: 'SET' })).map((c) => c.value)
+		).toEqual(['SET', 'NONE']);
+	});
+
+	it('keeps an explicit clear representable even where nothing is stored', () => {
+		const choices = overrideChoices(withoutManual('append'), values({ overrideChoice: 'NONE' }));
+		expect(choices.map((choice) => choice.value)).toEqual(['DEFAULT', 'SET', 'NONE']);
+	});
+
+	it('offers the existing manual period when it is chosen, so keeping it is one step', () => {
+		const patch = overridePatchFor('SET', values(), withManual('append'));
+		expect(patch).toEqual({
+			overrideChoice: 'SET',
+			overrideFiscalYear: '2028',
+			overridePeriod: 'H1'
+		});
+		const merged = values({ ...patch });
+		expect(manualPeriodMatches(merged, MANUAL)).toBe(true);
+		const parsed = parseReviewForm(merged, 'append');
+		// An explicit period (not an omission): it holds even when the lifecycle would reset it.
+		expect(parsed.ok && parsed.mode === 'append' && parsed.draft.nextReviewPeriodOverride).toEqual(
+			MANUAL
+		);
+	});
+
+	it('starts empty when nothing is stored and leaves a chosen period alone', () => {
+		expect(overridePatchFor('SET', values(), withoutManual('append'))).toEqual({
+			overrideChoice: 'SET'
+		});
+		const chosen = values({
+			overrideChoice: 'SET',
+			overrideFiscalYear: '2030',
+			overridePeriod: 'Q1'
+		});
+		expect(overridePatchFor('SET', chosen, withManual('append'))).toEqual({});
+	});
+
+	it('restores the manual fields when leaving "set", so nothing stray remains', () => {
+		const chosen = values({
+			overrideChoice: 'SET',
+			overrideFiscalYear: '2030',
+			overridePeriod: 'Q1'
+		});
+		expect(overridePatchFor('DEFAULT', chosen, withoutManual('append'))).toEqual({
+			overrideChoice: 'DEFAULT',
+			overrideFiscalYear: '',
+			overridePeriod: ''
+		});
+		// A correction restores the stored period, so toggling back and forth is clean.
+		expect(overridePatchFor('NONE', chosen, withManual('edit'))).toEqual({
+			overrideChoice: 'NONE',
+			overrideFiscalYear: '2028',
+			overridePeriod: 'H1'
+		});
+	});
+
+	it.each([
+		['DEFAULT', undefined],
+		['NONE', null]
+	] as const)(
+		'maps %s on an append to %s and keeps omission distinct from null',
+		(choice, expected) => {
+			const parsed = parseReviewForm(values({ overrideChoice: choice }), 'append');
+			expect(parsed.ok).toBe(true);
+			if (parsed.ok && parsed.mode === 'append') {
+				expect('nextReviewPeriodOverride' in parsed.draft).toBe(expected !== undefined);
+				expect(parsed.draft.nextReviewPeriodOverride).toBe(expected);
+			}
+		}
+	);
+
+	it('always states the override explicitly on a correction', () => {
+		const kept = parseReviewForm(
+			{ ...reviewValuesFromReview(review({ nextReviewPeriodOverride: MANUAL })) },
+			'edit'
+		);
+		expect(kept.ok && kept.mode === 'edit' && kept.draft.nextReviewPeriodOverride).toEqual(MANUAL);
+		const reset = parseReviewForm(
+			{
+				...reviewValuesFromReview(review({ nextReviewPeriodOverride: MANUAL })),
+				overrideChoice: 'NONE'
+			},
+			'edit'
+		);
+		expect(reset.ok && reset.mode === 'edit' && reset.draft.nextReviewPeriodOverride).toBeNull();
 	});
 });

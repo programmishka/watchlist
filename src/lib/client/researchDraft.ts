@@ -1,4 +1,9 @@
-import type { FiscalPeriod, FiscalPeriodLabel } from '../shared/fiscalPeriod';
+import {
+	MAX_FISCAL_YEAR,
+	MIN_FISCAL_YEAR,
+	type FiscalPeriod,
+	type FiscalPeriodLabel
+} from '../shared/fiscalPeriod';
 import {
 	MAX_MONITORING_FOCUS_LENGTH,
 	MAX_REVIEW_COMMENT_LENGTH,
@@ -10,7 +15,7 @@ import {
 	type ReviewType,
 	type ThesisStatus
 } from '../shared/research';
-import type { ResearchReviewDto } from '../shared/researchApi';
+import type { ResearchDetailResponse, ResearchReviewDto } from '../shared/researchApi';
 import { isReviewDateInFuture } from '../shared/researchDatePolicy';
 import { suggestedReviewFrequency } from '../shared/researchSchedule';
 import {
@@ -18,7 +23,7 @@ import {
 	validateAppendReviewDraft,
 	validateEditCurrentReviewDraft
 } from '../shared/researchValidation';
-import { fieldReasonMessage } from './researchPresentation';
+import { fieldReasonMessage, REVIEW_FREQUENCY_LABELS } from './researchPresentation';
 
 /**
  * The review form's model and its translation to the shared draft types
@@ -59,9 +64,13 @@ export type ReviewFormField =
 	| 'reviewedAt'
 	| 'reviewType'
 	| 'reportingPeriod'
+	| 'fiscalYear'
+	| 'period'
 	| 'thesisStatus'
 	| 'frequency'
 	| 'override'
+	| 'overrideFiscalYear'
+	| 'overridePeriod'
 	| 'monitoringFocus'
 	| 'comment'
 	| 'sourceUrl'
@@ -194,11 +203,25 @@ function formFieldFor(field: string): ReviewFormField {
 	if (field === 'reviewedAt' || field === 'reviewType' || field === 'thesisStatus') {
 		return field;
 	}
+	// A sub-field error belongs to exactly one control; only a whole-period error
+	// (nothing chosen at all) concerns the group.
+	if (field === 'reportingPeriod.fiscalYear') {
+		return 'fiscalYear';
+	}
+	if (field === 'reportingPeriod.period') {
+		return 'period';
+	}
 	if (field === 'reportingPeriod' || field.startsWith('reportingPeriod.')) {
 		return 'reportingPeriod';
 	}
 	if (field === 'reviewFrequency') {
 		return 'frequency';
+	}
+	if (field === 'nextReviewPeriodOverride.fiscalYear') {
+		return 'overrideFiscalYear';
+	}
+	if (field === 'nextReviewPeriodOverride.period') {
+		return 'overridePeriod';
 	}
 	if (field === 'nextReviewPeriodOverride' || field.startsWith('nextReviewPeriodOverride.')) {
 		return 'override';
@@ -224,6 +247,12 @@ function errorMessage(
 	values: ReviewFormValues,
 	subField: string
 ): string {
+	if (field === 'fiscalYear' || field === 'overrideFiscalYear') {
+		return `Choose a fiscal year between ${MIN_FISCAL_YEAR} and ${MAX_FISCAL_YEAR}.`;
+	}
+	if (field === 'period' || field === 'overridePeriod') {
+		return 'Choose a period.';
+	}
 	if (code === 'REQUIRED') {
 		switch (field) {
 			case 'reviewedAt':
@@ -359,4 +388,190 @@ export function isUnchangedCorrection(
 		review.comment === draft.comment &&
 		review.sourceUrl === draft.sourceUrl
 	);
+}
+
+// ---------------------------------------------------------------------------
+// Form context and intent choices
+// ---------------------------------------------------------------------------
+
+/**
+ * What the form needs to know about the symbol to offer the right choices:
+ * no rule, only the stored facts the choices are worded around. The mapping of
+ * a choice to the three-state payload stays in {@link rawDraftInput}.
+ */
+export interface ReviewFormContext {
+	readonly mode: ReviewFormMode;
+	/** The symbol has no review yet. */
+	readonly isFirstReview: boolean;
+	/** The current review's resolved frequency (what an omitted frequency inherits). */
+	readonly existingFrequency?: ReviewFrequency;
+	/** The current review's manual next-review period. */
+	readonly existingOverride?: FiscalPeriod;
+	/** Centre of the convenient fiscal-year window for the reporting period. */
+	readonly reportingYearAnchor: number;
+	/** Centre of the convenient fiscal-year window for the manual next-review period. */
+	readonly overrideYearAnchor: number;
+}
+
+function clampFiscalYear(year: number): number {
+	return Math.min(MAX_FISCAL_YEAR, Math.max(MIN_FISCAL_YEAR, year));
+}
+
+/**
+ * Builds the form context from the authoritative detail. The current calendar
+ * year (from the injected clock) only **suggests** where the year list starts;
+ * it is never inferred as the company's reporting period, and nothing is
+ * pre-selected. A correction centres on the stored value, so it stays visible.
+ */
+export function buildFormContext(
+	detail: ResearchDetailResponse | undefined,
+	mode: ReviewFormMode,
+	now: Date
+): ReviewFormContext {
+	const calendarYear = clampFiscalYear(now.getFullYear());
+	if (detail === undefined || !detail.assessed) {
+		return {
+			mode,
+			isFirstReview: true,
+			reportingYearAnchor: calendarYear,
+			overrideYearAnchor: calendarYear
+		};
+	}
+	const { currentReview, summary } = detail;
+	const lastRelevantYear =
+		summary.lastReviewedEarningsPeriod?.fiscalYear ?? currentReview.reportingPeriod?.fiscalYear;
+	const reportingYearAnchor =
+		mode === 'edit'
+			? (currentReview.reportingPeriod?.fiscalYear ?? lastRelevantYear ?? calendarYear)
+			: Math.max(lastRelevantYear ?? calendarYear, calendarYear);
+	return {
+		mode,
+		isFirstReview: false,
+		...(currentReview.reviewFrequency !== undefined && {
+			existingFrequency: currentReview.reviewFrequency
+		}),
+		...(currentReview.nextReviewPeriodOverride !== undefined && {
+			existingOverride: currentReview.nextReviewPeriodOverride
+		}),
+		reportingYearAnchor,
+		overrideYearAnchor:
+			currentReview.nextReviewPeriodOverride?.fiscalYear ??
+			summary.nextReviewPeriod?.fiscalYear ??
+			reportingYearAnchor
+	};
+}
+
+export interface ReviewChoice<T extends string> {
+	readonly value: T;
+	readonly label: string;
+}
+
+/**
+ * The frequency radios. `INHERIT` (omit) exists for an append only; a
+ * correction always states the value. "Not set" and "No scheduled review" stay
+ * two choices: omission and an explicit `null` are different intents even when
+ * the stored result is the same.
+ */
+export function frequencyChoices(context: ReviewFormContext): ReviewChoice<FrequencyChoice>[] {
+	const choices: ReviewChoice<FrequencyChoice>[] = [];
+	if (context.mode === 'append') {
+		choices.push({
+			value: 'INHERIT',
+			label:
+				context.existingFrequency === undefined
+					? 'Not set'
+					: `Keep existing (${REVIEW_FREQUENCY_LABELS[context.existingFrequency]})`
+		});
+	}
+	for (const value of ['ANNUALLY', 'SEMI_ANNUALLY', 'QUARTERLY'] as const) {
+		choices.push({ value, label: REVIEW_FREQUENCY_LABELS[value] });
+	}
+	choices.push({ value: 'NONE', label: 'No scheduled review' });
+	return choices;
+}
+
+/** The form's manual-period fields describe exactly this period. */
+export function manualPeriodMatches(
+	values: Pick<ReviewFormValues, 'overrideFiscalYear' | 'overridePeriod'>,
+	period: FiscalPeriod | undefined
+): boolean {
+	return (
+		period !== undefined &&
+		values.overrideFiscalYear.trim() === String(period.fiscalYear) &&
+		values.overridePeriod === period.period
+	);
+}
+
+/**
+ * The next-review-period radios, worded for what is stored. Only choices that
+ * apply are offered: "Keep existing manual period" exists only when there is
+ * one, and the explicit "Reset" (a `null`) only then as well. A draft already
+ * holding another choice keeps it representable.
+ */
+export function overrideChoices(
+	context: ReviewFormContext,
+	values: ReviewFormValues
+): ReviewChoice<OverrideChoice>[] {
+	const existing = context.existingOverride;
+	const choices: ReviewChoice<OverrideChoice>[] = [];
+	const manualLabel =
+		existing === undefined
+			? 'Set period manually'
+			: // Choosing it offers the existing period, so it reads as "keep" until the fields differ.
+				values.overrideChoice === 'SET' && !manualPeriodMatches(values, existing)
+				? 'Change manual period'
+				: 'Keep existing manual period';
+
+	if (context.mode === 'append') {
+		choices.push({
+			value: 'DEFAULT',
+			label: existing === undefined ? 'Use automatic schedule' : 'Apply standard handling'
+		});
+		choices.push({ value: 'SET', label: manualLabel });
+		if (existing !== undefined) {
+			choices.push({ value: 'NONE', label: 'Reset to automatic schedule' });
+		} else if (values.overrideChoice === 'NONE') {
+			choices.push({ value: 'NONE', label: 'Clear any manual period' });
+		}
+	} else if (existing !== undefined) {
+		choices.push({ value: 'SET', label: manualLabel });
+		choices.push({ value: 'NONE', label: 'Reset to automatic schedule' });
+	} else {
+		choices.push({ value: 'NONE', label: 'Use automatic schedule' });
+		choices.push({ value: 'SET', label: manualLabel });
+	}
+	return choices;
+}
+
+/**
+ * The value changes for picking a next-review-period choice. Leaving `SET`
+ * restores the manual fields to their starting state (the stored period of a
+ * correction, otherwise empty) so toggling back and forth never leaves stray
+ * input behind. Choosing `SET` offers the existing manual period, so keeping
+ * it is one click and changing it starts from it.
+ */
+export function overridePatchFor(
+	choice: OverrideChoice,
+	values: ReviewFormValues,
+	context: ReviewFormContext
+): Partial<ReviewFormValues> {
+	const existing = context.existingOverride;
+	if (choice === 'SET') {
+		if (values.overrideChoice === 'SET') {
+			return {};
+		}
+		return existing === undefined
+			? { overrideChoice: 'SET' }
+			: {
+					overrideChoice: 'SET',
+					overrideFiscalYear: String(existing.fiscalYear),
+					overridePeriod: existing.period
+				};
+	}
+	const restore = context.mode === 'edit' ? existing : undefined;
+	return {
+		overrideChoice: choice,
+		overrideFiscalYear: restore === undefined ? '' : String(restore.fiscalYear),
+		overridePeriod: restore === undefined ? '' : restore.period
+	};
 }

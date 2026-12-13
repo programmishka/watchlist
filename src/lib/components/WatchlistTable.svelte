@@ -102,10 +102,13 @@
 				<tr class="stock-row">
 					<td class="symbol">{stock.symbol}</td>
 					<td class="name">
-						<!-- The Research marker sits beside the company identity instead of adding a
-						     column, so the Valuation columns keep their measured widths (TASK-051 §4). -->
+						<!-- The Research marker sits right after the company name instead of adding a
+						     column, so the Valuation columns keep their measured widths. A long name
+						     is truncated and keeps its full text as a tooltip; the marker never shrinks. -->
 						<div class="identity">
-							<span class="name-text">{stock.name ?? MISSING_VALUE_PLACEHOLDER}</span>
+							<span class="name-text" title={stock.name}
+								>{stock.name ?? MISSING_VALUE_PLACEHOLDER}</span
+							>
 							<ResearchStatusIndicator
 								symbol={stock.symbol}
 								state={researchIndicatorFor(stock.symbol)}
@@ -258,21 +261,30 @@
 		overflow-wrap: break-word;
 	}
 
+	/* The name and the Research marker form one unit: the marker follows the
+	   visible name instead of sitting at the far end of the cell. Only the name
+	   gives way (one line, then an ellipsis; the full name is its tooltip); the
+	   marker keeps its size and stays operable. */
+	.identity {
+		display: flex;
+		align-items: center;
+		justify-content: flex-start;
+		gap: 0.25rem;
+		min-width: 0;
+	}
+
+	.name-text {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 	/* Symbols can exceed the compact column width (e.g. exchange-suffixed
 	   "HEXA-B.ST"); wrap rather than clip so the full symbol stays visible,
 	   never hidden text under an ellipsis (unlike the other compact columns,
 	   whose formatted values have a bounded, predictable length). */
-	.identity {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: 0.3rem;
-	}
-
-	.name-text {
-		min-width: 0;
-	}
-
 	td.symbol {
 		white-space: normal;
 		overflow-wrap: break-word;

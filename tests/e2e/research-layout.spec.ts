@@ -122,7 +122,8 @@ test.describe('Research indicator layout (measured)', () => {
 			expect(Math.round(measured.nameWidth)).toBe(BEFORE_NAME_WIDTH[width]);
 			expect(Math.round(measured.targetCellWidth)).toBe(128);
 			expect(Math.round(measured.targetInputWidth)).toBe(96);
-			// The marker is compact and stays inside the company-identity cell.
+			// The marker is compact (and a usable target) and stays inside the company-identity cell.
+			expect(measured.markerWidth).toBeGreaterThanOrEqual(28);
 			expect(measured.markerWidth).toBeLessThanOrEqual(32);
 			expect(measured.markerInsideNameCell).toBe(true);
 			expect(measured.markerClearOfNextCell).toBe(true);
@@ -134,6 +135,98 @@ test.describe('Research indicator layout (measured)', () => {
 			await expect(page.getByRole('columnheader', { name: 'Savings Amount' })).toBeVisible();
 		});
 	}
+
+	for (const width of [1120, 1280, 1600] as const) {
+		test(`the Table marker follows the company name and survives long names at ${width}px`, async ({
+			page
+		}, testInfo) => {
+			await openApp(page, width);
+
+			const rows = await page.evaluate(() =>
+				Array.from(document.querySelectorAll<HTMLElement>('tr.stock-row')).map((row) => {
+					const cell = row.querySelector('td.name') as HTMLElement;
+					const text = cell.querySelector('.name-text') as HTMLElement;
+					const marker = cell.querySelector('[data-research-trigger]') as HTMLElement;
+					const next = cell.nextElementSibling as HTMLElement;
+					const cellBox = cell.getBoundingClientRect();
+					const textBox = text.getBoundingClientRect();
+					const markerBox = marker.getBoundingClientRect();
+					return {
+						symbol: (row.querySelector('.symbol') as HTMLElement).innerText,
+						title: text.getAttribute('title'),
+						truncated: text.scrollWidth > text.clientWidth + 1,
+						gap: markerBox.left - textBox.right,
+						markerRight: markerBox.right,
+						cellRight: cellBox.right,
+						nextLeft: next.getBoundingClientRect().left,
+						markerWidth: markerBox.width,
+						markerHeight: markerBox.height,
+						visible: markerBox.width > 0 && markerBox.right <= cellBox.right + 0.5
+					};
+				})
+			);
+			await testInfo.attach(`marker-placement-${width}.json`, {
+				body: JSON.stringify(rows, null, 2),
+				contentType: 'application/json'
+			});
+			await page.locator('.table-container').screenshot({
+				path: testInfo.outputPath(`table-names-${width}.png`)
+			});
+			await testInfo.attach(`table-names-${width}.png`, {
+				path: testInfo.outputPath(`table-names-${width}.png`),
+				contentType: 'image/png'
+			});
+
+			expect(rows).toHaveLength(STOCKS.length);
+			for (const row of rows) {
+				// Always visible, full size, clear of the next cell, and a pointer-friendly target.
+				expect(row.visible, row.symbol).toBe(true);
+				expect(row.markerRight, row.symbol).toBeLessThanOrEqual(row.nextLeft);
+				expect(row.markerWidth, row.symbol).toBeGreaterThanOrEqual(28);
+				expect(row.markerHeight, row.symbol).toBeGreaterThanOrEqual(28);
+				// Immediately after the name, not at the far end of the cell.
+				expect(row.gap, row.symbol).toBeLessThanOrEqual(12);
+				expect(row.gap, row.symbol).toBeGreaterThanOrEqual(0);
+				// The full company name stays available.
+				expect(row.title, row.symbol).toBeTruthy();
+			}
+			const longName = rows.find((row) => row.symbol === 'HEXA-B.ST');
+			expect(longName?.title).toBe(LONG_NAME_STOCK.name);
+			if (width === 1120) {
+				// The name gives way, the marker does not.
+				expect(longName?.truncated).toBe(true);
+			}
+		});
+	}
+
+	test('the Table marker has a complete tooltip, an accessible name and a visible focus ring', async ({
+		page
+	}) => {
+		await openApp(page, 1280);
+		const aapl = page.locator('[data-research-trigger][data-symbol="AAPL"]');
+		await expect(aapl).toHaveAccessibleName('Research for AAPL: Intact. Open details');
+		const title = await aapl.getAttribute('title');
+		expect(title).toContain('Thesis: Intact');
+		expect(title).toContain('Last review');
+		expect(title).toContain('Next review period: FY2026 (Automatic schedule)');
+
+		// Not hover-only and not colour-only: keyboard focus draws an outline, the glyph shape differs.
+		await aapl.focus();
+		const outline = await aapl.evaluate((element) => {
+			const style = getComputedStyle(element);
+			return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) };
+		});
+		expect(outline.style).not.toBe('none');
+		expect(outline.width).toBeGreaterThanOrEqual(2);
+		const shapes = await page
+			.locator('[data-research-trigger] svg')
+			.evaluateAll((svgs) => new Set(svgs.map((svg) => svg.innerHTML)).size);
+		expect(shapes).toBeGreaterThanOrEqual(4);
+
+		// The unassessed and the assessed marker say different things in words, too.
+		const jpy = page.locator('[data-research-trigger][data-symbol="JPYBIG"]');
+		await expect(jpy).toHaveAttribute('title', /Not assessed\. No research review/);
+	});
 
 	for (const width of [375, 768, 900] as const) {
 		test(`Cards keep their fit and show a labelled status at ${width}px`, async ({

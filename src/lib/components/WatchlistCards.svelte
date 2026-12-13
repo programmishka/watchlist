@@ -220,8 +220,8 @@
 	.card-header {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 0.5rem;
+		align-items: center;
+		gap: 0.25rem 0.5rem;
 	}
 
 	.card-header .symbol {
@@ -230,7 +230,10 @@
 		overflow-wrap: break-word;
 	}
 
+	/* The written-out status wraps onto its own line when the header is narrow. */
 	.card-research {
+		min-width: 0;
+		max-width: 100%;
 		margin-left: auto;
 	}
 

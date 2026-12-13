@@ -1,6 +1,6 @@
 # TASK-051 Follow-up — Research Usability and Visual Refinement
 
-**Status:** Ready  
+**Status:** Done  
 **Prerequisite:** TASK-051 (accepted)  
 **Next task:** TASK-052 — Responsive Research Overview
 
@@ -123,3 +123,81 @@ Record TASK-051 Product Owner acceptance and this follow-up's approved UX scope.
 Report files changed, before/after layout, actual control-to-payload mapping, formatting examples, preview scenarios, measured viewport widths, screenshots reviewed, accessibility checks, tests executed and results, intermittent failures, decisions made without explicit guidance and remaining limitations. Include any divergence from the approved UX concept and explain why.
 
 Mark this follow-up Done only after technical completion. Product Owner acceptance is separate. Leave TASK-051 Done. Do not stage, commit, push, deploy, access remote resources or begin TASK-052. Leave changes in the working tree for review.
+
+## 13. Completion report
+
+Technical completion only; Product Owner acceptance is a separate step. Nothing was staged, committed, pushed, deployed or accessed remotely, and TASK-052 was not started.
+
+### Files changed
+
+- Application: `src/lib/client/researchPresentation.ts` (date/period formatting, schedule wording, tooltip, glyph mapping), `researchDraft.ts` (form context, frequency/schedule choices, field-specific errors), `researchPlanPreview.ts` (`scheduleUnchanged`, `previewHighlights`), `researchWorkspace.svelte.ts` (form context in `ResearchFormView`), new `researchFiscalYears.ts`; components `ResearchStatusIndicator`, `ResearchDetailDrawer`, `ResearchReviewDetails`, `ResearchReviewForm`, `ResearchPlanPreview`, `WatchlistTable`, `WatchlistCards`, new `ResearchGlyph` and `FiscalYearSelect`; `src/routes/+page.svelte` (one prop removed).
+- Tests: unit specs for presentation, draft/intents, plan preview and fiscal years; E2E `research-drawer.spec.ts` (updated), `research-layout.spec.ts` (extended), new `research-review-form.spec.ts`.
+- Documentation: `ARCHITECTURE.md` §10.5 and §10.6 (in place), `docs/ROADMAP.md`, `docs/decisions/README.md`. No server, storage, API-contract, scheduling or allocation file changed; no dependency added.
+
+### Before / after layout
+
+- Table: the marker moved from the far end of the Name cell to directly after the name; the name truncates (one line, ellipsis, full name as tooltip) and the marker is 32 px (was 28) and never shrinks. Name cell 168/328/648 px, Target Price cell 128 px and input 96 px at 1120/1280/1600 px are unchanged.
+- Cards: written-out status kept; it wraps and the header aligns centrally.
+- Drawer read mode: a compact header (symbol, company, one status chip, Close) replaces the three-line title block; the boxed Valuation section became a Price / Target Price / Distance strip (Savings Amount no longer shown there); a prominent next review period block replaces the Thesis line and the long definition list; the persistent success banner with Dismiss became a one-line status.
+- Form: one long list became *Review details*, *Review schedule* and *Research notes* with a two-column layout that follows the drawer's width; selects for thesis, frequency and schedule became radio options; free fiscal-year text became a bounded select.
+
+### Control-to-payload mapping
+
+| Context | Control | Payload |
+| --- | --- | --- |
+| Append | Frequency *Not set* / *Keep existing (X)* | `reviewFrequency` omitted |
+| Append | *No scheduled review* | `reviewFrequency: null` |
+| Append | Annually / Semi-annually / Quarterly | the value |
+| Append | *Use automatic schedule* / *Apply standard handling* | `nextReviewPeriodOverride` omitted |
+| Append | *Keep existing manual period* (only if one is stored) | that period, explicitly |
+| Append | *Reset to automatic schedule* (only if one is stored) | `null` |
+| Append | *Set period manually* | the chosen period |
+| Correction | any frequency / schedule choice | always explicit: `null` or a value for both fields; unchanged correction is not sent |
+| Both | no optional reporting period chosen | `reportingPeriod` omitted |
+
+### Formatting examples
+
+`2026-12-13` → `13.12.2026` (de-DE), `12/13/2026` (en-US), unchanged in UTC±14 / UTC−11 (unit and E2E tests); `FY2027`, `Q3 FY2026`, `H1 FY2026`, stored `Q4` stays `Q4 FY2025`; missing → `—`.
+
+### Preview scenarios covered (unit tests over the real shared lifecycle; E2E for the UI)
+
+First review; append that becomes current (anchor moves); backdated append (*Current thesis remains unchanged*); event-driven with unchanged frequency (*Regular review schedule remains unchanged*, or *Manual schedule remains unchanged* when an override is kept); event-driven with a changed frequency (nothing claimed preserved, override reset); earnings review resetting an override; explicit manual period (*Manual schedule*, earlier-than-automatic warning); correction that demotes the corrected review; invalid draft (no result).
+
+### Measured and inspected widths
+
+- Measured (Playwright geometry assertions): Table 1120, 1280, 1600 px (fit, column widths, marker placement, long names incl. `HEXA-B.ST`); Cards 375, 768, 900 px (no overflow); drawer form 375, 768, 900, 1280 px (no page or body overflow, first and last fields reachable, action bar not covering the last field, one/two-column behaviour).
+- Screenshots actually viewed: Table at 1120 px (long names), Cards at 375 px, drawer read mode at 768 and 1280 px, drawer form top/bottom at 375 and 1280 px with a validation error, long text and a manual period, and the add-first-review schedule section at 375 and 1280 px. Two defects found this way (action bar letting content show beneath it; header wrapping Close below the status at 375 px) were fixed. 900 px and 1600 px were measured only; no real-device or screen-reader verification was performed.
+
+### Accessibility checks performed
+
+Automated (Playwright): accessible names of the dialog (*Research · AAPL*) and of the markers, visible focus outline on the marker, radio groups named and marked `aria-invalid` as a group with focus on the first option, per-control `aria-invalid`, focus order inside the modal dialog, focus restoration, touch tap flow. Not performed: screen-reader testing, real-device touch.
+
+### Verification (all executed)
+
+| Command | Result |
+| --- | --- |
+| `npm run test` | 75 files, 1,918 tests passed |
+| `npm run test:integration` | 14 files, 95 tests passed (the existing logged uncaught-exception line comes from the deliberate store-failure tests) |
+| `npm run check` | 0 errors, 0 warnings |
+| `npm run lint` | passed |
+| `npm run build` | succeeded |
+| `npm run test:e2e` | final run: 580 tests, 457 passed, 123 skipped (project-specific skips), 0 failed |
+
+### Intermittent failures (not resolved)
+
+Across four full E2E runs with the new spec file, two runs had failures in `watchlist-sorting.spec.ts` (run 1: tests at lines 183 and 211; run 2: line 170), always a sort state that did not reflect the preceding clicks (`aria-sort` `none`/`ascending` instead of `descending`/`ascending`); the third and fourth runs were green. The same file passed 9 of 9 isolated runs with `--workers=8 --repeat-each=3` and every run of the unchanged baseline (2 full runs), and 3 full runs without the new `research-review-form` tests were green. The failing tests do not call `waitForResearchSettled` after `page.goto`. **Diagnosis status: not diagnosed.** The correlation is with the extra parallel load of the new spec; a click-before-hydration race is a hypothesis, and an attempt to reproduce it on the baseline by delaying the client bundle did not fail. No timeout or retry was changed. This is added to the TASK-057 E2E investigation.
+
+### Decisions made without explicit guidance
+
+1. Table name truncates on one line with the full name as a `title` tooltip (a two-line clamp left the marker detached from the end of the second line).
+2. Native `title` tooltip is kept (a custom tooltip would be clipped by the table cell's overflow); touch users get the same information in the drawer.
+3. Savings Amount is no longer shown in the drawer's Valuation strip (the specification lists Price, Target Price and Distance).
+4. The year list is a native `<select>` with the nearby window first (anchor +2 down to −4) followed by *Earlier years* and *Later years* groups; nothing is pre-selected. Later reviews centre on `max(last relevant fiscal year, current calendar year)`.
+5. Schedule source is a radio group (the specification allows "an equivalent simple control"); *Keep existing manual period* and *Reset to automatic schedule* appear only when a manual period is stored. An explicit "clear" on an append without a stored manual period is not offered (it is equivalent to omission there) but remains representable if a draft already holds it.
+6. Leaving the manual period restores its fields to their starting state so toggling leaves no stray change.
+7. *Not scheduled* explains the missing input (no frequency / no earnings review / limit) rather than a date.
+8. The save confirmation is a compact status line; the workspace's `dismissFeedback` remains but the drawer no longer offers a Dismiss button.
+
+### Divergences and remaining limitations
+
+No divergence from the approved UX concept. Limitations: the fiscal-year suggestion cannot know a company's fiscal calendar (by design); a native `<select>` of 201 years is long on touch devices (type-ahead and the nearby window mitigate it); the marker tooltip is a native `title`, unavailable on touch screens; the intermittent sorting failures above are unresolved.

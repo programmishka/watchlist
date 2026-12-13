@@ -69,9 +69,20 @@ async function fillValidReview(
 	overrides: { thesis?: string; date?: string } = {}
 ) {
 	await dialog.getByLabel('Review date').fill(overrides.date ?? '2026-12-10');
-	await dialog.locator('#rf-fiscalYear').fill('2026');
+	await dialog.locator('#rf-fiscalYear').selectOption('2026');
 	await dialog.locator('#rf-period').selectOption('Q4');
-	await dialog.getByLabel('Thesis status').selectOption(overrides.thesis ?? 'AT_RISK');
+	await thesisOption(dialog, overrides.thesis ?? 'AT_RISK').check();
+}
+
+const THESIS_LABELS: Record<string, string> = {
+	INTACT: 'Intact',
+	UNDER_OBSERVATION: 'Under observation',
+	AT_RISK: 'At risk'
+};
+
+/** A thesis radio option by its stored value. */
+function thesisOption(dialog: Locator, thesis: string): Locator {
+	return dialog.getByRole('radio', { name: THESIS_LABELS[thesis], exact: true });
 }
 
 const assessedAapl = (options: Parameters<typeof assessedDetailDto>[1] = {}) =>
@@ -147,13 +158,15 @@ test.describe('Research detail drawer', () => {
 		const dialog = await openDrawer(page, 'AAPL');
 
 		await expect(dialog.getByRole('heading', { name: 'Current review' })).toBeVisible();
-		await expect(dialog.getByTestId('research-thesis')).toContainText('Intact');
-		await expect(dialog.getByText('Q3 2026').first()).toBeVisible();
+		// The thesis is shown once, in the header.
+		await expect(dialog.getByTestId('research-header-status')).toContainText('Intact');
+		await expect(dialog.getByText('Intact')).toHaveCount(1);
+		await expect(dialog.getByText('Q3 FY2026').first()).toBeVisible();
 		await expect(dialog.getByText('Quarterly')).toBeVisible();
-		await expect(dialog.getByText('FY 2026 (Automatic)')).toBeVisible();
+		await expect(dialog.getByTestId('research-next-review')).toContainText('FY2026');
+		await expect(dialog.getByTestId('research-next-review')).toContainText('Automatic schedule');
 		// Valuation context is shown for orientation only.
-		await expect(dialog.getByRole('heading', { name: 'Valuation (read-only)' })).toBeVisible();
-		await expect(dialog.getByText('200.00 USD')).toBeVisible();
+		await expect(dialog.getByLabel('Valuation (read-only)')).toContainText('200.00 USD');
 		await expect(dialog.getByText('Apple Inc.')).toBeVisible();
 		// Nothing is interpreted as HTML and line breaks are preserved.
 		await expect(dialog.getByText('<img src=x onerror=alert(1)>')).toBeVisible();
@@ -211,9 +224,10 @@ test.describe('Research detail drawer', () => {
 		await expect(dialog.getByRole('button', { name: /history/i })).toHaveCount(0);
 		await dialog.getByRole('button', { name: 'Add review' }).click();
 		await expect(dialog.locator('form')).toHaveCount(1);
-		for (const id of ['rf-reviewedAt', 'rf-thesisStatus', 'rf-comment']) {
+		for (const id of ['rf-reviewedAt', 'rf-fiscalYear', 'rf-comment']) {
 			await expect(dialog.locator(`#${id}`)).toHaveCount(1);
 		}
+		await expect(dialog.getByRole('radiogroup', { name: 'Thesis status' })).toHaveCount(1);
 		await expect(page.locator('dialog')).toHaveCount(1);
 	});
 });
@@ -237,16 +251,16 @@ test.describe('Adding a review', () => {
 		await dialog.getByRole('button', { name: 'Add first review' }).click();
 		await expect(dialog.getByRole('heading', { name: 'Add first review' })).toBeVisible();
 		await expect(dialog.getByText('New review.')).toBeVisible();
-		await expect(dialog.getByText('Preview of the result')).toBeVisible();
+		await expect(dialog.getByText('Review outcome preview')).toBeVisible();
 		await fillValidReview(dialog);
 		await dialog.getByLabel('Monitoring focus').fill('Services margin');
 		// The preview is computed from the shared lifecycle and labelled non-authoritative.
 		await expect(dialog.getByText('Not authoritative')).toBeVisible();
-		await expect(dialog.getByText('At risk').last()).toBeVisible();
+		await expect(dialog.locator('[data-preview-row="thesis"]')).toContainText('At risk');
 		await dialog.getByRole('button', { name: 'Save review' }).click();
 
 		await expect(dialog.getByTestId('research-feedback')).toContainText('Review for AAPL saved.');
-		await expect(dialog.getByTestId('research-thesis')).toContainText('At risk');
+		await expect(dialog.getByTestId('research-header-status')).toContainText('At risk');
 		expect(calls.append).toHaveLength(1);
 		const body = calls.append[0].body;
 		expect(calls.append[0].symbol).toBe('AAPL');
@@ -282,16 +296,25 @@ test.describe('Adding a review', () => {
 		await expect(dialog.getByLabel('Review date')).toHaveValue(expected);
 	});
 
-	test('sends explicit nulls to clear the frequency and the manual period', async ({ page }) => {
+	test('sends explicit nulls to clear the frequency and reset an existing manual period', async ({
+		page
+	}) => {
 		const calls = await openApp(page, {
-			detail: (symbol) => assessedDetailDto(symbol),
+			detail: (symbol) =>
+				assessedDetailDto(symbol, {
+					review: { nextReviewPeriodOverride: { fiscalYear: 2028, period: 'H1' } },
+					summary: {
+						nextReviewPeriod: { fiscalYear: 2028, period: 'H1' },
+						nextReviewPeriodSource: 'override'
+					}
+				}),
 			append: () => mutationDto(assessedDetailDto('AAPL', { symbolRevision: 8 }))
 		});
 		const dialog = await openDrawer(page, 'AAPL');
 		await dialog.getByRole('button', { name: 'Add review' }).click();
 		await fillValidReview(dialog, { thesis: 'INTACT' });
-		await dialog.getByLabel('Review frequency').selectOption('NONE');
-		await dialog.locator('#rf-overrideChoice').selectOption('NONE');
+		await dialog.getByRole('radio', { name: 'No scheduled review' }).check();
+		await dialog.getByRole('radio', { name: 'Reset to automatic schedule' }).check();
 		await dialog.getByRole('button', { name: 'Save review' }).click();
 
 		await expect(dialog.getByTestId('research-feedback')).toBeVisible();
@@ -306,12 +329,12 @@ test.describe('Adding a review', () => {
 		await openApp(page, { detail: (symbol) => unassessedDetailDto(symbol) });
 		const dialog = await openDrawer(page, 'AAPL');
 		await dialog.getByRole('button', { name: 'Add first review' }).click();
-		await dialog.getByLabel('Thesis status').selectOption('AT_RISK');
+		await thesisOption(dialog, 'AT_RISK').check();
 
 		await expect(dialog.getByText('Suggested for At risk: Quarterly.')).toBeVisible();
-		await expect(dialog.getByLabel('Review frequency')).toHaveValue('INHERIT');
+		await expect(dialog.getByRole('radio', { name: 'Not set' })).toBeChecked();
 		await dialog.getByRole('button', { name: 'Use suggestion' }).click();
-		await expect(dialog.getByLabel('Review frequency')).toHaveValue('QUARTERLY');
+		await expect(dialog.getByRole('radio', { name: 'Quarterly' })).toBeChecked();
 	});
 
 	test('rejects invalid input without a request, explains each field and focuses the first one', async ({
@@ -371,7 +394,7 @@ test.describe('Adding a review', () => {
 		await expect(
 			dialog.getByText(/could not confirm whether your review was saved/i)
 		).toBeVisible();
-		await expect(dialog.getByLabel('Thesis status')).toBeDisabled();
+		await expect(thesisOption(dialog, 'AT_RISK')).toBeDisabled();
 		await dialog.getByRole('button', { name: 'Retry save' }).click();
 
 		await expect(dialog.getByTestId('research-feedback')).toContainText('already been saved');
@@ -439,7 +462,8 @@ test.describe('Correcting the current review', () => {
 		await expect(dialog.getByLabel('Comment')).toHaveValue(
 			'First line of the note.\nSecond line of the note.'
 		);
-		await expect(dialog.getByLabel('Review frequency')).toHaveValue('QUARTERLY');
+		await expect(dialog.getByRole('radio', { name: 'Quarterly' })).toBeChecked();
+		await expect(dialog.getByRole('radio', { name: 'Use automatic schedule' })).toBeChecked();
 		await expect(dialog.getByRole('button', { name: 'Save correction' })).toBeDisabled();
 		await expect(dialog.getByText('No changes to save')).toBeVisible();
 
@@ -468,7 +492,7 @@ test.describe('Correcting the current review', () => {
 		});
 		const dialog = await openDrawer(page, 'AAPL');
 		await dialog.getByRole('button', { name: 'Edit current review' }).click();
-		await dialog.getByLabel('Review frequency').selectOption('NONE');
+		await dialog.getByRole('radio', { name: 'No scheduled review' }).check();
 		await dialog.getByRole('button', { name: 'Save correction' }).click();
 
 		await expect(dialog.getByTestId('research-feedback')).toBeVisible();
@@ -600,7 +624,7 @@ test.describe('Responsive behaviour and Valuation independence', () => {
 		await expect(savingsValue(page, 'AAPL')).toContainText('500');
 
 		const dialog = await openDrawer(page, 'AAPL');
-		await expect(dialog.getByText('Savings Amount')).toBeVisible();
+		await expect(dialog.getByLabel('Valuation (read-only)')).toBeVisible();
 		await dialog.getByRole('button', { name: 'Add first review' }).click();
 		await fillValidReview(dialog);
 		await dialog.getByRole('button', { name: 'Save review' }).click();

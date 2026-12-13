@@ -3,9 +3,9 @@
 	import {
 		formatPriceWithCurrency,
 		formatSignedPercentage,
-		formatWholeEuro,
 		MISSING_VALUE_PLACEHOLDER
 	} from '$lib/client/format';
+	import { distanceStateFor } from '$lib/client/distancePresentation';
 	import type { ReviewFormValues } from '$lib/client/researchDraft';
 	import {
 		presentIndicator,
@@ -14,6 +14,7 @@
 		type ResearchValuationContext
 	} from '$lib/client/researchPresentation';
 	import type { ResearchDrawerState, ResearchFormView } from '$lib/client/researchWorkspace.svelte';
+	import ResearchGlyph from '$lib/components/ResearchGlyph.svelte';
 	import ResearchReviewDetails from '$lib/components/ResearchReviewDetails.svelte';
 	import ResearchReviewForm from '$lib/components/ResearchReviewForm.svelte';
 
@@ -35,7 +36,6 @@
 		onRetrySave: () => void;
 		onAbandonSave: () => void;
 		onRebase: () => void;
-		onDismissFeedback: () => void;
 	}
 
 	let {
@@ -52,8 +52,7 @@
 		onCancelForm,
 		onRetrySave,
 		onAbandonSave,
-		onRebase,
-		onDismissFeedback
+		onRebase
 	}: Props = $props();
 
 	let dialog: HTMLDialogElement | undefined = $state();
@@ -67,7 +66,8 @@
 				? { kind: 'assessed', summary: detail.summary }
 				: { kind: 'not-assessed' }
 	);
-	let headerLabel = $derived(presentIndicator(headerState).label);
+	let headerPresentation = $derived(presentIndicator(headerState));
+	let distanceState = $derived(distanceStateFor(valuation?.distanceToTarget));
 	let reloading = $derived(drawer.detailStatus === 'loading' && detail !== undefined);
 
 	// ---- Native modal dialog mechanics (transient and local to this component) ----
@@ -130,13 +130,21 @@
 		<header class="panel-header">
 			<div class="titles">
 				<h2 id="research-drawer-title" tabindex="-1" bind:this={heading}>
-					Research · <span class="symbol">{drawer.storedSymbol}</span>
+					<span class="sr-only">Research · </span><span class="symbol">{drawer.storedSymbol}</span>
 				</h2>
 				{#if valuation?.name}
 					<p class="company">{valuation.name}</p>
 				{/if}
-				<p class="state" data-testid="research-header-status">{headerLabel}</p>
 			</div>
+			<!-- The one status of the stock: glyph and words, never colour alone. -->
+			<p
+				class="state glyph-{headerPresentation.glyph}"
+				data-testid="research-header-status"
+				title={headerPresentation.tooltip}
+			>
+				<ResearchGlyph glyph={headerPresentation.glyph} size={18} />
+				<span>{headerPresentation.label}</span>
+			</p>
 			<button
 				type="button"
 				class="btn btn-compact close"
@@ -156,40 +164,44 @@
 
 		<div class="panel-body">
 			{#if valuation}
-				<section class="valuation" aria-labelledby="research-valuation-heading">
-					<h3 id="research-valuation-heading">Valuation (read-only)</h3>
-					<dl>
-						<div>
-							<dt>Price</dt>
-							<dd>{formatPriceWithCurrency(valuation.price, valuation.currency)}</dd>
-						</div>
-						<div>
-							<dt>Target Price</dt>
-							<dd>
-								{valuation.targetPrice === undefined
-									? MISSING_VALUE_PLACEHOLDER
-									: formatPriceWithCurrency(valuation.targetPrice, valuation.currency)}
-							</dd>
-						</div>
-						<div>
-							<dt>Distance</dt>
-							<dd>{formatSignedPercentage(valuation.distanceToTarget)}</dd>
-						</div>
-						{#if valuation.savingsAmount !== undefined}
-							<div>
-								<dt>Savings Amount</dt>
-								<dd>{formatWholeEuro(valuation.savingsAmount)}</dd>
-							</div>
-						{/if}
-					</dl>
-				</section>
+				<!-- Read-only orientation from the loaded Watchlist row; never editable here. -->
+				<dl class="valuation" aria-label="Valuation (read-only)">
+					<div>
+						<dt>Price</dt>
+						<dd>{formatPriceWithCurrency(valuation.price, valuation.currency)}</dd>
+					</div>
+					<div>
+						<dt>Target Price</dt>
+						<dd>
+							{valuation.targetPrice === undefined
+								? MISSING_VALUE_PLACEHOLDER
+								: formatPriceWithCurrency(valuation.targetPrice, valuation.currency)}
+						</dd>
+					</div>
+					<div>
+						<dt>Distance</dt>
+						<dd class="distance-{distanceState}">
+							{formatSignedPercentage(valuation.distanceToTarget)}
+						</dd>
+					</div>
+				</dl>
 			{/if}
 
+			<!-- A compact, polite confirmation; it clears when the next review is started. -->
 			{#if drawer.feedback}
-				<div class="feedback" role="status" data-testid="research-feedback">
-					<p>{drawer.feedback.message}</p>
-					<button type="button" class="btn btn-compact" onclick={onDismissFeedback}>Dismiss</button>
-				</div>
+				<p class="feedback" role="status" data-testid="research-feedback">
+					<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+						<path
+							d="M3.5 8.4l3 3 6-6.4"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.8"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+						/>
+					</svg>
+					<span>{drawer.feedback.message}</span>
+				</p>
 			{/if}
 
 			{#if drawer.detailStatus === 'unavailable' && detail === undefined}
@@ -221,7 +233,10 @@
 				{:else}
 					<section class="not-assessed" aria-labelledby="research-not-assessed-heading">
 						<h3 id="research-not-assessed-heading">Not assessed</h3>
-						<p>No review has been recorded for {drawer.symbol} yet.</p>
+						<p>
+							No review has been recorded for {drawer.symbol} yet. Add the first review to document the
+							thesis and start a review schedule.
+						</p>
 					</section>
 				{/if}
 
@@ -294,22 +309,28 @@
 		box-shadow: -8px 0 24px rgb(0 0 0 / 0.18);
 	}
 
+	/* One compact row: symbol and company, the status, then Close. On a phone the status
+	   moves to its own line so Close always stays in the top-right corner. */
 	.panel-header {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: 0.75rem;
-		padding: 0.9rem 1rem 0.7rem;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto auto;
+		align-items: center;
+		gap: 0.4rem 0.75rem;
+		padding: 0.6rem 0.75rem 0.6rem 1rem;
 		border-bottom: 1px solid var(--color-border-subtle);
 	}
 
 	.titles {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0 0.6rem;
 		min-width: 0;
 	}
 
 	h2 {
 		margin: 0;
-		font-size: 1.2rem;
+		font-size: 1.25rem;
 		overflow-wrap: anywhere;
 	}
 
@@ -323,14 +344,34 @@
 	}
 
 	.company {
-		margin: 0.1rem 0 0;
+		margin: 0;
+		min-width: 0;
 		color: var(--color-text-muted);
 		overflow-wrap: anywhere;
 	}
 
 	.state {
-		margin: 0.15rem 0 0;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		margin: 0;
+		padding: 0.2rem 0.6rem;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: 999px;
+		color: var(--color-thesis-muted);
 		font-weight: 600;
+	}
+
+	.state.glyph-intact {
+		color: var(--color-thesis-intact);
+	}
+
+	.state.glyph-observation {
+		color: var(--color-thesis-observation);
+	}
+
+	.state.glyph-risk {
+		color: var(--color-thesis-risk);
 	}
 
 	.close {
@@ -350,28 +391,31 @@
 		overflow-x: hidden;
 	}
 
-	.valuation h3,
 	.not-assessed h3 {
 		margin: 0 0 0.4rem;
 		font-size: 1rem;
 	}
 
+	.not-assessed p {
+		margin: 0;
+	}
+
+	/* Price, Target Price and Distance as one quiet strip that wraps on a narrow panel. */
 	.valuation {
-		padding: 0.6rem 0.8rem;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem 1.75rem;
+		margin: 0;
+		padding: 0.45rem 0.8rem;
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius);
 		background: #fafbfc;
 	}
 
-	.valuation dl {
+	.valuation > div {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 0.4rem 1.5rem;
-		margin: 0;
-	}
-
-	.valuation dl > div {
-		display: grid;
+		align-items: baseline;
+		gap: 0.4rem;
 	}
 
 	.valuation dt {
@@ -384,24 +428,25 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.not-assessed p {
-		margin: 0;
+	.valuation .distance-favorable {
+		color: var(--color-distance-favorable);
+	}
+
+	.valuation .distance-unfavorable {
+		color: var(--color-distance-unfavorable);
 	}
 
 	.feedback {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: 0.75rem;
-		padding: 0.6rem 0.8rem;
-		border: 1px solid var(--color-border);
-		border-left: 3px solid var(--color-thesis-intact);
-		border-radius: var(--radius);
-		background: #f4faf9;
+		gap: 0.45rem;
+		margin: 0;
+		color: var(--color-thesis-intact);
+		font-weight: 600;
 	}
 
-	.feedback p {
-		margin: 0;
+	.feedback svg {
+		flex: 0 0 auto;
 	}
 
 	.unavailable {
@@ -426,6 +471,18 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.6rem;
+	}
+
+	@media (max-width: 30rem) {
+		.panel-header {
+			grid-template-columns: minmax(0, 1fr) auto;
+		}
+
+		.state {
+			grid-row: 2;
+			grid-column: 1 / -1;
+			justify-self: start;
+		}
 	}
 
 	@media (max-width: 47.99rem) {

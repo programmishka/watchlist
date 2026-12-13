@@ -4,7 +4,7 @@ import {
 	previewCurrentReviewCorrection,
 	previewFirstReview
 } from '../shared/researchPreview';
-import { buildPlanPreview } from './researchPlanPreview';
+import { buildPlanPreview, previewHighlights, type PlanPreviewView } from './researchPlanPreview';
 import {
 	newReviewValues,
 	parseReviewForm,
@@ -184,5 +184,169 @@ describe('buildPlanPreview', () => {
 			'edit'
 		);
 		expect(buildPlanPreview(unassessedDetail('AAPL'), correction)).toEqual({ kind: 'none' });
+	});
+});
+
+describe('previewHighlights (what the preview tells the user)', () => {
+	const MANUAL = { fiscalYear: 2028, period: 'H1' } as const;
+
+	function highlightsFor(
+		detail: ReturnType<typeof assessedDetail> | ReturnType<typeof unassessedDetail>,
+		values: ReviewFormValues,
+		mode: 'append' | 'edit' = 'append'
+	) {
+		const parsed = parseReviewForm(values, mode);
+		if (!parsed.ok) throw new Error('invalid draft');
+		const view: PlanPreviewView = buildPlanPreview(detail, parsed);
+		if (view.kind !== 'ready') throw new Error('no preview');
+		return {
+			view,
+			...previewHighlights(view, { mode, eventDriven: values.reviewType === 'EVENT_DRIVEN' })
+		};
+	}
+
+	const rowKeys = (rows: readonly { key: string }[]) => rows.map((row) => row.key);
+
+	it('reports a first review through its resulting thesis, frequency and earnings period', () => {
+		const { rows, notes } = highlightsFor(unassessedDetail('AAPL'), appendValues());
+		expect(rowKeys(rows)).toEqual(['thesis', 'frequency', 'anchor']);
+		expect(rows[1]).toMatchObject({ value: 'Quarterly' });
+		expect(rows[2]).toMatchObject({ value: 'Q4 FY2026' });
+		expect(notes).toEqual([]);
+	});
+
+	it('says the thesis stays unchanged for a non-current backdated review, and only then', () => {
+		const detail = assessedDetail('AAPL');
+		const backdated = highlightsFor(
+			detail,
+			appendValues({
+				reviewedAt: '2025-01-01',
+				fiscalYear: '2025',
+				period: 'Q1',
+				thesisStatus: 'AT_RISK'
+			})
+		);
+		expect(backdated.view).toMatchObject({ becomesCurrent: false });
+		expect(backdated.notes.join(' ')).toContain('Current thesis remains unchanged');
+		expect(backdated.rows[0]).toMatchObject({ key: 'thesis', value: 'Intact' });
+		expect(backdated.rows[0]).not.toHaveProperty('detail');
+
+		const current = highlightsFor(detail, appendValues());
+		expect(current.notes.join(' ')).not.toContain('Current thesis remains unchanged');
+		expect(current.rows[0]).toMatchObject({ value: 'At risk', detail: 'was Intact' });
+	});
+
+	it('preserves the regular schedule only when an event-driven review actually does', () => {
+		const detail = assessedDetail('AAPL');
+		const kept = highlightsFor(
+			detail,
+			appendValues({ reviewType: 'EVENT_DRIVEN', fiscalYear: '', period: '', frequency: 'INHERIT' })
+		);
+		expect(kept.view).toMatchObject({ becomesCurrent: true, scheduleUnchanged: true });
+		expect(kept.notes).toContain('Regular review schedule remains unchanged.');
+
+		// A different frequency changes the schedule, so nothing is claimed to be preserved.
+		const changed = highlightsFor(
+			detail,
+			appendValues({
+				reviewType: 'EVENT_DRIVEN',
+				fiscalYear: '',
+				period: '',
+				frequency: 'ANNUALLY'
+			})
+		);
+		expect(changed.view).toMatchObject({ scheduleUnchanged: false });
+		expect(changed.notes.join(' ')).not.toContain('remains unchanged');
+		expect(rowKeys(changed.rows)).toContain('frequency');
+	});
+
+	it('keeps an existing manual period for an event-driven review with an unchanged frequency', () => {
+		const detail = assessedDetail('AAPL', {
+			review: { nextReviewPeriodOverride: MANUAL },
+			summary: {
+				nextReviewPeriod: MANUAL,
+				nextReviewPeriodSource: 'override'
+			}
+		});
+		const kept = highlightsFor(
+			detail,
+			appendValues({ reviewType: 'EVENT_DRIVEN', fiscalYear: '', period: '', frequency: 'INHERIT' })
+		);
+		expect(kept.view).toMatchObject({
+			scheduleUnchanged: true,
+			after: { nextReviewPeriodSource: 'override' }
+		});
+		expect(kept.notes).toContain('Manual schedule remains unchanged.');
+		expect(rowKeys(kept.rows)).not.toContain('manual');
+	});
+
+	it('shows the reset of a manual period by an earnings review or a changed frequency', () => {
+		const detail = assessedDetail('AAPL', {
+			review: { nextReviewPeriodOverride: MANUAL },
+			summary: {
+				nextReviewPeriod: MANUAL,
+				nextReviewPeriodSource: 'override'
+			}
+		});
+		const earnings = highlightsFor(detail, appendValues({ frequency: 'INHERIT' }));
+		expect(earnings.rows.find((row) => row.key === 'manual')).toMatchObject({
+			value: 'Reset',
+			detail: 'was H1 FY2028'
+		});
+		const frequency = highlightsFor(
+			detail,
+			appendValues({
+				reviewType: 'EVENT_DRIVEN',
+				fiscalYear: '',
+				period: '',
+				frequency: 'ANNUALLY'
+			})
+		);
+		expect(frequency.rows.find((row) => row.key === 'manual')).toMatchObject({ value: 'Reset' });
+		expect(frequency.notes.join(' ')).not.toContain('remains unchanged');
+	});
+
+	it('an explicit manual period wins and is described as the manual schedule', () => {
+		const { view, rows, notes } = highlightsFor(
+			assessedDetail('AAPL'),
+			appendValues({ overrideChoice: 'SET', overrideFiscalYear: '2029', overridePeriod: 'FY' })
+		);
+		expect(view).toMatchObject({ after: { nextReviewPeriodSource: 'override' } });
+		expect(rows.find((row) => row.key === 'manual')).toMatchObject({ value: 'FY2029' });
+		expect(notes).toContain('Manual schedule: the manual period replaces the automatic one.');
+	});
+
+	it('lists an anchor that moves with where it moves from', () => {
+		const { rows } = highlightsFor(assessedDetail('AAPL'), appendValues());
+		expect(rows.find((row) => row.key === 'anchor')).toMatchObject({
+			value: 'Q4 FY2026',
+			detail: 'moves from Q3 FY2026'
+		});
+	});
+
+	it('explains an event-driven review that leaves the earnings period alone', () => {
+		const { notes } = highlightsFor(
+			assessedDetail('AAPL'),
+			appendValues({ reviewType: 'EVENT_DRIVEN', fiscalYear: '2027', period: 'Q4' })
+		);
+		expect(notes.join(' ')).toContain('does not move it');
+	});
+
+	it('explains a correction that demotes the corrected review', () => {
+		const detail = assessedDetail('AAPL', {
+			alternativeCurrent: {
+				id: 'older',
+				createdAt: '2026-06-01T00:00:00.000Z',
+				reviewedAt: '2026-05-01',
+				reviewType: 'EARNINGS',
+				reportingPeriod: { fiscalYear: 2026, period: 'Q1' },
+				thesisStatus: 'AT_RISK',
+				reviewFrequency: 'QUARTERLY'
+			}
+		});
+		const values = { ...reviewValuesFromReview(detail.currentReview), reviewedAt: '2025-01-01' };
+		const { view, notes } = highlightsFor(detail, values, 'edit');
+		expect(view).toMatchObject({ demotesCorrectedReview: true });
+		expect(notes.join(' ')).toContain('no longer the current review');
 	});
 });

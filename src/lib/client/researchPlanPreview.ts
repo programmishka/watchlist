@@ -9,7 +9,11 @@ import {
 } from '../shared/researchPreview';
 import { compareOverrideToAutomatic, nextAutomaticReviewPeriod } from '../shared/researchSchedule';
 import type { ParsedReviewForm } from './researchDraft';
-import { formatFiscalPeriod } from './researchPresentation';
+import {
+	formatFiscalPeriod,
+	formatReviewFrequency,
+	THESIS_STATUS_LABELS
+} from './researchPresentation';
 
 /**
  * View model of the non-authoritative pre-save preview (TASK-051 §7).
@@ -35,6 +39,13 @@ export type PlanPreviewView =
 			/** Correction only: the corrected review stops being the current review. */
 			readonly demotesCorrectedReview: boolean;
 			readonly anchorChange: 'unchanged' | 'moves' | 'new';
+			/**
+			 * The live plan after the review equals the one before: the same
+			 * frequency, next review period and source. Compared on the shared
+			 * lifecycle's results, so it is only `true` when the schedule is
+			 * genuinely preserved (never assumed from the review type).
+			 */
+			readonly scheduleUnchanged: boolean;
 			readonly overrideWarning?: string;
 	  };
 
@@ -100,6 +111,7 @@ export function buildPlanPreview(
 			becomesCurrent: true,
 			demotesCorrectedReview: false,
 			anchorChange: result.value.lastReviewedEarningsPeriod === undefined ? 'unchanged' : 'new',
+			scheduleUnchanged: false,
 			overrideWarning: overrideWarningFor(result.value)
 		};
 	}
@@ -139,7 +151,124 @@ export function buildPlanPreview(
 		becomesCurrent,
 		demotesCorrectedReview: parsed.mode === 'edit' && !becomesCurrent,
 		anchorChange,
+		scheduleUnchanged:
+			before.reviewFrequency === after.reviewFrequency &&
+			before.nextReviewPeriodSource === after.nextReviewPeriodSource &&
+			samePeriod(before.nextReviewPeriod, after.nextReviewPeriod),
 		// A backdated append or a demoted correction does not decide the live plan.
 		overrideWarning: becomesCurrent ? overrideWarningFor(after) : undefined
 	};
+}
+
+// ---------------------------------------------------------------------------
+// What the preview tells the user (presentation of the shared result)
+// ---------------------------------------------------------------------------
+
+export interface PreviewRow {
+	readonly key: 'thesis' | 'frequency' | 'anchor' | 'manual';
+	readonly label: string;
+	readonly value: string;
+	/** What it was or where it comes from, when that is part of the consequence. */
+	readonly detail?: string;
+}
+
+export interface PreviewHighlights {
+	readonly rows: readonly PreviewRow[];
+	/** Explanations that the actual preview result supports; never a generic rule. */
+	readonly notes: readonly string[];
+}
+
+/**
+ * Chooses what a `ready` preview shows beyond the next review period (which the
+ * schedule section presents): the resulting thesis, and frequency, latest
+ * reviewed earnings period and manual period only where they change. Every note
+ * is derived from the compared results, so nothing is claimed that the shared
+ * lifecycle did not produce.
+ */
+export function previewHighlights(
+	preview: Extract<PlanPreviewView, { kind: 'ready' }>,
+	context: { readonly mode: 'append' | 'edit'; readonly eventDriven: boolean }
+): PreviewHighlights {
+	const { before, after } = preview;
+	const rows: PreviewRow[] = [];
+	const notes: string[] = [];
+
+	rows.push({
+		key: 'thesis',
+		label: 'Current thesis',
+		value: THESIS_STATUS_LABELS[after.thesisStatus],
+		...(before !== undefined &&
+			before.thesisStatus !== after.thesisStatus && {
+				detail: `was ${THESIS_STATUS_LABELS[before.thesisStatus]}`
+			})
+	});
+
+	if (before === undefined || before.reviewFrequency !== after.reviewFrequency) {
+		rows.push({
+			key: 'frequency',
+			label: 'Review frequency',
+			value: formatReviewFrequency(after.reviewFrequency),
+			...(before !== undefined && {
+				detail: `was ${formatReviewFrequency(before.reviewFrequency)}`
+			})
+		});
+	}
+
+	if (preview.anchorChange !== 'unchanged') {
+		rows.push({
+			key: 'anchor',
+			label: 'Latest reviewed earnings period',
+			value: formatFiscalPeriod(after.lastReviewedEarningsPeriod),
+			...(preview.anchorChange === 'moves' &&
+				before !== undefined && {
+					detail: `moves from ${formatFiscalPeriod(before.lastReviewedEarningsPeriod)}`
+				})
+		});
+	}
+
+	const beforeManual =
+		before?.nextReviewPeriodSource === 'override' ? before.nextReviewPeriod : undefined;
+	const afterManual =
+		after.nextReviewPeriodSource === 'override' ? after.nextReviewPeriod : undefined;
+	if (!samePeriod(beforeManual, afterManual)) {
+		rows.push({
+			key: 'manual',
+			label: 'Manual period',
+			value: afterManual === undefined ? 'Reset' : formatFiscalPeriod(afterManual),
+			...(beforeManual !== undefined && { detail: `was ${formatFiscalPeriod(beforeManual)}` })
+		});
+	}
+
+	if (context.mode === 'append' && !preview.becomesCurrent) {
+		notes.push(
+			'Current thesis remains unchanged. This review is dated earlier than the current review, so it is added to the history only; the current review and schedule stay as they are.'
+		);
+	}
+	if (preview.demotesCorrectedReview) {
+		notes.push(
+			'After this correction the corrected review is no longer the current review; the previous review becomes current.'
+		);
+	}
+	if (context.eventDriven && preview.anchorChange === 'unchanged') {
+		notes.push(
+			'Latest reviewed earnings period is unchanged: an event-driven review does not move it.'
+		);
+	}
+	if (
+		before !== undefined &&
+		preview.becomesCurrent &&
+		context.eventDriven &&
+		preview.scheduleUnchanged
+	) {
+		notes.push(
+			afterManual === undefined
+				? 'Regular review schedule remains unchanged.'
+				: 'Manual schedule remains unchanged.'
+		);
+	}
+	if (afterManual !== undefined && !samePeriod(beforeManual, afterManual)) {
+		notes.push('Manual schedule: the manual period replaces the automatic one.');
+	}
+	// `preview.overrideWarning` is shown with the schedule it concerns, not here.
+	return { rows, notes };
 }

@@ -315,7 +315,6 @@
 		onRetrySave={research.retrySave}
 		onAbandonSave={research.abandonSave}
 		onRebase={research.rebaseDraft}
-		onDismissFeedback={research.dismissFeedback}
 	/>
 {/if}
 

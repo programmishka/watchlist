@@ -1,4 +1,5 @@
 import type { FiscalPeriod } from '../shared/fiscalPeriod';
+import { isValidReviewDate } from '../shared/researchValidation';
 import { parseStockSymbol } from '../shared/stockSymbol';
 import type { StockAllocationResponse, WatchlistStock } from './watchlistApi';
 import type {
@@ -36,20 +37,74 @@ export const REVIEW_TYPE_LABELS: Readonly<Record<ReviewType, string>> = {
 	EVENT_DRIVEN: 'Event-driven review'
 };
 
-/** Original stored label, never rewritten: `Q3 2026`, `H1 2026`, `FY 2025`. */
+/** Shown wherever a date, period or value is missing. Never a fabricated value. */
+export const MISSING_RESEARCH_VALUE = '—';
+
+/**
+ * User-facing fiscal period: `FY2027` for a full year, `Q3 FY2026` and
+ * `H1 FY2026` otherwise. The **reported** label is preserved: a stored `Q4` or
+ * `H2` is never shown as `FY`. Presentation only; scheduling output stays the
+ * domain's responsibility.
+ */
 export function formatFiscalPeriod(period: FiscalPeriod | undefined): string {
-	return period === undefined ? '—' : `${period.period} ${period.fiscalYear}`;
+	if (period === undefined) {
+		return MISSING_RESEARCH_VALUE;
+	}
+	return period.period === 'FY'
+		? `FY${period.fiscalYear}`
+		: `${period.period} FY${period.fiscalYear}`;
 }
 
-export function nextReviewSourceLabel(source: NextReviewPeriodSource | undefined): string {
-	switch (source) {
-		case 'automatic':
-			return 'Automatic';
-		case 'override':
-			return 'Manual override';
-		default:
-			return '—';
+/**
+ * Date-only review date in the browser's locale (`13.12.2026` in de-DE,
+ * `12/13/2026` in en-US). The validated `YYYY-MM-DD` is turned into a UTC
+ * instant and formatted in UTC, so no timezone can move the calendar day. A
+ * missing value is a dash; a malformed one is returned unchanged rather than
+ * guessed. Drafts, the API and storage keep `YYYY-MM-DD`.
+ */
+export function formatReviewDate(
+	value: string | undefined,
+	locale?: string | readonly string[]
+): string {
+	if (value === undefined) {
+		return MISSING_RESEARCH_VALUE;
 	}
+	if (!isValidReviewDate(value)) {
+		return value;
+	}
+	const [year, month, day] = value.split('-').map(Number);
+	return new Intl.DateTimeFormat(locale as string | string[] | undefined, {
+		timeZone: 'UTC',
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit'
+	}).format(new Date(Date.UTC(year, month - 1, day)));
+}
+
+/**
+ * How the next review period was established. `Not scheduled` means no period
+ * could be determined (no frequency, no earnings review yet, or the calendar
+ * limit); it is **never** a calendar due date and never "overdue".
+ */
+export type ScheduleKind = 'automatic' | 'manual' | 'not-scheduled';
+
+export function scheduleKindOf(source: NextReviewPeriodSource | undefined): ScheduleKind {
+	return source === 'override' ? 'manual' : source === 'automatic' ? 'automatic' : 'not-scheduled';
+}
+
+export const SCHEDULE_KIND_LABELS: Readonly<Record<ScheduleKind, string>> = {
+	automatic: 'Automatic schedule',
+	manual: 'Manual schedule',
+	'not-scheduled': 'Not scheduled'
+};
+
+export function nextReviewScheduleLabel(source: NextReviewPeriodSource | undefined): string {
+	return SCHEDULE_KIND_LABELS[scheduleKindOf(source)];
+}
+
+/** `Not set` for a review without a frequency (a wording, not a stored value). */
+export function formatReviewFrequency(frequency: ReviewFrequency | undefined): string {
+	return frequency === undefined ? 'Not set' : REVIEW_FREQUENCY_LABELS[frequency];
 }
 
 // ---------------------------------------------------------------------------
@@ -76,14 +131,28 @@ export interface ResearchIndicatorPresentation {
 	readonly label: string;
 	/** Selects the glyph shape; the shape is a non-colour cue. */
 	readonly glyph: ResearchIndicatorGlyph;
-	/** Longer native tooltip text. */
+	/** Longer description of the state. */
 	readonly description: string;
+	/** The complete native hover tooltip: the status with everything the Table cannot show. */
+	readonly tooltip: string;
 }
+
+type IndicatorBase = Omit<ResearchIndicatorPresentation, 'tooltip'>;
 
 const NOT_COVERED_DESCRIPTION =
 	'Research status is not loaded for this stock. Open details to check it.';
 
 export function presentIndicator(state: ResearchIndicatorState): ResearchIndicatorPresentation {
+	const base = describeIndicator(state);
+	// An assessed description already starts with the thesis; the other states
+	// name themselves first.
+	return {
+		...base,
+		tooltip: state.kind === 'assessed' ? base.description : `${base.label}. ${base.description}`
+	};
+}
+
+function describeIndicator(state: ResearchIndicatorState): IndicatorBase {
 	switch (state.kind) {
 		case 'loading':
 			return {
@@ -112,21 +181,22 @@ export function presentIndicator(state: ResearchIndicatorState): ResearchIndicat
 				description: 'No research review has been recorded for this stock.'
 			};
 		case 'assessed': {
-			const label = THESIS_STATUS_LABELS[state.summary.thesisStatus];
+			const { summary } = state;
+			const label = THESIS_STATUS_LABELS[summary.thesisStatus];
 			const next =
-				state.summary.nextReviewPeriod === undefined
-					? ''
-					: ` Next review: ${formatFiscalPeriod(state.summary.nextReviewPeriod)}.`;
+				summary.nextReviewPeriod === undefined
+					? ' Not scheduled.'
+					: ` Next review period: ${formatFiscalPeriod(summary.nextReviewPeriod)} (${nextReviewScheduleLabel(summary.nextReviewPeriodSource)}).`;
 			const glyph: ResearchIndicatorGlyph =
-				state.summary.thesisStatus === 'INTACT'
+				summary.thesisStatus === 'INTACT'
 					? 'intact'
-					: state.summary.thesisStatus === 'UNDER_OBSERVATION'
+					: summary.thesisStatus === 'UNDER_OBSERVATION'
 						? 'observation'
 						: 'risk';
 			return {
 				label,
 				glyph,
-				description: `Thesis: ${label}. Last review ${state.summary.lastFundamentalReviewDate}.${next}`
+				description: `Thesis: ${label}. Last review ${formatReviewDate(summary.lastFundamentalReviewDate)}.${next}`
 			};
 		}
 	}
@@ -250,3 +320,27 @@ export function valuationContextFor(
 		savingsAmount: allocationBySymbol?.get(stock.symbol)?.savingsAmount
 	};
 }
+
+/**
+ * Why no next review period exists, from the summary alone: a statement of the
+ * missing input, never a prediction and never an overdue notice.
+ */
+export function notScheduledReason(summary: ResearchSummary): string {
+	if (summary.reviewFrequency === undefined) {
+		return 'No review frequency is set.';
+	}
+	if (summary.lastReviewedEarningsPeriod === undefined) {
+		return 'No earnings review with a reporting period has been recorded yet.';
+	}
+	return 'No further period can be scheduled.';
+}
+
+/** The glyph a stored thesis status is drawn with (shared by the indicator, header and thesis options). */
+export function thesisGlyph(status: ThesisStatus): ResearchIndicatorGlyph {
+	return status === 'INTACT' ? 'intact' : status === 'UNDER_OBSERVATION' ? 'observation' : 'risk';
+}
+
+/** Option text of a fiscal period label; the stored label itself never changes. */
+export const FISCAL_PERIOD_OPTION_TEXT: Readonly<Record<string, string>> = {
+	FY: 'FY (full year)'
+};

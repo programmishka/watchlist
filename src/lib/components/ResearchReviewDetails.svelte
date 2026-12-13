@@ -2,12 +2,13 @@
 	import type { ResearchAssessedDetailDto } from '$lib/shared/researchApi';
 	import {
 		formatFiscalPeriod,
-		nextReviewSourceLabel,
-		presentIndicator,
-		REVIEW_FREQUENCY_LABELS,
+		formatReviewDate,
+		formatReviewFrequency,
+		nextReviewScheduleLabel,
+		notScheduledReason,
 		REVIEW_TYPE_LABELS,
 		safeHttpUrl,
-		THESIS_STATUS_LABELS
+		scheduleKindOf
 	} from '$lib/client/researchPresentation';
 
 	interface Props {
@@ -18,7 +19,7 @@
 
 	let summary = $derived(detail.summary);
 	let current = $derived(detail.currentReview);
-	let glyph = $derived(presentIndicator({ kind: 'assessed', summary }).glyph);
+	let schedule = $derived(scheduleKindOf(summary.nextReviewPeriodSource));
 	let sourceHref = $derived(safeHttpUrl(current.sourceUrl));
 </script>
 
@@ -26,127 +27,166 @@
 	Read-only, plain-text presentation of the authoritative detail. Comments keep
 	their line breaks through CSS only; nothing is interpreted as HTML and the
 	source URL is shown as text (a link only for http/https) and never fetched.
+	The thesis is shown once, in the drawer header.
 -->
 <section class="details" aria-labelledby="research-current-heading">
 	<h3 id="research-current-heading">Current review</h3>
 
-	<p class="thesis glyph-{glyph}" data-testid="research-thesis">
-		<span class="thesis-label">Thesis</span>
-		<strong>{THESIS_STATUS_LABELS[summary.thesisStatus]}</strong>
-	</p>
+	<div class="next schedule-{schedule}" data-testid="research-next-review">
+		<p class="next-label">Next review period</p>
+		{#if summary.nextReviewPeriod}
+			<p class="next-value">
+				<strong>{formatFiscalPeriod(summary.nextReviewPeriod)}</strong>
+				<span class="next-basis">{nextReviewScheduleLabel(summary.nextReviewPeriodSource)}</span>
+			</p>
+			<p class="next-note">A fiscal period, not a calendar due date.</p>
+		{:else}
+			<p class="next-value">
+				<strong>Not scheduled</strong>
+			</p>
+			<p class="next-note">{notScheduledReason(summary)}</p>
+		{/if}
+	</div>
 
-	<dl>
+	<dl class="facts">
 		<div>
-			<dt>Last fundamental review</dt>
-			<dd>{summary.lastFundamentalReviewDate}</dd>
+			<dt>Last review</dt>
+			<dd>{formatReviewDate(summary.lastFundamentalReviewDate)}</dd>
 		</div>
 		<div>
 			<dt>Review type</dt>
 			<dd>{REVIEW_TYPE_LABELS[current.reviewType]}</dd>
 		</div>
 		<div>
-			<dt>Reviewed reporting period</dt>
+			<dt>Reporting period</dt>
 			<dd>{formatFiscalPeriod(current.reportingPeriod)}</dd>
 		</div>
 		<div>
-			<dt>Earnings anchor</dt>
+			<dt>Review frequency</dt>
+			<dd>{formatReviewFrequency(summary.reviewFrequency)}</dd>
+		</div>
+		<div>
+			<dt>Latest reviewed earnings period</dt>
 			<dd>{formatFiscalPeriod(summary.lastReviewedEarningsPeriod)}</dd>
 		</div>
-		<div>
-			<dt>Review frequency</dt>
-			<dd>
-				{summary.reviewFrequency ? REVIEW_FREQUENCY_LABELS[summary.reviewFrequency] : 'Not set'}
-			</dd>
-		</div>
-		<div>
-			<dt>Next review period</dt>
-			<dd>
-				{formatFiscalPeriod(summary.nextReviewPeriod)}
-				{#if summary.nextReviewPeriodSource}
-					<span class="source">({nextReviewSourceLabel(summary.nextReviewPeriodSource)})</span>
-				{/if}
-			</dd>
-		</div>
-		{#if current.monitoringFocus}
-			<div>
-				<dt>Monitoring focus</dt>
-				<dd>{current.monitoringFocus}</dd>
-			</div>
-		{/if}
-		{#if current.comment}
-			<div>
-				<dt>Comment</dt>
-				<dd class="comment">{current.comment}</dd>
-			</div>
-		{/if}
-		{#if current.sourceUrl}
-			<div>
-				<dt>Source</dt>
-				<dd class="source-url">
-					{#if sourceHref}
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an external, validated http(s) address, not an application route -->
-						<a href={sourceHref} target="_blank" rel="noopener noreferrer nofollow"
-							>{current.sourceUrl}</a
-						>
-					{:else}
-						{current.sourceUrl}
-					{/if}
-				</dd>
-			</div>
-		{/if}
 		<div>
 			<dt>Reviews recorded</dt>
 			<dd>{summary.reviewCount}</dd>
 		</div>
 	</dl>
+
+	{#if current.monitoringFocus || current.comment || current.sourceUrl}
+		<dl class="notes">
+			{#if current.monitoringFocus}
+				<div>
+					<dt>Monitoring focus</dt>
+					<dd>{current.monitoringFocus}</dd>
+				</div>
+			{/if}
+			{#if current.comment}
+				<div>
+					<dt>Comment</dt>
+					<dd class="comment">{current.comment}</dd>
+				</div>
+			{/if}
+			{#if current.sourceUrl}
+				<div>
+					<dt>Source</dt>
+					<dd class="source-url">
+						{#if sourceHref}
+							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an external, validated http(s) address, not an application route -->
+							<a href={sourceHref} target="_blank" rel="noopener noreferrer nofollow"
+								>{current.sourceUrl}</a
+							>
+						{:else}
+							{current.sourceUrl}
+						{/if}
+					</dd>
+				</div>
+			{/if}
+		</dl>
+	{/if}
 </section>
 
 <style>
+	.details {
+		display: grid;
+		gap: 0.9rem;
+	}
+
 	.details h3 {
-		margin: 0 0 0.5rem;
+		margin: 0;
 		font-size: 1rem;
 	}
 
-	.thesis {
-		display: flex;
-		align-items: baseline;
-		gap: 0.5rem;
-		margin: 0 0 0.6rem;
-		font-size: 1.05rem;
+	/* The one thing the user comes here to learn: when this stock is next reviewed. */
+	.next {
+		padding: 0.65rem 0.85rem;
+		border: 1px solid var(--color-border);
+		border-left: 4px solid var(--color-thesis-intact);
+		border-radius: var(--radius);
+		background: #f6faf9;
 	}
 
-	.thesis-label {
+	.next.schedule-manual {
+		border-left-color: var(--color-thesis-observation);
+	}
+
+	.next.schedule-not-scheduled {
+		border-left-color: var(--color-thesis-muted);
+		background: #fafbfc;
+	}
+
+	.next p {
+		margin: 0;
+	}
+
+	.next-label {
 		color: var(--color-text-muted);
 		font-size: 0.85rem;
 	}
 
-	.glyph-intact strong {
-		color: var(--color-thesis-intact);
+	.next-value {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.2rem 0.6rem;
 	}
 
-	.glyph-observation strong {
-		color: var(--color-thesis-observation);
+	.next-value strong {
+		font-size: 1.35rem;
+		line-height: 1.3;
 	}
 
-	.glyph-risk strong {
-		color: var(--color-thesis-risk);
+	.next-basis {
+		font-weight: 600;
+	}
+
+	.next-note {
+		color: var(--color-text-muted);
+		font-size: 0.85rem;
 	}
 
 	dl {
-		display: grid;
-		gap: 0.45rem;
 		margin: 0;
 	}
 
-	dl > div {
+	.facts {
 		display: grid;
-		grid-template-columns: minmax(8.5rem, 11rem) minmax(0, 1fr);
-		gap: 0.75rem;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.6rem 1.25rem;
+	}
+
+	.notes {
+		display: grid;
+		gap: 0.6rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--color-border-subtle);
 	}
 
 	dt {
 		color: var(--color-text-muted);
-		font-size: 0.9rem;
+		font-size: 0.85rem;
 	}
 
 	dd {
@@ -154,19 +194,13 @@
 		overflow-wrap: anywhere;
 	}
 
-	.source {
-		color: var(--color-text-muted);
-		font-size: 0.9rem;
-	}
-
 	.comment {
 		white-space: pre-wrap;
 	}
 
 	@media (max-width: 30rem) {
-		dl > div {
+		.facts {
 			grid-template-columns: 1fr;
-			gap: 0.1rem;
 		}
 	}
 </style>
