@@ -5,6 +5,13 @@
 	import StockAddForm from '$lib/components/StockAddForm.svelte';
 	import InvestmentAllocationControls from '$lib/components/InvestmentAllocationControls.svelte';
 	import ResearchDetailDrawer from '$lib/components/ResearchDetailDrawer.svelte';
+	import WorkspaceViewSwitch, {
+		type WorkspaceView
+	} from '$lib/components/WorkspaceViewSwitch.svelte';
+	import ResearchDashboard from '$lib/components/ResearchDashboard.svelte';
+	import ResearchOverviewControls from '$lib/components/ResearchOverviewControls.svelte';
+	import ResearchOverviewPresentation from '$lib/components/ResearchOverviewPresentation.svelte';
+	import { overviewCountText } from '$lib/client/researchOverview';
 	import { MAX_COMPANY_NAME_FILTER_LENGTH } from '$lib/client/watchlistFilter';
 	import { MAX_WATCHLIST_NAME_LENGTH } from '$lib/shared/watchlistName';
 	import { WatchlistWorkspace } from '$lib/client/watchlistWorkspace.svelte';
@@ -49,6 +56,27 @@
 			untrack(() => research.syncMembership(activeMembership));
 		}
 	});
+
+	// The Valuation / Research view is page-level UI state: both views show the same active
+	// Watchlist, switching makes no request and mutates nothing, and the selected view survives a
+	// Watchlist change. Each workspace keeps its own filter and sort across a switch.
+	let view: WorkspaceView = $state('valuation');
+
+	// What the Research Overview is derived from: the authoritative membership with the company
+	// names it filters by. The overview itself is derived by the Research workspace from this and
+	// the summaries it already holds.
+	const overviewSource = $derived(
+		workspace.activeViewStatus === 'loaded' && workspace.activeView
+			? {
+					watchlistId: workspace.activeView.id,
+					stocks: workspace.activeView.stocks.map((stock) => ({
+						symbol: stock.symbol,
+						name: stock.name
+					}))
+				}
+			: undefined
+	);
+	const overview = $derived(overviewSource ? research.overviewFor(overviewSource) : undefined);
 
 	const drawerValuation = $derived(
 		research.drawer
@@ -179,13 +207,17 @@
 				Couldn't switch watchlist: {workspace.tabSwitchError.message}
 			</p>
 		{/if}
+
+		{#if workspace.watchlists.length > 0 && workspace.activeWatchlistId}
+			<WorkspaceViewSwitch value={view} onChange={(next) => (view = next)} />
+		{/if}
 	{/if}
 
 	{#if workspace.watchlists.length === 0}
 		<p class="status empty-state">No watchlist has been created yet.</p>
 	{:else}
 		<div class="content">
-			{#if workspace.activeWatchlistId}
+			{#if workspace.activeWatchlistId && view === 'valuation'}
 				<!--
 					Compact primary workspace toolbar (TASK-034 §21-38): stock
 					mutation, table presentation, and allocation form three logical
@@ -254,6 +286,45 @@
 				<p class="status status-error" role="alert">
 					{workspace.activeViewError?.message ?? 'Failed to load watchlist.'}
 				</p>
+			{:else if workspace.activeViewStatus === 'loaded' && workspace.activeView && view === 'research'}
+				{#if overview}
+					<ResearchDashboard
+						counts={overview.counts}
+						selected={overview.filters.statusFilter}
+						summaryStatus={overview.summaryStatus}
+						membershipTruncated={overview.membershipTruncated}
+						onToggle={research.toggleOverviewStatus}
+						onRetry={research.retrySummaries}
+					/>
+
+					{#if overview.counts.total === 0}
+						<p class="status empty-state">This watchlist is empty.</p>
+					{:else}
+						<ResearchOverviewControls
+							filters={overview.filters}
+							counts={overview.counts}
+							filtered={overview.filtered}
+							onNameFilter={research.setOverviewNameFilter}
+							onStatusFilter={research.setOverviewStatusFilter}
+							onClear={research.clearOverviewFilters}
+						/>
+
+						{#if overview.rows.length === 0}
+							<p class="status filtered-empty">No stocks match the current filters.</p>
+						{:else}
+							<ResearchOverviewPresentation
+								rows={overview.rows}
+								sort={overview.sort}
+								onSort={research.changeOverviewSort}
+								onOpenResearch={research.openDrawer}
+							/>
+						{/if}
+
+						<p class="count">
+							{overviewCountText(overview.counts.total, overview.rows.length, overview.filtered)}
+						</p>
+					{/if}
+				{/if}
 			{:else if workspace.activeViewStatus === 'loaded' && workspace.activeView}
 				{#each workspace.activeView.warnings as warning (warning.code)}
 					<p class="status status-warning" role="status">{warning.message}</p>

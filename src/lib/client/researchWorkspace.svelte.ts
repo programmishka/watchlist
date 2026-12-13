@@ -40,6 +40,25 @@ import {
 	type SymbolRecord
 } from './researchState';
 import { buildPlanPreview, type PlanPreviewView } from './researchPlanPreview';
+import {
+	buildOverviewRows,
+	countOverviewRows,
+	DEFAULT_RESEARCH_FILTERS,
+	DEFAULT_RESEARCH_SORT,
+	filterOverviewRows,
+	isResearchFilterActive,
+	sortOverviewRows,
+	toggleOverviewSort,
+	toggleStatusFilter,
+	type ResearchOverviewCounts,
+	type ResearchOverviewFilters,
+	type ResearchOverviewRow,
+	type ResearchOverviewSort,
+	type ResearchOverviewSortColumn,
+	type ResearchOverviewStock,
+	type ResearchStatusFilter,
+	type ResearchStatusKey
+} from './researchOverview';
 import { researchErrorMessage, type ResearchIndicatorState } from './researchPresentation';
 
 /**
@@ -84,6 +103,30 @@ export type DetailStatus = 'loading' | 'loaded' | 'unavailable';
 export interface ResearchMembership {
 	readonly watchlistId: string;
 	readonly symbols: readonly string[];
+}
+
+/**
+ * What the page hands the overview: the active Watchlist's authoritative
+ * membership with the company names it filters by (never filtered or sorted
+ * rows, never Valuation figures).
+ */
+export interface ResearchOverviewSource {
+	readonly watchlistId: string;
+	readonly stocks: readonly ResearchOverviewStock[];
+}
+
+/** Everything the Research Overview presents, derived from the membership and the existing summaries. */
+export interface ResearchOverviewView {
+	/** Counts of the complete membership; independent of the filters. */
+	readonly counts: ResearchOverviewCounts;
+	/** Filtered, then sorted rows. */
+	readonly rows: readonly ResearchOverviewRow[];
+	readonly filters: ResearchOverviewFilters;
+	readonly sort: ResearchOverviewSort;
+	readonly filtered: boolean;
+	/** The loading state of the summaries of this Watchlist. */
+	readonly summaryStatus: SummaryStatus;
+	readonly membershipTruncated: boolean;
 }
 
 export interface ResearchFeedback {
@@ -242,6 +285,14 @@ export class ResearchWorkspace {
 	private coverage = $state.raw<ReadonlyMap<string, CoverageEntry>>(emptyMap());
 	private records = $state.raw<ReadonlyMap<string, SymbolRecord>>(emptyMap());
 
+	// --- Overview filter and sort (UI state of the Research Overview) -------
+	// Scoped to the Watchlist they were set for: another Watchlist sees the defaults, and the
+	// next membership sync of a different Watchlist resets them (`syncMembership`).
+	overviewNameFilter = $state('');
+	overviewStatusFilter: ResearchStatusFilter = $state('all');
+	overviewSort: ResearchOverviewSort = $state(DEFAULT_RESEARCH_SORT);
+	private overviewScope: string | undefined = $state(undefined);
+
 	// --- Drawer, drafts and notices ---------------------------------------
 	drawer: ResearchDrawerState | undefined = $state.raw(undefined);
 	private drafts = $state.raw<ReadonlyMap<string, ResearchDraft>>(emptyMap());
@@ -390,6 +441,13 @@ export class ResearchWorkspace {
 		this.membership = membership;
 		this.consecutiveInvalidations = 0;
 
+		if (this.overviewScope !== membership.watchlistId) {
+			// A different Watchlist became active: its overview starts from the defaults. The
+			// selected view is the page's and is kept; the Valuation reset rules are untouched.
+			this.resetOverviewFilters();
+			this.overviewScope = membership.watchlistId;
+		}
+
 		if (membership.symbols.length === 0) {
 			// Nothing to show a status for: an empty Watchlist needs no request. Any
 			// in-flight request for an earlier membership is superseded.
@@ -426,6 +484,67 @@ export class ResearchWorkspace {
 		}
 		void this.requestSummaries(membership);
 	};
+
+	// =======================================================================
+	// Overview
+	// =======================================================================
+
+	/**
+	 * Derives the Research Overview of the shown Watchlist from its membership and
+	 * the summaries already held: no request, no per-row lookup. Filters and sort
+	 * that belong to another Watchlist are not applied (until the membership sync
+	 * resets them), so a Watchlist change never flashes the previous one's filter.
+	 */
+	overviewFor = (source: ResearchOverviewSource): ResearchOverviewView => {
+		const own = this.overviewScope === source.watchlistId;
+		const filters: ResearchOverviewFilters = own
+			? { nameFilter: this.overviewNameFilter, statusFilter: this.overviewStatusFilter }
+			: DEFAULT_RESEARCH_FILTERS;
+		const sort = own ? this.overviewSort : DEFAULT_RESEARCH_SORT;
+
+		const all = buildOverviewRows(source.stocks, (symbol) =>
+			this.indicatorFor(source.watchlistId, symbol)
+		);
+		const filtered = isResearchFilterActive(filters);
+		const scoped = this.summaryScope === source.watchlistId;
+		return {
+			counts: countOverviewRows(all),
+			rows: sortOverviewRows(filtered ? filterOverviewRows(all, filters) : all, sort),
+			filters,
+			sort,
+			filtered,
+			summaryStatus: scoped ? this.summaryStatus : 'loading',
+			membershipTruncated: scoped && this.membershipTruncated
+		};
+	};
+
+	setOverviewNameFilter = (value: string): void => {
+		this.overviewNameFilter = value;
+	};
+
+	setOverviewStatusFilter = (value: ResearchStatusFilter): void => {
+		this.overviewStatusFilter = value;
+	};
+
+	/** A dashboard tile: selects the status, or restores All statuses when it is already selected. */
+	toggleOverviewStatus = (status: ResearchStatusKey): void => {
+		this.overviewStatusFilter = toggleStatusFilter(this.overviewStatusFilter, status);
+	};
+
+	changeOverviewSort = (column: ResearchOverviewSortColumn): void => {
+		this.overviewSort = toggleOverviewSort(this.overviewSort, column);
+	};
+
+	/** Restores every row: clears the company filter and the status filter (the sort is kept). */
+	clearOverviewFilters = (): void => {
+		this.overviewNameFilter = DEFAULT_RESEARCH_FILTERS.nameFilter;
+		this.overviewStatusFilter = DEFAULT_RESEARCH_FILTERS.statusFilter;
+	};
+
+	private resetOverviewFilters(): void {
+		this.clearOverviewFilters();
+		this.overviewSort = DEFAULT_RESEARCH_SORT;
+	}
 
 	/** The compact Retry affordance after *Research unavailable*. */
 	retrySummaries = (): void => {

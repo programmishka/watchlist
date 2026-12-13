@@ -1,6 +1,6 @@
 # TASK-052 — Responsive Research Overview
 
-**Status:** Ready  
+**Status:** Done  
 **Target release:** 4.0.0  
 **Prerequisites:** TASK-051, its UX follow-up and fiscal-year preselection addendum are technically complete and accepted upon handover of this task.
 
@@ -127,3 +127,78 @@ Add proposed TASK-062 — E2E Reliability and Race Condition Investigation to do
 ## 13. Completion report
 
 Report files and responsibilities, actual DTO fields used, view and reset policies, dashboard counting rules, sorting order, measured breakpoint and width results, visual review (distinguish screenshots from numeric assertions), accessibility checks, request counts, tests and all intermittent failures, documentation changes, assumptions and deviations. Identify any acceptance criterion not met. Mark Done only after technical completion under CLAUDE.md; Product Owner acceptance remains separate. Stop before TASK-053. Leave changes in the working tree for manual review.
+
+## 14. Completion report
+
+Technical completion only; Product Owner acceptance is a separate step. Stopped before TASK-053. Nothing was staged, committed, pushed or deployed, and no remote resource was touched.
+
+### Files and responsibilities
+
+| File | Responsibility |
+| --- | --- |
+| `src/lib/client/researchOverview.ts` | Pure model: seven-state classification, row model, count reconciliation, filtering, semantic sorting, cell wording, measured breakpoint |
+| `src/lib/client/researchWorkspace.svelte.ts` (changed) | Overview filter and sort state, `overviewFor()` derivation, tile and dropdown actions, Watchlist-change reset |
+| `src/routes/+page.svelte` (changed) | Page-level view state and composition of the two workspaces |
+| `WorkspaceViewSwitch`, `ResearchDashboard`, `ResearchOverviewControls`, `ResearchOverviewPresentation`, `ResearchOverviewTable`, `ResearchOverviewCards` (`src/lib/components/`) | Presentation and interaction only |
+| `researchOverview.spec.ts`, `researchOverviewWorkspace.spec.ts`, `tests/e2e/research-overview.spec.ts` | New tests |
+| `ARCHITECTURE.md`, `README.md`, `docs/ROADMAP.md`, `docs/architecture/research-target-architecture.md`, `CLAUDE.md` | Documentation (see below) |
+
+No change to `WatchlistWorkspace`, the Valuation components, the API, storage, domain or shared modules.
+
+### DTO fields used
+
+Only the existing summary (`ResearchSummary`) through the workspace's `indicatorFor`: `thesisStatus`, `lastFundamentalReviewDate`, `lastReviewedEarningsPeriod`, `reviewFrequency`, `nextReviewPeriod`, `nextReviewPeriodSource`. Company names come from the loaded Watchlist rows. No field was missing; no detail or history request is made.
+
+### View and reset policy
+
+Valuation is the default. The view is page state, survives a Watchlist change and makes no request. Research company filter, status filter and sort reset to their defaults (Name ascending) when the membership sync sees another Watchlist ID (a successful change); a failed switch never reaches the sync and preserves everything. Filters are scoped to their Watchlist, so another Watchlist never renders with the previous filter. Valuation reset rules are untouched. The Research reset is the *proposed* policy of §3, implemented as proposed.
+
+### Counting and sorting
+
+Seven states, each stock counted once; confirmed + technical = membership (unit-tested, including truncation and failure). Counts always describe the whole membership. While no stock is confirmed the tiles show a dash instead of `0`. Sorting: semantic values, ties in membership order in both directions, missing values last in both directions. Thesis status At risk, Under observation, Intact, Not assessed, then technical states (last in both directions); frequency Quarterly, Semi-annually, Annually; fiscal periods by year then shared checkpoint (Q2/H1, Q4/H2/FY tie); Last review by `YYYY-MM-DD`.
+
+### Measured breakpoint
+
+The table needs 1024 px of container (64rem: columns of 53rem plus an 11rem Name floor) plus the 2rem page inset, so the Research breakpoint is **1056 px**. Scan with a long name: a first attempt (60rem, 7.5rem frequency column) clipped "Semi-annually" and left Name at 128 px, so it was widened. At 1052 px the container is 1020 px for a 1024 px table (overflow); at 1056 px it fits, Name 176 px. Valuation (1120 px) is unchanged. Numeric assertions (no page, container or tile overflow, correct presentation) at 375, 768, 900, 1055, 1056, 1120, 1280 and 1600 px, plus a crowded-data check (long names, 12 extra stocks, mixed states) at 375, 1055 and 1056 px and a clipped-cell check at 1056 px.
+
+### Visual review
+
+Screenshots at 375, 768, 1056 and 1280 px were captured with a temporary spec (removed); I **viewed** 375 and 1280 px (tiles, coverage line, table and card layout, ellipsised long name, dashes). The 768 and 1056 px captures were not opened; those widths are covered by the numeric assertions only.
+
+### Accessibility checks (asserted in E2E)
+
+Radio switch with programmatic checked state and arrow-key operation; visible focus on the segment (computed outline); tiles with `aria-pressed`, a check mark and accessible names containing the count; keyboard operation (Enter, Space) and focus ring; `aria-sort` on headers and the labelled Cards sort selector and direction button; every stock has a keyboard entry to the drawer with focus returned; one control per stock (the unmounted presentation adds none).
+
+### Requests
+
+E2E asserts: switching views, filtering, sorting, tile selection and resizing add no `/api/*` request; one summaries request per Watchlist; no detail request; an empty Watchlist makes none; a successful save updates the overview without a reload.
+
+### Tests
+
+New: 25 unit tests (`researchOverview.spec.ts`), 14 workspace tests with deferred promises for stale-response and save races (`researchOverviewWorkspace.spec.ts`), and 21 E2E specs run in the desktop and mobile projects (39 new passes, 3 project-specific skips).
+
+Final tree, each executed once: `npm run test` 1,966 passed (77 files); `npm run test:integration` 95 passed; `npm run test:e2e` 506 passed, 126 skipped, 0 failed (1.7 min); `npm run check` 0 errors; `npm run lint` clean; `npm run build` succeeded.
+
+### Failed and repeated runs (honest account)
+
+1. Full E2E before the new spec: 467 passed.
+2. Full E2E on the final tree: **4 failed** (`research-drawer.spec.ts:299`, `watchlist-management.spec.ts:369` desktop; `research-indicators.spec.ts:206`, `research-overview.spec.ts:337` mobile); 502 passed. Not traced at the time. The four, run again alone: 8 passed. Two repeats of the four spec files: one run with 1 failure (my Watchlist-transition spec), one clean.
+3. Targeted repeated runs of my own spec with traces (about 25 runs of 126 tests): roughly one run in three had one to three failures (for example a 30 s click timeout, "Execution context was destroyed", an unexpected second summaries request). **Every failing trace inspected shows a second `[vite] connecting…`, i.e. a page reload during the test.** Running the dev server with its log captured showed Vite broadcasting `page reload` for `.svelte-kit/generated/*` files mid-run (and for `playwright-report/*` at run end). A file poll found no changed file under `src/`, `tests/` or the repository root in that window, so what rewrites the generated files is **not identified**.
+4. Control: untouched specs (`research-indicators`, `research-drawer`, `watchlist-sorting`), 246 tests per run, two runs with traces: all passed, no reload in any trace. This does not prove the other specs are immune, and it does not prove my spec is the trigger; I do **not** claim the failures in (2) for untouched specs are pre-existing.
+5. Final full E2E run (after the CLAUDE.md verification-efficiency policy took effect): green.
+
+The failure mode is also described in the TASK-051 follow-up record (§14, first run after a source edit). The evidence is recorded for **TASK-062** in `docs/ROADMAP.md`. No timeout, retry or assertion was changed to obtain a green run. I consider this an unresolved test-infrastructure risk, not a known product regression: the app has no reload path and the failures coincide with Vite reloads, but this is inference from traces and the dev-server log.
+
+### Documentation changes
+
+`ARCHITECTURE.md` (§1.2, §10.1, §10.6 new *Research Overview* subsection, §16, intro), `README.md`, the Research target design (status only), `docs/ROADMAP.md` (TASK-051 follow-up acceptance recorded, TASK-052 Done, proposed TASK-062 added after TASK-053 with the carried-forward failures and the evidence above; other items and decision states untouched except TASK-057's dependency list) and `CLAUDE.md` (a *Verification Efficiency* policy, requested by the Product Owner during this task).
+
+### Assumptions and deviations
+
+- Not assessed tiles show a dash while nothing is confirmed (spec: never present unknown as confirmed zero).
+- The status dropdown lists technical states only while present or selected.
+- Ties keep membership order (not the previous sort order), matching Valuation.
+- Technical states sort last in both directions (they are unknown, not a rank).
+- Research status is also shared by symbol across Watchlists (existing merge semantics: a confirmed assessment is never replaced by an absence), which the E2E data respects.
+- The existing Valuation-only Research banner stays in Valuation; Research uses the coverage line.
+- No acceptance criterion is unmet. Criterion 8 is met with the caveat above about intermittent infrastructure failures.

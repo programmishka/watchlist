@@ -149,6 +149,24 @@ npm run build
 
 Backend-only tasks do not necessarily need Playwright unless they change an API contract exercised by the UI.
 
+## Verification Efficiency
+
+* During implementation, use targeted tests (the affected Vitest files, the
+  affected Playwright specs). Run the complete verification suite (the
+  commands listed under Browser E2E Testing) once, at the end, on the final
+  tree.
+* Do not repeat a successful full E2E run.
+* If E2E failures occur, investigate them first and rerun the affected specs.
+  At most one additional full E2E run is allowed after that. Any further full
+  run requires explicit Product Owner approval.
+* Do not weaken assertions, increase timeouts, add retries or hide unresolved
+  failures. Report every failed and repeated run honestly.
+* This policy applies to every task from TASK-052 onward. TASK-062 (E2E
+  Reliability and Race Condition Investigation) is exempt from the execution
+  limit where its investigation plan justifies repeated runs.
+* The policy limits how often tests are run, not what is tested: it never
+  reduces existing test coverage.
+
 ## Security
 
 Never commit or expose:

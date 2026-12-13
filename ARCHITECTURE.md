@@ -10,8 +10,8 @@ Accepted designs that are not yet implemented are kept out of this document. The
 exception is a short, clearly labelled pointer in [§16](#16-stock-research-status) to the
 Stock Research target design. Research is implemented locally and not deployed: its storage and REST API
 are described in [§8.3](#83-research-storage-and-api-implemented-not-deployed) and
-[§7.5](#75-research-api), and its first user interface (status indicators and the detail drawer) in
-[§10.6](#106-research-workspace-indicators-and-detail-drawer).
+[§7.5](#75-research-api), and its user interface (status indicators, the detail drawer and the Research
+Overview) in [§10.6](#106-research-workspace-indicators-and-detail-drawer).
 
 Contents:
 
@@ -70,10 +70,11 @@ not persist allocation results.
   screens.
 - Per-user isolation, using identities verified from Cloudflare Access.
 
-Stock Research, first part (implemented locally, not deployed): a compact Research status per stock in the
-Valuation Table and Cards, and a detail drawer to read, append and correct documented reviews with fiscal
-review scheduling ([§10.6](#106-research-workspace-indicators-and-detail-drawer)). The Research Overview and
-the review history are still to come; see [§16](#16-stock-research-status).
+Stock Research (implemented locally, not deployed): a compact Research status per stock in the Valuation
+Table and Cards, a detail drawer to read, append and correct documented reviews with fiscal review
+scheduling, and a responsive Research Overview of the active Watchlist (a Valuation / Research view switch,
+a status dashboard, filtering and sorting) ([§10.6](#106-research-workspace-indicators-and-detail-drawer)).
+The review history is still to come; see [§16](#16-stock-research-status).
 
 ### 1.3 Architectural goals
 
@@ -975,6 +976,9 @@ researchState / Draft /      pure Research helpers: confirmed-state merges, form
   PlanPreview / Presentation  through the shared validators, preview adapter, labels and wording
 Research components          ResearchStatusIndicator, ResearchDetailDrawer, ResearchReviewDetails,
                              ResearchReviewForm, ResearchPlanPreview
+Research Overview            WorkspaceViewSwitch, ResearchDashboard, ResearchOverviewControls,
+                             ResearchOverviewPresentation → ResearchOverviewTable | ResearchOverviewCards;
+                             pure model in researchOverview.ts
 ```
 
 Presentation components receive props and emit intent callbacks. None of them imports the
@@ -1230,6 +1234,69 @@ frequency, period and source as they were.
 (`13.12.2026` in de-DE, `12/13/2026` in en-US), so no timezone changes the calendar day; drafts, the API and
 storage keep `YYYY-MM-DD`. Fiscal periods read `FY2027`, `Q3 FY2026`, `H1 FY2026` with the reported label kept
 (`Q4` and `H2` are not shown as `FY`); a missing value is `—`. Both live in `researchPresentation.ts`.
+
+#### Research Overview
+
+**Views.** A segmented **Valuation / Research** switch (native radio inputs in a labelled group, so the selected
+state, arrow-key navigation and the focus ring are native) sits directly below the Watchlist navigation.
+Valuation is the default on every page load. The selected view is page-level UI state: both views show the same
+active Watchlist, switching makes no request and mutates nothing, the selected view survives a Watchlist
+change, and only one view is mounted (Valuation's toolbar, stock management and allocation appear only in
+Valuation). Valuation filter, sort, allocation and drafts live in `WatchlistWorkspace` and survive a switch;
+Research filter and sort live in `ResearchWorkspace` and survive a switch within the same Watchlist. The
+drawer is page-owned and unaffected. A view switch is not a Watchlist transition.
+
+**Ownership and derivation.** `WatchlistWorkspace` stays independent of Research. The page hands the
+`ResearchWorkspace` the authoritative membership with company names (`ResearchOverviewSource`) and calls
+`overviewFor()`, which derives the rows, counts, filters and sort from that membership and the summaries
+already held (`indicatorFor` per stock): no request, no per-row detail or history read. Pure rules live in
+`researchOverview.ts` (classification, counts, filtering, sorting, cell wording, breakpoint), the
+state in per-instance rune fields of `ResearchWorkspace`.
+
+**Reset policy.** A successful change of the active Watchlist (the membership sync sees another Watchlist ID)
+resets the company filter, the status filter and the sort to their defaults (Name ascending) and keeps the
+selected view. Filters are scoped to the Watchlist they were set for, so another Watchlist is never rendered
+with the previous one's filter, even before the sync. A failed switch never reaches the sync and keeps
+everything. Valuation's reset rules are unchanged.
+
+**Dashboard and counting.** Four tiles in the order Intact, Under observation, At risk, Not assessed show the
+count, the existing glyph and the label. Counts always describe the complete membership, never the filtered
+rows. Each stock is counted once in exactly one of **seven** states: the four confirmed ones and three technical
+ones (*Loading research*, *Research unavailable*, *Research not loaded*, the last also for symbols beyond a
+truncated membership). Technical states are never Not assessed, so *confirmed + technical = membership*,
+including uncovered symbols. When any technical state exists a separate coverage line states the counts, says
+that the tiles include only confirmed statuses, and offers **Retry** after a failed summary load (the
+existing `retrySummaries`, no second fetch path); while no stock is confirmed the tiles show a dash, not `0`. An empty
+Watchlist has zero counts and makes no request. A tile is a toggle button (`aria-pressed`, a check mark and a
+thicker border as the non-colour cue); selecting the selected tile restores *All statuses*. Tiles and the
+status dropdown share one state; the dropdown also offers the technical states present, so those rows stay
+discoverable. A successful save updates status and counts through the existing revision-safe merge.
+
+**Filtering and sorting.** Company-name filtering reuses the Valuation semantics (case-insensitive substring on
+the name, 100-character bound) and combines with the status filter by AND; it is client-side only and never
+touches Valuation or allocation. *Clear filters* restores every row. The footer reads `Total: N stocks ·
+Filtered: M stocks` as in Valuation. Sorting works on semantic values, defaults to Name ascending, keeps ties in
+membership order in both directions and sorts missing values last in both directions. Fiscal periods compare by
+fiscal year, then the shared checkpoint, so Q2/H1 and Q4/H2/FY tie; the reported labels are displayed
+unchanged. Last review sorts by the canonical `YYYY-MM-DD`. Thesis status ascends At risk, Under observation,
+Intact, Not assessed, with the technical states after every confirmed state in both directions. Review
+frequency ascends by cadence: Quarterly, Semi-annually, Annually, an unset frequency last. A date or period is
+never turned into a due date, an overdue status or a cross-company urgency.
+
+**Presentation.** The summary DTO supplies every field: thesis status, last review date, latest reviewed
+earnings period (`lastReviewedEarningsPeriod`, not the current review's own period), review frequency, next
+review period and its automatic or manual source. Only confirmed absences are worded (*Not scheduled*,
+*Not set*); everything unknown is the dash placeholder with an explanatory tooltip. The Table has seven
+sortable columns and uses the existing `ResearchStatusIndicator` (glyph, text and the accessible drawer entry)
+for the status; Cards show symbol, name and status in the header, the next review period prominently and the
+other three fields in a compact grid, with a labelled sort selector and a direction button. Exactly one of
+Table and Cards is mounted. The Research table has its **own measured breakpoint, 1056 px**: the table's
+`min-width` is 64rem (explicit columns of 53rem plus an 11rem floor for Name, widened from a first attempt after
+"Semi-annually" clipped in 7.5rem) and the page reserves 2rem, so at 1052 px the container needed 1024 px but
+had 1020 px, and from 1056 px it fits (Name is then 176 px). The Valuation breakpoint (1120 px) and its column
+sizes are unchanged. Cards flow in one column and in two from 48rem; the tiles are four across, two from
+40rem and one below 18rem. Crossing a breakpoint makes no request and keeps the page-owned drawer and its
+draft; the drawer returns focus to the same stock's control if the original one was unmounted.
 
 ---
 
@@ -1640,8 +1707,8 @@ the first changes if usage grew.
 ## 16. Stock Research status
 
 > **Status: under development.** The pure domain, the persistence infrastructure, the application services,
-> the REST API and the first user interface (status indicators and the detail drawer) are implemented and
-> tested locally. **Nothing is deployed**, and the Overview and the review history are not built yet.
+> the REST API and the user interface (status indicators, the detail drawer and the Research Overview) are
+> implemented and tested locally. **Nothing is deployed**, and the review history is not built yet.
 
 **Implemented — pure domain** (`src/lib/shared/`, client-safe, with unit tests):
 
@@ -1676,13 +1743,16 @@ implemented and accepted.
 drawer to read, append and correct reviews, with the independent `ResearchWorkspace`, described in
 [§10.6](#106-research-workspace-indicators-and-detail-drawer) and [§11.5](#115-research-status-and-saving-a-review).
 
-**Not implemented:** the Research Overview (TASK-052), the history presentation (TASK-053), and everything
-operational (recovery procedure, monitoring, private-exposure checks).
+**Implemented — Research Overview** (TASK-052): the Valuation / Research view switch, the status dashboard,
+filtering and sorting, and the responsive Research Table and Cards, described in
+[§10.6](#106-research-workspace-indicators-and-detail-drawer).
+
+**Not implemented:** the history presentation (TASK-053), and everything operational (recovery procedure, monitoring, private-exposure checks).
 The accepted target design is in
 [docs/architecture/research-target-architecture.md](docs/architecture/research-target-architecture.md);
 its realized parts are described here and in the ADRs, and it must not be read as deployed. The
 running system is the KV-based Valuation application described in §1–§15, plus Research storage, the API and
-the drawer-based Research UI, all verified locally only.
+the drawer-based Research UI and the Research Overview, all verified locally only.
 
 ---
 
