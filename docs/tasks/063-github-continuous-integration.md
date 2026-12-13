@@ -387,7 +387,7 @@ supplied by the Product Owner:
 | Item | Value |
 | --- | --- |
 | Settings check (Actions enabled, read-only token, PR creation by Actions disabled, contributor approval policy) | pending |
-| PR run into `develop`: URL, verified commit (merge candidate) SHA | pending |
+| PR run into `develop`: URL, verified commit (merge candidate) SHA | attempt 1 (run `49172627739`) failed: Browser Tests, see 15.2; a successful run is pending |
 | Job results and durations (Static Analysis, Unit Tests, Storage Integration, Browser Tests, Build Verification, CI Gate) | pending |
 | Elapsed run time / summed job time (*Usage*) | pending |
 | Browser test counts from the job summary (passed, failed, flaky, skipped) | pending |
@@ -396,6 +396,110 @@ supplied by the Product Owner:
 | Post-merge `push` run on `develop`: URL, SHA, result | pending |
 | `main` PR and push triggers | not exercised until the next normal release PR |
 | Optional negative control (separately authorized) | not performed |
+
+### 15.2 Commissioning attempt 1: first remote run failed (Browser Tests), cause and fix
+
+**Run.** Workflow `CI`, run `49172627739`, event `pull_request`, branch
+`feature/063-GitHub-Continuous-Integration`, PR head `bdc68c6`, created 2026-12-13 22:28:35 UTC, attempt 1.
+Source: the Product Owner's report (failing test and assertion) and the public, unauthenticated GitHub
+REST API (run, jobs, steps, artifact metadata), read by the implementation agent. Job logs and the artifact
+need repository-admin authentication (`403 Must have admin rights`) and were **not** inspected. No
+credentials were requested.
+
+| Job | Result | Duration (job start → end) | Notes |
+| --- | --- | --- | --- |
+| Static Analysis | success | 83 s | `npm ci` 47 s |
+| Unit Tests | success | 73 s | `npm ci` 55 s |
+| Storage Integration | success | 84 s | `npm ci` 64 s; first real proof that the Cloudflare Vitest plugin and its beta `workerd` run on the Linux runner |
+| Browser Tests | **failure** | 288 s | Playwright install 25 s; test step 191 s (failed); summary, collect and upload ran; artifact `browser-tests-diagnostics-attempt-1`, 10,898,181 bytes, expires 2026-12-20 |
+| Build Verification | success | 75 s | |
+| CI Gate | **failure** | 3 s | Failed because Browser Tests failed, as designed |
+
+Elapsed about 4 min 55 s; summed job time about 10.1 min (from the API timestamps, not from the *Usage*
+view). Failure handling worked remotely as designed: the failed test step did not stop the summary,
+collection and upload steps, the artifact was kept, and the gate turned the run red. The npm cache was
+not saved by the failed job (`post-if: success()`), as expected.
+
+**Failure (reported by the Product Owner).** `tests/e2e/research-overview.spec.ts:772` [chromium-desktop]
+*Responsive layout (measured) › keeps long names, long counts and every status readable without overflow*:
+`expect(clipped).toEqual([])` failed because several `last-review` and `frequency` cells were clipped.
+
+**Cause: font metrics, not flakiness.** The application font stack is `system-ui, -apple-system,
+'Segoe UI', Roboto, sans-serif`. On macOS it resolves to the system font (SF). The Ubuntu 24.04 runner has
+none of the named fonts. Playwright's `--with-deps` installs Liberation (Arial metrics), FreeFont, IPA,
+WenQuanYi, Loma and Unifont, and the base image's fontconfig normally provides DejaVu Sans, which
+fontconfig prefers for `sans-serif`. The Research table uses fixed column widths in `rem`, sized on macOS
+with almost no spare room, so a wider font clips deterministically. The failure did not depend on timing.
+
+Measurement (temporary diagnostic spec, removed): the real page with the real fixtures at the then
+breakpoint (1056 px), with DejaVu Sans 2.37 and GNU FreeSans served to the page, Arial standing in for
+Liberation Sans (metric-compatible), and the macOS system font, in en-US and de-DE.
+
+| Font | Clipped cells (old widths) |
+| --- | --- |
+| macOS system font (SF) | none (the frequency cell is filled exactly) |
+| **DejaVu Sans** | **`last-review` 10 (needs 116 px, has 112), `frequency` 7 (needs 138, has 136)**, in both locales |
+| FreeSans, Arial/Liberation | none |
+
+Only DejaVu Sans reproduces exactly the two columns reported from CI, so it is the most likely runner
+font (inferred; not confirmed from the runner, whose logs were not accessible). Locale is not the cause:
+the en-US and de-DE dates have the same width. Playwright sets no `locale`, so the browser follows the
+host: German here, presumably en-US on the runner.
+
+Intrinsic widths of **every** value each column can show, in DejaVu Sans, including the cell padding,
+compared with the old column widths:
+
+| Column | Old width | Widest value (DejaVu Sans) | Finding |
+| --- | --- | --- | --- |
+| Status | 200 px | "Research unavailable" 220 px; "Under observation" 199 px | Would overflow into the next column (cell `overflow: visible`); not covered by the old fixture |
+| Last review | 112 px | 117 px (en-US, de-DE), 126 px (cs-CZ), 131 px (hu-HU, ko-KR); 18 locales measured | Clipped (the CI failure) |
+| Latest reviewed earnings period | 136 px | 112 px ("Q4 FY2026") | 24 px spare |
+| Review frequency | 136 px | 139 px ("Semi-annually") | Clipped (the CI failure) |
+| Next review period | 152 px | Schedule line 152 px ("Automatic schedule"); period 127 px | 0 px spare; the inner line ellipsises without the `td` check noticing |
+
+**Fix (layout, not the assertion).** In `ResearchOverviewTable.svelte` the columns were resized from the
+measurements, with a few pixels of margin in the widest font: Status 12.5 → 14rem, Last review 7 → 8.5rem,
+Earnings 8.5 → 7.5rem, Frequency 8.5 → 9rem, Next 9.5 → 10rem; Symbol 7rem and the 11rem Name floor are
+unchanged. Explicit columns grow from 53 to 56rem, so the minimum table width grows from 64 to 67rem
+(`RESEARCH_TABLE_MIN_WIDTH_REM`). The measured **Research Table/Cards breakpoint moves from 1056 to 1104
+px**; between 1056 and 1103 px the Research view now shows Cards. No platform-specific CSS, font
+download or font change; the Valuation layout and its 1120 px breakpoint are untouched.
+
+**Test changes (stronger, not weaker).** The breakpoint constants follow the new measurement
+(`BREAKPOINT = 1104`, viewport lists now 1056/1103/1104; unit test expects 1104). The readability test
+gained a row in the *Research unavailable* state (the widest status label) and now also checks the
+inner next-period and schedule lines for clipping. No assertion, timeout or retry was relaxed.
+
+**Verification after the fix (local, macOS).**
+
+- The same diagnostic with the strengthened check at 1104 px, in 4 fonts (macOS system font, DejaVu
+  Sans, FreeSans, Arial/Liberation) × 3 locales (en-US, de-DE, hu-HU, the widest date): 12/12 with no
+  clipped cell and no page overflow. Minimum spare room in DejaVu Sans: status 4 px, last review 5 px
+  (hu-HU), earnings 8 px, frequency 5 px, next period 21 px, schedule 8 px. With the old widths, DejaVu
+  Sans fails this check as on CI (negative control above).
+- Targeted: `src/lib/client/researchOverview.spec.ts` 25 passed; `tests/e2e/research-overview.spec.ts`
+  39 passed, 3 skipped (desktop-only measurements skipped on mobile by design).
+- Full final verification: see 15.3.
+
+The diagnostic downloaded DejaVu Sans 2.37 (`dejavu-fonts-ttf-2.37.zip`, SHA-256 `7576310b…908b0a`) and
+GNU FreeFont 20120503 (`freefont-ttf-20120503.zip`, SHA-256 `7c85baf1…ae89af`) into a temporary directory
+outside the repository. No upstream checksum is published for these archives, so only their use as
+measurement fonts was relied on. Both were deleted afterwards, together with the diagnostic spec.
+
+**Not resolved by this fix and still open:** whether DejaVu Sans is really the runner font (to be read
+from the next run's artifact or trace if needed), and the reason for the longer E2E step on CI (191 s
+against 91 s locally; with `retries: 2` the failing test ran three times, and other retries are unknown
+without the log). Please supply the job summary's counts (passed, failed, flaky, skipped) for run
+`49172627739` if available. This failure is **not** evidence of the intermittent E2E problems
+tracked for TASK-062: it was a deterministic layout defect.
+
+### 15.3 Final local verification after the fix
+
+Working tree, macOS, Node.js 26.8.1, not CI mode, each command run once: `npm run test` 1,966 passed
+(77 files); `npm run test:integration` 95 passed (14 files); `npm run test:e2e` (list reporter) **506
+passed, 126 skipped, 0 failed** (1.4 min, first and only full run after the fix); `npm run check` 0 errors,
+0 warnings; `npm run lint` clean; `npm run build` succeeded. Remote verification of the fix is pending
+the Product Owner's next push.
 
 `Done` requires a successful `develop` PR run and post-merge run, accepted by the Product Owner.
 Stable check names for TASK-064: `Static Analysis`, `Unit Tests`, `Storage Integration`,

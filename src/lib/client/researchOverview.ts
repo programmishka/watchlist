@@ -458,9 +458,11 @@ export type ResearchOverviewMode = 'table' | 'cards';
  * Table/Cards breakpoint of the Research Overview, measured independently of
  * the Valuation breakpoint (see `ARCHITECTURE.md`, Research Overview). The
  * Research table's minimum width is `RESEARCH_TABLE_MIN_WIDTH_REM`; the page
- * reserves 2rem of horizontal inset around it.
+ * reserves 2rem of horizontal inset around it. 67rem: explicit columns sized
+ * for the widest fallback font (see `ResearchOverviewTable.svelte`) plus an
+ * 11rem floor for Name, so the breakpoint is 1104 px (TASK-063).
  */
-export const RESEARCH_TABLE_MIN_WIDTH_REM = 64;
+export const RESEARCH_TABLE_MIN_WIDTH_REM = 67;
 export const RESEARCH_TABLE_BREAKPOINT_PX = (RESEARCH_TABLE_MIN_WIDTH_REM + 2) * 16;
 
 export function overviewModeForWidth(width: number): ResearchOverviewMode {

@@ -408,7 +408,7 @@ describe('cell wording', () => {
 
 describe('responsive mode', () => {
 	it('switches to the table exactly at the measured breakpoint', () => {
-		expect(RESEARCH_TABLE_BREAKPOINT_PX).toBe(1056);
+		expect(RESEARCH_TABLE_BREAKPOINT_PX).toBe(1104);
 		expect(overviewModeForWidth(RESEARCH_TABLE_BREAKPOINT_PX - 1)).toBe('cards');
 		expect(overviewModeForWidth(RESEARCH_TABLE_BREAKPOINT_PX)).toBe('table');
 	});

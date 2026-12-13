@@ -116,35 +116,43 @@
 
 	table {
 		width: 100%;
-		/* The sum of the explicit column widths plus a floor for Name (see the measured
-		   breakpoint in researchOverview.ts): below it the table would need to scroll. */
-		min-width: 64rem;
+		/* The sum of the explicit column widths (56rem) plus an 11rem floor for Name (see the
+		   measured breakpoint in researchOverview.ts): below it the table would need to scroll. */
+		min-width: 67rem;
 		table-layout: fixed;
 		border-collapse: collapse;
 	}
 
+	/* Column widths are sized from measured text widths in the widest fallback font the
+	   generic stack can resolve to (DejaVu Sans on Linux, wider than macOS's system font),
+	   for every value a column can show, with a few pixels of margin (TASK-063). */
 	.col-symbol {
 		width: 7rem;
 	}
 
+	/* "Research unavailable" with its glyph and padding: 220 px in DejaVu Sans. */
 	.col-status {
-		width: 12.5rem;
+		width: 14rem;
 	}
 
+	/* Locale dates: 117 px (en-US, de-DE) up to 131 px (hu-HU, ko-KR) in DejaVu Sans. */
 	.col-last-review {
-		width: 7rem;
+		width: 8.5rem;
 	}
 
+	/* "Q4 FY2026": 112 px in DejaVu Sans. */
 	.col-earnings {
-		width: 8.5rem;
+		width: 7.5rem;
 	}
 
+	/* "Semi-annually": 139 px in DejaVu Sans. */
 	.col-frequency {
-		width: 8.5rem;
+		width: 9rem;
 	}
 
+	/* "Automatic schedule": 152 px in DejaVu Sans. */
 	.col-next {
-		width: 9.5rem;
+		width: 10rem;
 	}
 
 	th,
