@@ -3,14 +3,16 @@
 The authoritative contract of the five Research endpoints (implemented by TASK-050). The architecture
 and its rationale are in [`ARCHITECTURE.md`](../../ARCHITECTURE.md) (§7.3 and §8.3) and
 [ADR-015](../decisions/ADR-015-research-revision-and-idempotency.md); this page is for implementers of
-the Research UI (TASK-051 onward) and for anyone calling the API.
+the Research UI (TASK-051 onward; the drawer and indicators are implemented, the Overview and history are not) and for anyone calling the API.
 
 Transport types live in [`src/lib/shared/researchApi.ts`](../../src/lib/shared/researchApi.ts) (client-safe,
 no server imports). The server maps storage results to them explicitly in
 `src/lib/server/api/researchDto.ts`.
 
 > **Status.** Implemented and verified locally (unit tests, real-`workerd` integration tests). Nothing is
-> deployed, no UI uses it yet, and the remote behaviour of the storage Worker is unverified.
+> deployed and the remote behaviour of the storage Worker is unverified. The status indicators and the
+> detail drawer (TASK-051) use the summaries, detail, append and correction endpoints; the history endpoint
+> has no client yet (TASK-053).
 
 ## 1. General rules
 

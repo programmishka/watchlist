@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './support/test';
+import type { Page } from '@playwright/test';
 import {
 	AAPL_STOCK,
 	FRACTIONAL_EQUAL_PRICE_TARGET_STOCK,

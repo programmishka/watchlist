@@ -1,4 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './support/test';
+import type { Page } from '@playwright/test';
+import { waitForResearchSettled } from './support/researchRoutes';
 import { AAPL_STOCK, GAW_L_STOCK, SAP_DE_STOCK, UNKNOWN_STOCK } from './fixtures/stocks';
 import {
 	mockAddStock,
@@ -345,6 +347,7 @@ test.describe('Watchlist filtering', () => {
 		await page.goto('/');
 		const input = filterInput(page);
 		await expect(input).toHaveAttribute('maxlength', '100');
+		await waitForResearchSettled(page);
 		apiRequests.length = 0;
 
 		await input.fill('x'.repeat(120));
@@ -365,6 +368,7 @@ test.describe('Watchlist filtering', () => {
 
 		await page.goto('/');
 		await expect(stockRows(page)).toHaveCount(4);
+		await waitForResearchSettled(page);
 		apiRequests.length = 0;
 
 		await filterInput(page).pressSequentially('games workshop');

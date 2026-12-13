@@ -41,9 +41,11 @@ whole euros, and the remainder stays unallocated. The exact rules are in
 - Responsive layout: a comparison table on wide screens and stock cards on smaller ones.
 - Per-user data isolation using identities verified from Cloudflare Access.
 
-**Under development:** _Stock Research_, which adds documented fundamental reviews, thesis status
-and fiscal review scheduling. Only its pure domain logic exists so far; it is not yet usable in the
-application. See the [roadmap](docs/ROADMAP.md).
+**Under development:** _Stock Research_ (documented fundamental reviews, thesis status and fiscal
+review scheduling). Implemented locally and **not deployed**: a Research status marker for every stock
+in the Table and Cards, and a detail drawer to read, add and correct reviews with a pre-save preview of
+the next review period. The Research Overview and the review history are still planned. See the
+[roadmap](docs/ROADMAP.md).
 
 ## Technology
 
@@ -121,7 +123,7 @@ More commands and local runtime modes are in the
 | [ARCHITECTURE.md](ARCHITECTURE.md)                                          | The implemented architecture, its rationale and its limitations |
 | [docs/decisions/](docs/decisions/README.md)                                 | Architecture Decision Records and decision register             |
 | [docs/ROADMAP.md](docs/ROADMAP.md)                                          | Completed foundations, planned work, open decisions             |
-| [Research target design](docs/architecture/research-target-architecture.md) | Accepted design for Stock Research (not yet implemented)        |
+| [Research target design](docs/architecture/research-target-architecture.md) | Accepted design for Stock Research (partly implemented)         |
 | [docs/development/](docs/development/development-guide.md)                  | Development guide                                               |
 | [docs/operations/](docs/operations/deployment.md)                           | Deployment, smoke test and diagnostics                          |
 | [docs/README.md](docs/README.md)                                            | Full documentation map, including historical evidence           |

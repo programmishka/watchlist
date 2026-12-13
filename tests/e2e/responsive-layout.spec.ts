@@ -1,4 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './support/test';
+import type { Page } from '@playwright/test';
+import { waitForResearchSettled } from './support/researchRoutes';
 import { AAPL_STOCK, GAW_L_STOCK, SAP_DE_STOCK, UNKNOWN_STOCK } from './fixtures/stocks';
 import { mockWatchlistView, mockWatchlistsMetadata } from './support/watchlistRoutes';
 import { distanceValue, stockRows } from './support/stockLocators';
@@ -277,6 +279,7 @@ test.describe('Responsive layout', () => {
 			'aria-selected',
 			'true'
 		);
+		await waitForResearchSettled(page);
 		const requestCountBeforeResize = apiRequests.length;
 
 		// wide desktop -> mobile -> medium -> wide desktop again.

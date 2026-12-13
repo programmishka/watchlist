@@ -1,4 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './support/test';
+import type { Page } from '@playwright/test';
+import { waitForResearchSettled } from './support/researchRoutes';
 import {
 	mockAddStock,
 	mockCreateWatchlist,
@@ -523,6 +525,7 @@ test.describe('Watchlist table sorting', () => {
 
 		await page.goto('/');
 		await expect(page.getByRole('table').locator('tbody tr')).toHaveCount(5);
+		await waitForResearchSettled(page);
 		apiRequests.length = 0;
 
 		await sortButton(page, 'Price').click();

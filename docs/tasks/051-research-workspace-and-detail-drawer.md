@@ -1,6 +1,6 @@
 # TASK-051 — Research Workspace and Detail Drawer
 
-**Status: Ready**  
+**Status: Done**  
 **Target release:** 4.0.0  
 **Dependencies:** TASK-048, TASK-049, TASK-050, TASK-054 (completed)
 
@@ -124,3 +124,167 @@ Carry forward TASK-052 overview and TASK-053 history (independent history reques
 ## 12. Completion report
 
 Report files added/changed; actual component and workspace ownership; API methods and DTOs used; summary coverage policy; form and preview behavior; revision/generation and retry semantics; race-condition tests; accessibility and measured layout before/after; verification results including failures/skips; documentation changes; assumptions, deviations and unresolved issues. Identify any decisions made without explicit guidance and their rationale. Record technical completion in the task and roadmap only when acceptance criteria are satisfied. Product Owner acceptance remains separate. Stop before TASK-052.
+
+
+---
+
+# Completion record (implementing agent)
+
+Technical completion only. Product Owner acceptance is a separate, later step. TASK-052 was not started. Nothing
+was deployed, no remote resource was accessed, and nothing was staged, committed or pushed.
+
+## 1. Files
+
+**Added (client, `src/lib/client/`):** `researchApi.ts` (typed HTTP client), `researchWorkspace.svelte.ts`,
+`researchState.ts` (pure immutable merge rules), `researchDraft.ts` (form model and validation through the
+shared validators), `researchPlanPreview.ts` (preview adapter), `researchPresentation.ts` (labels, indicator
+presentation, error wording), `researchTestFixtures.ts`, and specs for each (`*.spec.ts`).
+**Added (components):** `ResearchStatusIndicator`, `ResearchDetailDrawer`, `ResearchReviewDetails`,
+`ResearchReviewForm`, `ResearchPlanPreview`.
+**Added (E2E):** `research-indicators.spec.ts`, `research-drawer.spec.ts`, `research-layout.spec.ts`,
+`fixtures/research.ts`, `support/researchRoutes.ts`, `support/test.ts`.
+**Changed:** `+page.svelte` (composition), `StockPresentation`, `WatchlistTable`, `WatchlistCards` (marker and two
+props), `app.css` (thesis colour tokens), `support/watchlistRoutes.ts` (records membership for the default
+Research mock), the eleven existing E2E specs (import `test`/`expect` from `support/test.ts`; six
+request-counting tests additionally wait for Research to settle, see §7), and documentation (§8).
+No server, shared, storage, schema, API-contract or Valuation-calculation file was changed.
+
+## 2. Ownership
+
+`WatchlistWorkspace` has no Research knowledge. `ResearchWorkspace` (one instance per page) owns summary
+state, confirmed per-symbol state, the single drawer, one draft per symbol with its save operation, and
+notices. The page only passes the active Watchlist's membership (`membershipKey` changes only with the
+Watchlist or its stock list) and wires callbacks. Components are presentational: `ResearchDetailDrawer` keeps
+only dialog mechanics (`showModal`, heading focus, focus restoration, Escape and backdrop routing to one
+close handler). No component calls `fetch` or imports the workspace.
+
+## 3. API methods and DTOs used
+
+`GET /api/watchlists/{id}/research-summaries`, `GET /api/research/{symbol}`, `POST /api/research/{symbol}/reviews`,
+`PUT /api/research/{symbol}/reviews/{reviewId}`, with the DTOs of `shared/researchApi.ts` unchanged. The history
+endpoint has no client yet (TASK-053). Error `code`, `status` and typed `details` are preserved
+(`ResearchApiError`); response shapes are guarded and a malformed 2xx becomes `INVALID_RESPONSE`.
+
+## 4. Summary coverage policy
+
+Coverage is exactly the stored symbols the authoritative response answered. `NOT_ASSESSED` is shown only for
+such an entry; `UNAVAILABLE` entries and failed requests are *Research unavailable*; a symbol without an entry
+(including beyond `membershipTruncated`) is *Research not loaded* with a concise note. A different Watchlist than
+the one the summaries belong to is *Loading*. Failed refreshes do not retain old statuses (a deliberate
+simplification: all rows become *unavailable* with Retry). A request is made when the Watchlist changes or a
+stock is not covered; **an empty Watchlist makes no request** and a removal makes none.
+
+## 5. Form, preview, revisions, retries
+
+Behaviour is described in [ARCHITECTURE.md §10.6](../../ARCHITECTURE.md#106-research-workspace-indicators-and-detail-drawer).
+Points that needed a decision, taken without explicit guidance:
+
+- `expectedSymbolRevision` is **sent on every append** (including `0` for a first review), not omitted: the
+  preview and the inherited frequency depend on the state the user saw, and the API documents that independent
+  appends are only possible by omitting it. A concurrent change therefore asks the user to reload instead of
+  silently appending against different context.
+- Ambiguous outcome = status `0`, `>= 500`, `408`, `429`, or an unreadable 2xx; everything else is definitive.
+- While an outcome is unresolved the draft is read-only; "Discard this attempt and check current data" is the
+  explicit abandonment and requires a reload before saving.
+- After a conflict or a changed version, saving needs an explicit "Continue with current data"; a correction whose
+  review is no longer current becomes a labelled new review.
+- At most one unresolved save per symbol; saves for different symbols are not serialized (Research-only choice).
+- A failed summary refresh shows *all* rows unavailable (no stale retention).
+- Three automatic reloads after generation changes, then the user retries (guard against ping-pong).
+- Preview limitation (from the API contract): a backdated append's own stored frequency is not previewed and a
+  candidate is assumed to be created after existing reviews; neither affects the shown live summary.
+- Drafts are in memory only (lost on page reload); recorded as a known limitation in ARCHITECTURE.md §15.4.
+
+## 6. Race-condition and safety tests (unit, injected fake API, deferred promises)
+
+`researchWorkspace.spec.ts` (57 tests) covers: summary loading and every indicator state; truncation never
+counted as Not assessed; retry and no implicit retry; no request for unchanged, removed or repeated membership
+and none for an empty Watchlist; Watchlist switch with a late older response; overlapping summary requests;
+shared identity of `aapl`/`AAPL`; isolation between workspace instances; a late older summary not overwriting a
+newer confirmed save; generation change (response discarded, cache invalidated, reload), a **delayed
+pre-recovery response unable to switch the generation back**, and bounded reloading; AAPL to MSFT drawer switch
+with a late response; a stale detail re-read; dirty-draft confirmation on switch, close and mode change; first
+review, explicit `null` versus omitted values, validation without a request, the duplicate-submit guard, backdated
+append; correction echoing, explicit clearing, unchanged-correction suppression; ambiguous save with an identical
+retry (same frozen object, same key), abandonment and reload, retry refused after a generation change;
+definitive rejection with a new key afterwards; conflict handling (blocked until reload and explicit continue;
+conversion to a new review); close during save with late success and late failure, scoped to the originating
+symbol; a success issued before a generation change; a stale GET after a successful save; exact preview
+(demotion); and Valuation independence (allocation preserved, no `managementBusy`) using a real
+`WatchlistWorkspace`. The other specs cover the HTTP client (including shape guards and ambiguity
+classification), form validation and explicit intent, preview equivalence against the shared helpers,
+presentation wording and the merge rules.
+
+## 7. Verification (actually executed)
+
+| Check | Result |
+| --- | --- |
+| `npm run test` | 74 files, **1,874 passed** (before the task: 68 files, 1,747) |
+| `npm run test:integration` | 14 files, **95 passed** (unchanged; the logged uncaught exceptions are the deliberate unsupported-schema tests) |
+| `npm run check` | 0 errors, 0 warnings (812 files) |
+| `npm run lint` | Prettier and ESLint clean |
+| `npm run build` | Succeeded |
+| `npm run test:e2e` | Final tree: **5 consecutive full runs, each 394 passed, 112 skipped, 0 failed** (506 tests; the skips are the existing desktop-only and mobile-only guards, plus the Research desktop-only and touch-only tests). The original 11 specs alone, 5 runs: 326 passed each (no change from before) |
+
+**First-run failures and what was found (not hidden).** The first full run with the Research code passed
+(394). Later full runs on the same tree failed intermittently (3 of the next 5 runs, then in several further runs),
+always 1 to 3 tests and a different one each time. Controls: the untouched `HEAD` (copied with read-only
+`git archive`) passed its 326 tests in 3 of 3 runs; my tree with only the original 11 specs passed 5 of 5.
+Investigation found one cause that **was introduced by this task**: the new, asynchronous `research-summaries`
+request is a third `/api/*` request, and six existing tests that count API requests (`responsive-layout`
+"without any additional server request", and the "no request" tests of filtering, sorting and cards) took their
+baseline before it arrived. Their Valuation assertions are unchanged; they now call `waitForResearchSettled`
+before the baseline, and an empty Watchlist no longer requests at all. After that, 5 of 5 runs were clean. Other
+failure messages seen in the earlier runs (`net::ERR_EMPTY_RESPONSE`, "Execution context was destroyed ... navigation",
+and `Allocated savings: €997` not visible) did **not** recur after the fix and were **not diagnosed**: the last has
+the same signature as the intermittent failure recorded by TASK-050, but I did not reproduce it on `HEAD`, so I do
+not claim it is pre-existing. No timeout was raised. It stays with TASK-057 (see §9).
+
+## 8. Layout and accessibility, measured
+
+Before (unchanged Valuation, 5 synthetic stocks including a long name and a large JPY price, 900 px high):
+
+| Width | Mode | Container scroll / client | Name cell | Target Price cell / input |
+| ---: | --- | ---: | ---: | ---: |
+| 1120 | Table | 1088 / 1088 | 168 | 128 / 96 |
+| 1280 | Table | 1248 / 1248 | 328 | 128 / 96 |
+| 1600 | Table | 1568 / 1568 | 648 | 128 / 96 |
+| 375 / 768 / 900 | Cards | card scroll = client; page scroll = viewport | n/a | n/a |
+
+After integration the permanent `research-layout.spec.ts` asserts the same values: the table still fits with no
+horizontal scrolling at 1120, 1280 and 1600 px, the Name cell is 168, 328 and 648 px, the Target Price cell 128
+and its input 96 px, the marker is at most 32 px wide and sits inside the Name cell clear of the next column; cards
+fit at 375, 768 and 900 px with the marker inside the card and at least 32 px high; the page never overflows.
+**Choice:** a marker beside the company name (an icon button, no new column; Cards add the status text), so the
+breakpoint (1120 px) did not change. The drawer panel is at most 608 px (full width at 375), its body never
+scrolls horizontally, the page behind does not scroll, and Save and Cancel stay in view. Screenshots are attached
+to each run's Playwright report (and left in `test-results/`, not committed).
+
+Actually inspected by eye: Table at 1120 px, Cards at 375 and 768 px, the drawer (read view and form) at 1280 and
+375 px. Not inspected by eye: Table at 1280 and 1600 px and Cards at 900 px (asserted numerically only), and
+no real touch device or screen reader; touch is exercised with Playwright taps on the mobile project; keyboard
+behaviour with key presses (focus on open, restoration on Escape, close button and backdrop, native modal
+behaviour keeping focus off the inert page).
+
+## 9. Documentation, carry-forward, limitations
+
+Updated in place: ARCHITECTURE.md (introduction, §1.2, §8.3 heading and status, §10.1, §10.5, new §10.6, new §11.5,
+§15.1, §15.4, §16, §17), the Research target design (status and §10 realization note), ROADMAP (statuses,
+carry-forward, gates), the decision register (TASK-050 acceptance, TASK-051 release, O10b UI policy, proposal row),
+ADR implementation notes (012, 013, 015), the API contract status, the development guide (E2E conventions) and the
+README. The heading anchor `§8.3 ... (implemented, not deployed)` changed (it no longer says "no UI"); every
+link to it was updated. No ADR decision text was changed and no new architectural decision was recorded
+without approval.
+
+Carried forward unchanged: TASK-052 (Overview, own measured breakpoint, uncovered symbols never counted as Not
+assessed); TASK-053 (independent history lifecycle, keyset cursor, `historyChanged` reload, snapshot labels);
+TASK-056 (authenticated built-worker verification, recovery, monitoring); TASK-055 (dependency and security
+audit); TASK-058 (release, versioning, screenshot gates). **TASK-057** additionally receives: the intermittent
+E2E failures described in §7 and those of TASK-049/050 (use traces, busy states and responsive switching; no blanket
+timeout increases), the existing Target Price draft loss across the breakpoint (not touched here) and the naming
+findings.
+
+Unresolved or limited: nothing blocks an acceptance criterion. Known limits: drafts are not persisted across a
+reload; a failed summary refresh shows every row unavailable; no real-device or screen-reader testing; the
+history endpoint has no client; remote behaviour of the storage Worker and the real Cloudflare Access flow remain
+unverified (TASK-056).

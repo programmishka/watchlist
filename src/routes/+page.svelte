@@ -1,12 +1,15 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import WatchlistTabs from '$lib/components/WatchlistTabs.svelte';
 	import StockPresentation from '$lib/components/StockPresentation.svelte';
 	import StockAddForm from '$lib/components/StockAddForm.svelte';
 	import InvestmentAllocationControls from '$lib/components/InvestmentAllocationControls.svelte';
+	import ResearchDetailDrawer from '$lib/components/ResearchDetailDrawer.svelte';
 	import { MAX_COMPANY_NAME_FILTER_LENGTH } from '$lib/client/watchlistFilter';
 	import { MAX_WATCHLIST_NAME_LENGTH } from '$lib/shared/watchlistName';
 	import { WatchlistWorkspace } from '$lib/client/watchlistWorkspace.svelte';
+	import { membershipKey, ResearchWorkspace } from '$lib/client/researchWorkspace.svelte';
+	import { valuationContextFor } from '$lib/client/researchPresentation';
 
 	// One WatchlistWorkspace instance per rendered page instance (TASK-044).
 	// This MUST stay a component-scoped construction, never a module-level
@@ -14,9 +17,52 @@
 	// concurrent page instances, or tests.
 	const workspace = new WatchlistWorkspace();
 
+	// A second, independent per-page-instance workspace for Stock Research
+	// (TASK-051). It never touches the WatchlistWorkspace: the page only hands it
+	// the active Watchlist's authoritative membership, and Research failures or
+	// saves never enter Valuation's `managementBusy`. The native confirmation for
+	// discarding an unsaved review is, like the Watchlist deletion one, UI-only.
+	const research = new ResearchWorkspace({
+		confirmDiscard: (message) => window.confirm(message)
+	});
+
 	onMount(() => {
 		workspace.load();
 	});
+
+	// Summaries load when the active Watchlist's authoritative rows become
+	// available or their membership changes, never on filter, sort, allocation
+	// or Target Price changes: the key only changes with the Watchlist or its
+	// stock list.
+	const activeMembership = $derived(
+		workspace.activeViewStatus === 'loaded' && workspace.activeView
+			? {
+					watchlistId: workspace.activeView.id,
+					symbols: workspace.activeView.stocks.map((stock) => stock.symbol)
+				}
+			: undefined
+	);
+	const activeMembershipKey = $derived(membershipKey(activeMembership));
+
+	$effect(() => {
+		if (activeMembershipKey !== undefined) {
+			untrack(() => research.syncMembership(activeMembership));
+		}
+	});
+
+	const drawerValuation = $derived(
+		research.drawer
+			? valuationContextFor(
+					workspace.activeView?.stocks,
+					research.drawer.symbol,
+					workspace.allocationBySymbol
+				)
+			: undefined
+	);
+
+	function indicatorFor(symbol: string) {
+		return research.indicatorFor(workspace.activeView?.id, symbol);
+	}
 
 	// UI-only adaptation (TASK-044 §58-59): the confirmation dialog itself is
 	// presentation, so it stays here rather than in the Workspace, which
@@ -37,8 +83,27 @@
 
 <div class="page">
 	<header class="header">
-		<h1>Watchlist</h1>
+		<h1 id="page-heading" tabindex="-1">Watchlist</h1>
 	</header>
+
+	{#if research.notices.length > 0}
+		<div class="research-notices" role="region" aria-label="Research notifications">
+			{#each research.notices as notice (notice.id)}
+				<p
+					class="status research-notice notice-{notice.kind}"
+					role={notice.kind === 'error' ? 'alert' : 'status'}
+				>
+					<span>{notice.message}</span>
+					<button
+						type="button"
+						class="btn btn-compact"
+						aria-label="Dismiss notification"
+						onclick={() => research.dismissNotice(notice.id)}>Dismiss</button
+					>
+				</p>
+			{/each}
+		</div>
+	{/if}
 
 	{#if workspace.metadataStatus === 'loading'}
 		<p class="status">Loading watchlists…</p>
@@ -194,6 +259,20 @@
 					<p class="status status-warning" role="status">{warning.message}</p>
 				{/each}
 
+				{#if research.summaryStatus === 'unavailable'}
+					<p class="status status-warning research-status" role="status">
+						<span>Research status could not be loaded. Valuation is not affected.</span>
+						<button type="button" class="btn btn-compact" onclick={research.retrySummaries}
+							>Retry</button
+						>
+					</p>
+				{:else if research.summaryStatus === 'loaded' && research.membershipTruncated}
+					<p class="status research-status" role="status">
+						Research status is only loaded for the first 1,000 stocks of this watchlist; the others
+						show “Research not loaded”.
+					</p>
+				{/if}
+
 				{#if workspace.activeView.stocks.length === 0}
 					<p class="status empty-state">This watchlist is empty.</p>
 				{:else if workspace.filteredStocks.length === 0}
@@ -207,6 +286,8 @@
 						onSort={workspace.changeSort}
 						onRemove={workspace.removeStock}
 						onSaveTargetPrice={workspace.saveTargetPrice}
+						researchIndicatorFor={indicatorFor}
+						onOpenResearch={research.openDrawer}
 					/>
 				{/if}
 
@@ -217,6 +298,26 @@
 		</div>
 	{/if}
 </div>
+
+{#if research.drawer}
+	<ResearchDetailDrawer
+		drawer={research.drawer}
+		indicator={indicatorFor(research.drawer.storedSymbol)}
+		valuation={drawerValuation}
+		form={research.formView}
+		onClose={research.closeDrawer}
+		onReload={research.reloadDetail}
+		onAddReview={research.startAppend}
+		onEditReview={research.startEdit}
+		onFormChange={research.updateDraft}
+		onSave={research.saveDraft}
+		onCancelForm={research.cancelDraft}
+		onRetrySave={research.retrySave}
+		onAbandonSave={research.abandonSave}
+		onRebase={research.rebaseDraft}
+		onDismissFeedback={research.dismissFeedback}
+	/>
+{/if}
 
 <style>
 	.page {
@@ -296,6 +397,40 @@
 		width: 100%;
 		min-width: 17.5rem;
 		max-width: 25rem;
+	}
+
+	.research-notices {
+		display: grid;
+		gap: 0.25rem;
+		margin-bottom: 0.5rem;
+	}
+
+	.research-notice,
+	.research-status {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 0.75rem;
+	}
+
+	.research-notice {
+		padding: 0.4rem 0.6rem;
+		border: 1px solid var(--color-border-subtle);
+		border-left: 3px solid var(--color-thesis-intact);
+		border-radius: var(--radius);
+		background: #f4faf9;
+	}
+
+	.research-notice.notice-error {
+		border-left-color: var(--color-danger);
+		background: var(--color-danger-bg);
+		color: var(--color-danger);
+		font-weight: 600;
+	}
+
+	.research-notice.notice-info {
+		border-left-color: var(--color-primary);
+		background: #f3f7fc;
 	}
 
 	.count {

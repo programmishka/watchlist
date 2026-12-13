@@ -14,6 +14,8 @@
 	import TargetPriceCell, {
 		type TargetPriceSaveResult
 	} from '$lib/components/TargetPriceCell.svelte';
+	import ResearchStatusIndicator from '$lib/components/ResearchStatusIndicator.svelte';
+	import type { ResearchIndicatorState } from '$lib/client/researchPresentation';
 
 	interface Props {
 		stocks: WatchlistStock[];
@@ -23,6 +25,8 @@
 		onSort: (column: WatchlistSortColumn) => void;
 		onRemove: (symbol: string) => void;
 		onSaveTargetPrice: (symbol: string, targetPrice: number) => Promise<TargetPriceSaveResult>;
+		researchIndicatorFor: (symbol: string) => ResearchIndicatorState;
+		onOpenResearch: (symbol: string) => void;
 	}
 
 	let {
@@ -32,7 +36,9 @@
 		allocationBySymbol,
 		onSort,
 		onRemove,
-		onSaveTargetPrice
+		onSaveTargetPrice,
+		researchIndicatorFor,
+		onOpenResearch
 	}: Props = $props();
 
 	function ariaSortFor(column: WatchlistSortColumn): 'ascending' | 'descending' | 'none' {
@@ -95,7 +101,18 @@
 				{@const formattedSavingsAmount = formatWholeEuro(savingsAmount)}
 				<tr class="stock-row">
 					<td class="symbol">{stock.symbol}</td>
-					<td class="name">{stock.name ?? MISSING_VALUE_PLACEHOLDER}</td>
+					<td class="name">
+						<!-- The Research marker sits beside the company identity instead of adding a
+						     column, so the Valuation columns keep their measured widths (TASK-051 §4). -->
+						<div class="identity">
+							<span class="name-text">{stock.name ?? MISSING_VALUE_PLACEHOLDER}</span>
+							<ResearchStatusIndicator
+								symbol={stock.symbol}
+								state={researchIndicatorFor(stock.symbol)}
+								onOpen={onOpenResearch}
+							/>
+						</div>
+					</td>
 					<td
 						class="numeric"
 						title={isDisplayableNumber(stock.marketCapBillionsUsd) ? formattedMarketCap : undefined}
@@ -245,6 +262,17 @@
 	   "HEXA-B.ST"); wrap rather than clip so the full symbol stays visible,
 	   never hidden text under an ellipsis (unlike the other compact columns,
 	   whose formatted values have a bounded, predictable length). */
+	.identity {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 0.3rem;
+	}
+
+	.name-text {
+		min-width: 0;
+	}
+
 	td.symbol {
 		white-space: normal;
 		overflow-wrap: break-word;

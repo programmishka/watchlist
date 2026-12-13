@@ -10,8 +10,9 @@
 - **Implementation:** Implemented in the storage layer by TASK-049 (`src/research-store/`) and tested
   against real SQLite. Transported by the Research REST API (TASK-050): every response carries the
   generation and revisions, and the typed outcomes map to stable status and error codes
-  ([`docs/development/research-api.md`](../development/research-api.md)). **Not yet reachable by users:**
-  there is no UI; client handling is TASK-051, the recovery procedure TASK-056.
+  ([`docs/development/research-api.md`](../development/research-api.md)). Client handling
+  (generation-aware invalidation, request ownership, stable retry identities) is implemented by TASK-051
+  in the Research drawer, verified with mocked responses only; the recovery procedure is TASK-056.
 - **Recorded:** by TASK-059; finalized by TASK-049
 
 ## Context
@@ -95,7 +96,7 @@ restore: after renewal a client that reuses an old key makes a new create.
 
 History cursors embed the generation, the symbol and the symbol's state revision, so an old-generation
 cursor is rejected (`GENERATION_MISMATCH`) and a same-generation change returns `HISTORY_CHANGED`
-(see [ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed)).
+(see [ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)).
 
 ## Rationale
 
@@ -133,7 +134,7 @@ special case.
 
 ## Related
 
-[ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed);
+[ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed);
 [Target design §7](../architecture/research-target-architecture.md#7-revisions-retries-and-recovery-accepted--adr-015-implemented-by-task-049);
 [ADR-013](ADR-013-research-durable-object-storage.md); [ADR-016](ADR-016-research-resource-boundaries.md);
 [TASK-049](../tasks/049-transactional-research-persistence.md); [roadmap](../ROADMAP.md).

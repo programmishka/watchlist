@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Origin:** TASK-047 (binding product decisions), TASK-047 follow-up (O1–O11), TASK-048 (implementation and corrections), O17 (approved 2026-12-11)
-- **Implementation:** Pure domain implemented in `src/lib/shared/` (TASK-048); used by the storage layer (TASK-049) and exposed through the Research API (TASK-050); no UI yet
+- **Implementation:** Pure domain implemented in `src/lib/shared/` (TASK-048); used by the storage layer (TASK-049) and exposed through the Research API (TASK-050) and used by the client for validation and previews (TASK-051)
 - **Recorded:** by TASK-059 from `docs/architecture/stock-research-architecture-design.md` and the TASK-048b report
 
 ## Context

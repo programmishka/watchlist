@@ -1,4 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './support/test';
+import type { Page } from '@playwright/test';
+import { waitForResearchSettled } from './support/researchRoutes';
 import {
 	AAPL_STOCK,
 	FRACTIONAL_EQUAL_PRICE_TARGET_STOCK,
@@ -309,6 +311,7 @@ test.describe('Stock Cards: sorting', () => {
 
 		await page.goto('/');
 		await expect(stockRows(page)).toHaveCount(4);
+		await waitForResearchSettled(page);
 		apiRequests.length = 0;
 
 		await sortColumnSelect(page).selectOption({ label: 'Price' });
@@ -496,6 +499,7 @@ test.describe('Stock Cards: cross-presentation state preservation', () => {
 
 		await page.goto('/');
 		await expect(stockRows(page)).toHaveCount(4);
+		await waitForResearchSettled(page);
 		apiRequests.length = 0;
 
 		await page.setViewportSize({ width: STOCK_CARD_PRESENTATION_BREAKPOINT_PX, height: 1000 });

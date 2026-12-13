@@ -173,6 +173,13 @@ npm run test:e2e:ui     # interactive
   Cloudflare Access, KV, Yahoo or Frankfurter. `npm run dev:valuation` is started automatically
   (`http://localhost:5173`, reused if already running outside CI). The storage Worker is not needed
   because every `/api/*` call is intercepted.
+- Import `test` and `expect` from `tests/e2e/support/test.ts`, not from `@playwright/test`: it adds an
+  automatic default Research mock (every stock of a mocked Watchlist is *Not assessed*), because the page
+  always requests Research summaries. Research specs install `mockResearch` from
+  `tests/e2e/support/researchRoutes.ts` with their own handlers, which take precedence; a handler may
+  return `RESEARCH_NETWORK_FAILURE` to simulate a lost response. The Research specs are
+  `research-indicators`, `research-drawer` and `research-layout` (measured fit and review screenshots,
+  attached to the report).
 - Workers are pinned to 4. Higher parallelism produced intermittent failures on an 8-core machine,
   so change this number only on evidence.
 - User-visible behaviour changed by a UI task should be covered by a permanent spec. Temporary

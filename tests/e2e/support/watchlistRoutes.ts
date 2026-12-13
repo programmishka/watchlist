@@ -5,6 +5,7 @@ import type {
 	WatchlistsMetadataResponse,
 	WatchlistView
 } from '../../../src/lib/client/watchlistApi';
+import { rememberMembership } from './researchRoutes';
 
 /** Small reusable Playwright routing helpers for the deterministic `/api/watchlists*` endpoints (TASK-018 §6-7). */
 
@@ -57,6 +58,14 @@ export async function mockWatchlistView(
 	response: WatchlistView | JsonResponse
 ): Promise<RouteCallRecorder> {
 	const calls: string[] = [];
+	if (!isJsonResponse(response)) {
+		// Lets the default Research mock confirm exactly these stocks (see researchRoutes.ts).
+		rememberMembership(
+			page,
+			watchlistId,
+			response.stocks.map((stock) => stock.symbol)
+		);
+	}
 	await page.route(
 		new RegExp(`/api/watchlists/${escapeForRegExp(watchlistId)}$`),
 		async (route) => {

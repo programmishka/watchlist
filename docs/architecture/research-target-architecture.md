@@ -1,12 +1,14 @@
 # Stock Research — Target Architecture
 
-> **Status: accepted target design; persistence infrastructure and REST API implemented, UI not.**
+> **Status: accepted target design; persistence infrastructure, REST API and the first UI part implemented.**
 > Implemented: the pure Research domain in `src/lib/shared/` (TASK-048), the Research
 > persistence infrastructure (TASK-049) and the application services and REST API (TASK-050): the private storage Worker with its SQLite-backed
 > Durable Object, the application-owned repository and adapter, local development and the
-> integration tests. It is described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed)
+> integration tests. It is described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)
 > and [`docs/development/research-api.md`](../development/research-api.md); it is **not deployed** and no UI uses
-> it. **Not implemented:** the UI (TASK-051 to TASK-053). The running system is the KV-based
+> it. TASK-051 added the first UI part (per-stock status indicators and the detail drawer, realized in
+> [`ARCHITECTURE.md` §10.6](../../ARCHITECTURE.md#106-research-workspace-indicators-and-detail-drawer)).
+> **Not implemented:** the Research Overview (TASK-052) and the history presentation (TASK-053). The running system is the KV-based
 > Valuation application described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
 >
 > This document is the **authoritative** consolidated description of the accepted Research
@@ -263,7 +265,7 @@ with `rel="noopener noreferrer nofollow"`.
 ## 6. Persistence target (Accepted O6, O6c, O12, O15; implemented by TASK-049)
 
 > **Implementation status:** realized by TASK-049 and now described in
-> [`ARCHITECTURE.md`, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed).
+> [`ARCHITECTURE.md`, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed).
 > This section keeps the reasoning and the accepted rules; where the two differ, `ARCHITECTURE.md`
 > describes the code. Nothing is deployed.
 
@@ -507,6 +509,16 @@ per-object procedure, and no recovery endpoint may be added to the product.
 ---
 
 ## 10. Frontend target
+
+> **Realized by TASK-051** (and now described in
+> [`ARCHITECTURE.md` §10.6](../../ARCHITECTURE.md#106-research-workspace-indicators-and-detail-drawer)):
+> the per-page `ResearchWorkspace`, summary loading when the Valuation rows become available, the three read
+> states (plus *Research not loaded* for uncovered symbols), independent request generations with
+> generation-aware invalidation, the separate save lifecycle with scoped results, explicit frequency
+> clearing, the native `<dialog>` drawer with the single close policy and dirty-close confirmation, the
+> measured table fit (the marker adds no column), and the pre-save preview. **Still planned:** the Research
+> Overview with its own measured breakpoint (TASK-052) and history pagination with "History changed · Reload"
+> and snapshots labelled as records (TASK-053). The list below is kept as the original requirement text.
 
 Requirements carried from the TASK-047 follow-up and TASK-048a (Accepted as task directions);
 component structure **Proposed**:

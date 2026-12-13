@@ -16,6 +16,13 @@
 	--color-distance-favorable-bg: rgb(252, 255, 245);
 	--color-distance-unfavorable: rgb(159, 58, 56);
 	--color-distance-unfavorable-bg: rgb(255, 246, 246);
+	/* Research thesis status (TASK-051). Deliberately a different hue family
+	   from the Distance to Target green/red above, so a thesis can never be
+	   mistaken for a valuation signal; every status also has its own glyph. */
+	--color-thesis-intact: #0f6b6b;
+	--color-thesis-observation: #8a5a00;
+	--color-thesis-risk: #7a2e8e;
+	--color-thesis-muted: #4a4a4a;
 	--radius: 4px;
 }
 

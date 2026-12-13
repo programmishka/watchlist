@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (O6, O6c, O15 approved by the Product Owner on 2026-12-11)
 - **Origin:** TASK-047 follow-up (Revision 2), TASK-048a (local spike), TASK-048b (remote verification)
-- **Implementation:** Implemented locally by TASK-049 as infrastructure (storage Worker, schema, repository adapter, supervised local development, ordered deployment scripts); verified on real `workerd` and SQLite. Reachable through the Research REST API since TASK-050 (`createResearchServices`); **no UI** uses it, and **nothing is deployed**.
+- **Implementation:** Implemented locally by TASK-049 as infrastructure (storage Worker, schema, repository adapter, supervised local development, ordered deployment scripts); verified on real `workerd` and SQLite. Reachable through the Research REST API since TASK-050 (`createResearchServices`); the Research drawer (TASK-051) uses it, and **nothing is deployed**.
 - **Recorded:** by TASK-059 from the design record and the TASK-048a/048b reports
 
 ## Context
@@ -46,7 +46,7 @@ The separate Worker is the only shape that both the adapter and `getPlatformProx
   RPC methods; schema and forward-only migrations, SQL access, transaction orchestration, cursor,
   request hashing and logical size are separate small modules. The application side has the
   `ResearchRepository` contract, a Durable Object adapter and a factory
-  (`src/lib/server/research/`). Details: [ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-no-ui-not-deployed).
+  (`src/lib/server/research/`). Details: [ARCHITECTURE.md, Research storage](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed).
 - The Worker is private **by configuration** (`workers_dev` and `preview_urls` off, no routes, default
   `fetch` answers `404`). Tests verify the configuration; deployed exposure is not verified.
 - Scheduling is never expressed in SQL: the shared pure lifecycle and summary functions run inside the

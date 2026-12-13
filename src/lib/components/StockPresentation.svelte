@@ -9,6 +9,7 @@
 	import WatchlistTable from '$lib/components/WatchlistTable.svelte';
 	import WatchlistCards from '$lib/components/WatchlistCards.svelte';
 	import type { TargetPriceSaveResult } from '$lib/components/TargetPriceCell.svelte';
+	import type { ResearchIndicatorState } from '$lib/client/researchPresentation';
 
 	interface Props {
 		stocks: WatchlistStock[];
@@ -18,6 +19,8 @@
 		onSort: (column: WatchlistSortColumn) => void;
 		onRemove: (symbol: string) => void;
 		onSaveTargetPrice: (symbol: string, targetPrice: number) => Promise<TargetPriceSaveResult>;
+		researchIndicatorFor: (symbol: string) => ResearchIndicatorState;
+		onOpenResearch: (symbol: string) => void;
 	}
 
 	let {
@@ -27,7 +30,9 @@
 		allocationBySymbol,
 		onSort,
 		onRemove,
-		onSaveTargetPrice
+		onSaveTargetPrice,
+		researchIndicatorFor,
+		onOpenResearch
 	}: Props = $props();
 
 	// Responsive Table/Card presentation switch (TASK-036, relocated from
@@ -74,6 +79,8 @@
 		{onSort}
 		{onRemove}
 		{onSaveTargetPrice}
+		{researchIndicatorFor}
+		{onOpenResearch}
 	/>
 {:else}
 	<WatchlistCards
@@ -84,5 +91,7 @@
 		{onSort}
 		{onRemove}
 		{onSaveTargetPrice}
+		{researchIndicatorFor}
+		{onOpenResearch}
 	/>
 {/if}

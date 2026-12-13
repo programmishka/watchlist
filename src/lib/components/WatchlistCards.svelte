@@ -14,6 +14,8 @@
 	import TargetPriceCell, {
 		type TargetPriceSaveResult
 	} from '$lib/components/TargetPriceCell.svelte';
+	import ResearchStatusIndicator from '$lib/components/ResearchStatusIndicator.svelte';
+	import type { ResearchIndicatorState } from '$lib/client/researchPresentation';
 
 	interface Props {
 		stocks: WatchlistStock[];
@@ -23,6 +25,8 @@
 		onSort: (column: WatchlistSortColumn) => void;
 		onRemove: (symbol: string) => void;
 		onSaveTargetPrice: (symbol: string, targetPrice: number) => Promise<TargetPriceSaveResult>;
+		researchIndicatorFor: (symbol: string) => ResearchIndicatorState;
+		onOpenResearch: (symbol: string) => void;
 	}
 
 	let {
@@ -32,7 +36,9 @@
 		allocationBySymbol,
 		onSort,
 		onRemove,
-		onSaveTargetPrice
+		onSaveTargetPrice,
+		researchIndicatorFor,
+		onOpenResearch
 	}: Props = $props();
 
 	// Card mode has no sortable column headers (§45), so it exposes an
@@ -85,6 +91,14 @@
 			<div class="card-header">
 				<span class="symbol">{stock.symbol}</span>
 				<span class="card-name">{stock.name ?? MISSING_VALUE_PLACEHOLDER}</span>
+				<span class="card-research">
+					<ResearchStatusIndicator
+						symbol={stock.symbol}
+						state={researchIndicatorFor(stock.symbol)}
+						showLabel
+						onOpen={onOpenResearch}
+					/>
+				</span>
 			</div>
 
 			<div class="card-valuation">
@@ -214,6 +228,10 @@
 		font-size: 1.1rem;
 		font-weight: 700;
 		overflow-wrap: break-word;
+	}
+
+	.card-research {
+		margin-left: auto;
 	}
 
 	.card-name {
