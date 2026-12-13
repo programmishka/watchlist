@@ -1194,10 +1194,16 @@ review). *Review schedule*: frequency radios, the calculated **next review perio
 schedule source. *Research notes*: monitoring focus, comment and source link. The drawer's own width decides
 between one and two columns. Fiscal years are a bounded native `<select>` for both the reporting period and the
 manual next-review period: every year the shared domain accepts (1900–2100, `fiscalPeriod.ts`) stays reachable,
-with a window of nearby years first (`researchFiscalYears.ts`). The calendar year suggests where the window
-starts for a first review, a later review centres on the last relevant fiscal year (never before the calendar
-year) and a correction centres on the stored year; nothing is pre-selected and an unset optional period stays
-unset.
+with a window of nearby years first (`researchFiscalYears.ts`). A new review starts with the reporting year
+**preselected**: the current calendar year for a first review, the last reviewed fiscal year (the latest reviewed
+earnings period, else the current review's own reporting period, else the calendar year) for a later one; a
+correction keeps its stored year. The preselected year is part of the draft's starting values (an untouched form
+is not dirty), is never re-applied over the user's choice, and "Choose…" remains available. Because a year alone is
+not a period, an event-driven review whose period is left unchosen records no reporting period (the optional
+period stays unset); an earnings review still needs one. When the user switches the schedule source to
+*Set period manually* and no manual period is stored, the fiscal year of the automatically calculated next
+period is preselected if one can be calculated (the period itself stays the user's choice); a stored manual
+period is offered instead and an already chosen year is kept.
 
 Frequency and the manual next-review period keep three states (omitted, `null`, value) end to end, and the
 radio wording follows what is stored (`frequencyChoices`, `overrideChoices` in `researchDraft.ts`): on an append

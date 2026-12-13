@@ -601,8 +601,50 @@ describe('append', () => {
 
 		expect(api.appendResearchReview).not.toHaveBeenCalled();
 		expect(workspace.fieldErrors.thesisStatus).toBeDefined();
-		expect(workspace.fieldErrors.reportingPeriod).toBeDefined();
+		// The fiscal year is preselected, so only the missing period is reported.
+		expect(workspace.fieldErrors.period).toBeDefined();
+		expect(workspace.fieldErrors.fiscalYear).toBeUndefined();
 		expect(workspace.preview.kind).toBe('none');
+	});
+
+	it('preselects the calendar year for a first review and keeps the untouched form clean', async () => {
+		const { workspace, api } = create();
+		await openUnassessed(workspace, api);
+		workspace.startAppend();
+		expect(workspace.activeDraft?.values.fiscalYear).toBe('2026');
+		expect(workspace.activeDraftDirty).toBe(false);
+	});
+
+	it('preselects the last reviewed fiscal year for a later review', async () => {
+		const { workspace, api } = create();
+		await openAssessed(workspace, api, 'AAPL', {
+			summary: { lastReviewedEarningsPeriod: { fiscalYear: 2025, period: 'Q3' } }
+		});
+		workspace.startAppend();
+		expect(workspace.activeDraft?.values.fiscalYear).toBe('2025');
+		expect(workspace.activeDraftDirty).toBe(false);
+	});
+
+	it('preserves the stored fiscal year of a correction', async () => {
+		const { workspace, api } = create();
+		await openAssessed(workspace, api, 'AAPL', {
+			review: { reportingPeriod: { fiscalYear: 2019, period: 'Q2' } },
+			summary: { lastReviewedEarningsPeriod: { fiscalYear: 2025, period: 'Q3' } }
+		});
+		workspace.startEdit();
+		expect(workspace.activeDraft?.values.fiscalYear).toBe('2019');
+	});
+
+	it('does not overwrite an explicitly chosen year when other fields change', async () => {
+		const { workspace, api } = create();
+		await openUnassessed(workspace, api);
+		workspace.startAppend();
+		workspace.updateDraft({ fiscalYear: '2031' });
+		workspace.updateDraft({ reviewType: 'EVENT_DRIVEN' });
+		workspace.updateDraft({ thesisStatus: 'AT_RISK', period: 'Q2' });
+		expect(workspace.activeDraft?.values.fiscalYear).toBe('2031');
+		workspace.updateDraft({ fiscalYear: '' });
+		expect(workspace.activeDraft?.values.fiscalYear).toBe('');
 	});
 
 	it('guards against duplicate submission while a save is in flight', async () => {

@@ -201,3 +201,14 @@ Across four full E2E runs with the new spec file, two runs had failures in `watc
 ### Divergences and remaining limitations
 
 No divergence from the approved UX concept. Limitations: the fiscal-year suggestion cannot know a company's fiscal calendar (by design); a native `<select>` of 201 years is long on touch devices (type-ahead and the nearby window mitigate it); the marker tooltip is a native `title`, unavailable on touch screens; the intermittent sorting failures above are unresolved.
+
+## 14. Addendum: fiscal-year preselection
+
+The first delivery of §5 *Fiscal year selection* offered the year list but preselected nothing (the completion report, decision 4, recorded this). The Product Owner asked for the missing preselection; it was added without changing domain validation, scheduling logic or the API.
+
+- **First review:** the current calendar year is preselected. **New later review:** the last reviewed fiscal year (latest reviewed earnings period, else the current review's reporting period), otherwise the calendar year; the earlier `max(last, calendar year)` rule was replaced because the specification asks for the last reviewed year itself. **Correction:** the stored year, unchanged.
+- **Manual next-review period:** choosing *Set period manually* (nothing stored) preselects the fiscal year of the automatically calculated period (`nextAutomaticReviewPeriod` over the preview's resulting anchor and frequency) when one exists; the period stays unchosen; a stored manual period is offered instead; a year the user already chose is never overwritten. The list still spans 1900–2100 with "Choose…".
+- The preselected year is in the draft's starting values (`newReviewValues(now, year)`), so an untouched form is not dirty.
+- **Decision without explicit guidance:** a year alone is not a reporting period. For an **event-driven** review (period optional), an unchosen period now means no reporting period is recorded, even though the year is preselected; otherwise the optional period could no longer be left unset. For an earnings review a missing period is still reported (on the period control only). Client form mapping only (`rawDraftInput`); the shared validators are unchanged.
+- **Tests:** `researchDraft.spec.ts` (context rules, no overwrite, automatic-year patch), `researchWorkspace.spec.ts` (first, later and correcting drafts, clean start, explicit choice kept), `research-review-form.spec.ts` (first/later/manual preselection, payloads, 1900–2100 reachable, optional period unset); existing specs updated for the preselected year.
+- **E2E observation:** after this change the first Playwright invocation after a source edit twice failed at page load (`.stock-row` not found, or the drawer not opening) and passed on re-run; the cause was not diagnosed (a cold dev server is suspected, not shown). See the verification results in the final report.

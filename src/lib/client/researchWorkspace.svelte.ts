@@ -816,7 +816,10 @@ export class ResearchWorkspace {
 		if (!this.prepareNewDraft()) {
 			return;
 		}
-		const values = newReviewValues(this.now());
+		const values = newReviewValues(
+			this.now(),
+			buildFormContext(detail, 'append', this.now()).reportingYearAnchor
+		);
 		this.setDraft(drawer.symbol, {
 			mode: 'append',
 			values,

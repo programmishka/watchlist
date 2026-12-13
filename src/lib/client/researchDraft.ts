@@ -100,12 +100,18 @@ export function localDateString(now: Date): string {
 	return `${pad(now.getFullYear(), 4)}-${pad(now.getMonth() + 1, 2)}-${pad(now.getDate(), 2)}`;
 }
 
-/** A blank new-review draft: local today, an earnings review, nothing chosen yet. */
-export function newReviewValues(now: Date): ReviewFormValues {
+/**
+ * A new-review draft: local today, an earnings review, nothing chosen yet except
+ * the suggested fiscal year, when the caller has one (see
+ * {@link buildFormContext}). It is part of the starting values, so an untouched
+ * form is not dirty; the user can change it or choose "Choose…" to leave the
+ * period unset.
+ */
+export function newReviewValues(now: Date, fiscalYear?: number): ReviewFormValues {
 	return {
 		reviewedAt: localDateString(now),
 		reviewType: 'EARNINGS',
-		fiscalYear: '',
+		fiscalYear: fiscalYear === undefined ? '' : String(fiscalYear),
 		period: '',
 		thesisStatus: '',
 		frequency: 'INHERIT',
@@ -172,7 +178,12 @@ function rawDraftInput(values: ReviewFormValues): Record<string, unknown> {
 		reviewedAt: values.reviewedAt === '' ? undefined : values.reviewedAt,
 		reviewType: values.reviewType,
 		thesisStatus: values.thesisStatus === '' ? undefined : values.thesisStatus,
-		reportingPeriod: periodInput(values.fiscalYear, values.period, false),
+		// A fiscal year alone is not a reporting period: for an event-driven review, where the
+		// period is optional, no chosen period means none is recorded (the year may be preselected).
+		reportingPeriod:
+			values.reviewType === 'EVENT_DRIVEN' && values.period === ''
+				? undefined
+				: periodInput(values.fiscalYear, values.period, false),
 		monitoringFocus: values.monitoringFocus,
 		comment: values.comment,
 		sourceUrl: values.sourceUrl
@@ -407,7 +418,11 @@ export interface ReviewFormContext {
 	readonly existingFrequency?: ReviewFrequency;
 	/** The current review's manual next-review period. */
 	readonly existingOverride?: FiscalPeriod;
-	/** Centre of the convenient fiscal-year window for the reporting period. */
+	/**
+	 * The suggested reporting fiscal year, which also centres the year window: the current
+	 * calendar year for a first review, the last reviewed fiscal year (else the calendar year)
+	 * for a later one, the stored year for a correction. A new review starts with it selected.
+	 */
 	readonly reportingYearAnchor: number;
 	/** Centre of the convenient fiscal-year window for the manual next-review period. */
 	readonly overrideYearAnchor: number;
@@ -438,12 +453,14 @@ export function buildFormContext(
 		};
 	}
 	const { currentReview, summary } = detail;
-	const lastRelevantYear =
+	// The last reviewed fiscal year: the latest reviewed earnings period, else the current
+	// review's own reporting period.
+	const lastReviewedYear =
 		summary.lastReviewedEarningsPeriod?.fiscalYear ?? currentReview.reportingPeriod?.fiscalYear;
 	const reportingYearAnchor =
 		mode === 'edit'
-			? (currentReview.reportingPeriod?.fiscalYear ?? lastRelevantYear ?? calendarYear)
-			: Math.max(lastRelevantYear ?? calendarYear, calendarYear);
+			? (currentReview.reportingPeriod?.fiscalYear ?? lastReviewedYear ?? calendarYear)
+			: (lastReviewedYear ?? calendarYear);
 	return {
 		mode,
 		isFirstReview: false,
@@ -553,20 +570,30 @@ export function overrideChoices(
 export function overridePatchFor(
 	choice: OverrideChoice,
 	values: ReviewFormValues,
-	context: ReviewFormContext
+	context: ReviewFormContext,
+	automaticPeriod?: FiscalPeriod
 ): Partial<ReviewFormValues> {
 	const existing = context.existingOverride;
 	if (choice === 'SET') {
 		if (values.overrideChoice === 'SET') {
 			return {};
 		}
-		return existing === undefined
-			? { overrideChoice: 'SET' }
-			: {
-					overrideChoice: 'SET',
-					overrideFiscalYear: String(existing.fiscalYear),
-					overridePeriod: existing.period
-				};
+		if (existing !== undefined) {
+			return {
+				overrideChoice: 'SET',
+				overrideFiscalYear: String(existing.fiscalYear),
+				overridePeriod: existing.period
+			};
+		}
+		// Nothing stored: start from the automatically calculated fiscal year, when there is one.
+		// Only the year is suggested; the period stays the user's choice.
+		return {
+			overrideChoice: 'SET',
+			...(automaticPeriod !== undefined &&
+				values.overrideFiscalYear === '' && {
+					overrideFiscalYear: String(automaticPeriod.fiscalYear)
+				})
+		};
 	}
 	const restore = context.mode === 'edit' ? existing : undefined;
 	return {

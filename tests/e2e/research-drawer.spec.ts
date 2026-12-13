@@ -348,7 +348,8 @@ test.describe('Adding a review', () => {
 		await dialog.getByRole('button', { name: 'Save review' }).click();
 
 		await expect(dialog.getByText('Enter the review date.')).toBeVisible();
-		await expect(dialog.getByText('Earnings reviews need a reporting period.')).toBeVisible();
+		// The fiscal year is preselected, so only the period is missing.
+		await expect(dialog.getByText('Choose a period.')).toBeVisible();
 		await expect(dialog.getByText('Choose a thesis status.')).toBeVisible();
 		await expect(dialog.getByText('Only http and https links are allowed.')).toBeVisible();
 		await expect(dialog.getByLabel('Review date')).toHaveAttribute('aria-invalid', 'true');

@@ -109,6 +109,9 @@ describe('parseReviewForm (append)', () => {
 		const earnings = parseReviewForm(values({ fiscalYear: '', period: '' }), 'append');
 		expect(earnings.ok).toBe(false);
 		expect(!earnings.ok && earnings.errors.reportingPeriod).toContain('reporting period');
+		// A preselected year without a period is still an incomplete earnings period.
+		const yearOnly = parseReviewForm(values({ fiscalYear: '2026', period: '' }), 'append');
+		expect(!yearOnly.ok && Object.keys(yearOnly.errors)).toEqual(['period']);
 
 		const event = parseReviewForm(
 			values({ reviewType: 'EVENT_DRIVEN', fiscalYear: '', period: '' }),
@@ -116,11 +119,17 @@ describe('parseReviewForm (append)', () => {
 		);
 		expect(event.ok && event.draft.reportingPeriod).toBeUndefined();
 
-		const half = parseReviewForm(
+		// The year is preselected, so a year without a period is not a reporting period: it stays unset.
+		const yearOnlyEvent = parseReviewForm(
 			values({ reviewType: 'EVENT_DRIVEN', fiscalYear: '2026', period: '' }),
 			'append'
 		);
-		expect(half.ok).toBe(false);
+		expect(yearOnlyEvent.ok && yearOnlyEvent.draft.reportingPeriod).toBeUndefined();
+		const periodOnlyEvent = parseReviewForm(
+			values({ reviewType: 'EVENT_DRIVEN', fiscalYear: '', period: 'Q2' }),
+			'append'
+		);
+		expect(periodOnlyEvent.ok).toBe(false);
 	});
 
 	it('never infers or rounds a fiscal year', () => {
@@ -317,7 +326,14 @@ describe('form context', () => {
 		expect(newReviewValues(NOW).fiscalYear).toBe('');
 	});
 
-	it('centres a later review on the last relevant year, never before the calendar year', () => {
+	it('preselects the current calendar year for a first review', () => {
+		const context = buildFormContext(unassessedDetail('AAPL'), 'append', NOW);
+		expect(newReviewValues(NOW, context.reportingYearAnchor).fiscalYear).toBe('2026');
+		// The blank draft (no suggestion) still selects nothing.
+		expect(newReviewValues(NOW).fiscalYear).toBe('');
+	});
+
+	it('preselects the last reviewed fiscal year for a later review, whatever the calendar year', () => {
 		const recent = assessedDetail('AAPL', {
 			summary: { lastReviewedEarningsPeriod: { fiscalYear: 2027, period: 'Q1' } }
 		});
@@ -325,7 +341,20 @@ describe('form context', () => {
 		const stale = assessedDetail('AAPL', {
 			summary: { lastReviewedEarningsPeriod: { fiscalYear: 2019, period: 'Q1' } }
 		});
-		expect(buildFormContext(stale, 'append', NOW).reportingYearAnchor).toBe(2026);
+		expect(buildFormContext(stale, 'append', NOW).reportingYearAnchor).toBe(2019);
+	});
+
+	it('falls back to the current review’s period, then to the calendar year', () => {
+		const eventOnly = assessedDetail('AAPL', {
+			review: { reviewType: 'EVENT_DRIVEN', reportingPeriod: { fiscalYear: 2024, period: 'H2' } },
+			summary: { lastReviewedEarningsPeriod: undefined }
+		});
+		expect(buildFormContext(eventOnly, 'append', NOW).reportingYearAnchor).toBe(2024);
+		const nothing = assessedDetail('AAPL', {
+			review: { reviewType: 'EVENT_DRIVEN', reportingPeriod: undefined },
+			summary: { lastReviewedEarningsPeriod: undefined }
+		});
+		expect(buildFormContext(nothing, 'append', NOW).reportingYearAnchor).toBe(2026);
 	});
 
 	it('centres a correction on the stored period so the stored value stays in the window', () => {
@@ -459,10 +488,39 @@ describe('next review period choices and payload', () => {
 		);
 	});
 
-	it('starts empty when nothing is stored and leaves a chosen period alone', () => {
+	it('starts empty when nothing is stored and no automatic period is available', () => {
 		expect(overridePatchFor('SET', values(), withoutManual('append'))).toEqual({
 			overrideChoice: 'SET'
 		});
+	});
+
+	it('preselects only the automatically calculated fiscal year, never the period', () => {
+		const automatic = { fiscalYear: 2027, period: 'Q1' } as const;
+		expect(overridePatchFor('SET', values(), withoutManual('append'), automatic)).toEqual({
+			overrideChoice: 'SET',
+			overrideFiscalYear: '2027'
+		});
+		expect(overridePatchFor('SET', values(), withoutManual('edit'), automatic)).toEqual({
+			overrideChoice: 'SET',
+			overrideFiscalYear: '2027'
+		});
+	});
+
+	it('never overwrites a year the user already chose or a stored manual period', () => {
+		const automatic = { fiscalYear: 2027, period: 'Q1' } as const;
+		const typed = values({ overrideFiscalYear: '2031' });
+		expect(
+			overridePatchFor('SET', typed, withoutManual('append'), automatic).overrideFiscalYear
+		).toBeUndefined();
+		expect(overridePatchFor('SET', values(), withManual('append'), automatic)).toMatchObject({
+			overrideFiscalYear: '2028',
+			overridePeriod: 'H1'
+		});
+		const chosen = values({ overrideChoice: 'SET', overrideFiscalYear: '2031' });
+		expect(overridePatchFor('SET', chosen, withoutManual('append'), automatic)).toEqual({});
+	});
+
+	it('leaves a chosen period alone', () => {
 		const chosen = values({
 			overrideChoice: 'SET',
 			overrideFiscalYear: '2030',

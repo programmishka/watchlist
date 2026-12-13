@@ -272,3 +272,17 @@ export function previewHighlights(
 	// `preview.overrideWarning` is shown with the schedule it concerns, not here.
 	return { rows, notes };
 }
+
+/**
+ * The automatically calculated next review period of a ready preview (from the
+ * shared scheduling function over the resulting anchor and frequency), whether or
+ * not a manual period currently wins. `undefined` when none can be calculated.
+ */
+export function automaticPeriodOf(preview: PlanPreviewView): FiscalPeriod | undefined {
+	return preview.kind === 'ready'
+		? nextAutomaticReviewPeriod(
+				preview.after.lastReviewedEarningsPeriod,
+				preview.after.reviewFrequency
+			)
+		: undefined;
+}

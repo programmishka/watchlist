@@ -28,6 +28,7 @@
 	} from '$lib/client/researchPresentation';
 	import FiscalYearSelect from '$lib/components/FiscalYearSelect.svelte';
 	import ResearchGlyph from '$lib/components/ResearchGlyph.svelte';
+	import { automaticPeriodOf } from '$lib/client/researchPlanPreview';
 	import ResearchPlanPreview from '$lib/components/ResearchPlanPreview.svelte';
 
 	interface Props {
@@ -62,6 +63,7 @@
 	let suggestion = $derived(suggestedFrequencyFor(values.thesisStatus));
 	let frequencyOptions = $derived(frequencyChoices(context));
 	let overrideOptions = $derived(overrideChoices(context, values));
+	let automaticPeriod = $derived(automaticPeriodOf(form.preview));
 	let ready = $derived(form.preview.kind === 'ready' ? form.preview : undefined);
 	let nextPeriod = $derived(ready?.after.nextReviewPeriod);
 	let nextSchedule = $derived(scheduleKindOf(ready?.after.nextReviewPeriodSource));
@@ -418,7 +420,8 @@
 								name="rf-override"
 								value={option.value}
 								checked={values.overrideChoice === option.value}
-								onchange={() => onChange(overridePatchFor(option.value, values, context))}
+								onchange={() =>
+									onChange(overridePatchFor(option.value, values, context, automaticPeriod))}
 							/>
 							<span>{option.label}</span>
 						</label>

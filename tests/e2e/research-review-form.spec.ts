@@ -259,30 +259,126 @@ test.describe('Review form structure', () => {
 });
 
 test.describe('Fiscal-year selector', () => {
-	test('is bounded, keeps 1900-2100 reachable, lists nearby years first and selects nothing', async ({
-		page
-	}) => {
+	test('is bounded, keeps 1900-2100 reachable and lists nearby years first', async ({ page }) => {
 		await openApp(page, { detail: (symbol) => unassessedDetailDto(symbol) });
 		const dialog = await openDrawer(page);
 		await dialog.getByRole('button', { name: 'Add first review' }).click();
 
 		const select = dialog.locator('#rf-fiscalYear');
 		await expect(select).toHaveJSProperty('tagName', 'SELECT');
-		await expect(select).toHaveValue('');
 		const years = await select
 			.locator('option')
 			.evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
 		const numeric = years.filter((value) => value !== '').map(Number);
+		// "Choose…" stays available, so an optional period can be left unset.
 		expect(years[0]).toBe('');
 		expect(numeric).toHaveLength(201);
 		expect(new Set(numeric).size).toBe(201);
 		expect(Math.min(...numeric)).toBe(1900);
 		expect(Math.max(...numeric)).toBe(2100);
 
-		// The current calendar year suggests where the list starts (newest nearby year first).
 		const thisYear = await page.evaluate(() => new Date().getFullYear());
 		expect(numeric[0]).toBe(thisYear + 2);
 		expect(numeric.slice(0, 7)).toContain(thisYear);
+	});
+
+	test('preselects the current calendar year for a first review and the form starts clean', async ({
+		page
+	}) => {
+		await openApp(page, { detail: (symbol) => unassessedDetailDto(symbol) });
+		const dialog = await openDrawer(page);
+		await dialog.getByRole('button', { name: 'Add first review' }).click();
+		const thisYear = await page.evaluate(() => String(new Date().getFullYear()));
+		await expect(dialog.locator('#rf-fiscalYear')).toHaveValue(thisYear);
+		await expect(dialog.locator('#rf-period')).toHaveValue('');
+		// Untouched, so closing needs no discard confirmation.
+		let asked = false;
+		page.on('dialog', () => (asked = true));
+		await page.keyboard.press('Escape');
+		await expect(drawer(page)).toBeHidden();
+		expect(asked).toBe(false);
+	});
+
+	test('preselects the last reviewed fiscal year for a later review, sending it unchanged', async ({
+		page
+	}) => {
+		const calls = await openApp(page, {
+			detail: (symbol) =>
+				assessedDetailDto(symbol, {
+					summary: { lastReviewedEarningsPeriod: { fiscalYear: 2025, period: 'Q3' } }
+				}),
+			append: () => mutationDto(assessedDetailDto('AAPL', { symbolRevision: 8 }))
+		});
+		const dialog = await openDrawer(page);
+		await dialog.getByRole('button', { name: 'Add review' }).click();
+		await expect(dialog.locator('#rf-fiscalYear')).toHaveValue('2025');
+		await dialog.locator('#rf-period').selectOption('Q4');
+		await dialog.getByRole('radio', { name: 'Intact', exact: true }).check();
+		await dialog.getByRole('button', { name: 'Save review' }).click();
+		await expect(dialog.getByTestId('research-feedback')).toBeVisible();
+		expect(calls.append[0].body).toMatchObject({
+			reportingPeriod: { fiscalYear: 2025, period: 'Q4' }
+		});
+	});
+
+	test('never overwrites a year the user chose, and an optional period can stay unset', async ({
+		page
+	}) => {
+		const calls = await openApp(page, {
+			detail: (symbol) => unassessedDetailDto(symbol),
+			append: () => mutationDto(assessedDetailDto('AAPL', { symbolRevision: 8 }))
+		});
+		const dialog = await openDrawer(page);
+		await dialog.getByRole('button', { name: 'Add first review' }).click();
+		await dialog.locator('#rf-fiscalYear').selectOption('1950');
+		await dialog.locator('#rf-reviewType').selectOption('EVENT_DRIVEN');
+		await dialog.getByRole('radio', { name: 'At risk', exact: true }).check();
+		await expect(dialog.locator('#rf-fiscalYear')).toHaveValue('1950');
+
+		// A year without a period is no reporting period for an event-driven review.
+		await dialog.getByRole('button', { name: 'Save review' }).click();
+		await expect(dialog.getByTestId('research-feedback')).toBeVisible();
+		expect('reportingPeriod' in calls.append[0].body).toBe(false);
+	});
+
+	test('preselects the automatically calculated fiscal year for a manual period', async ({
+		page
+	}) => {
+		const calls = await openApp(page, {
+			detail: (symbol) => assessedDetailDto(symbol),
+			append: () => mutationDto(assessedDetailDto('AAPL', { symbolRevision: 8 }))
+		});
+		const dialog = await openDrawer(page);
+		await dialog.getByRole('button', { name: 'Add review' }).click();
+		await fillMinimalReview(dialog);
+		await dialog.getByRole('radio', { name: 'Quarterly', exact: true }).check();
+		// Q4 FY2026 on a quarterly plan rolls over to Q1 FY2027.
+		await expect(dialog.getByTestId('form-next-review')).toContainText('Q1 FY2027');
+		await dialog.getByRole('radio', { name: 'Set period manually' }).check();
+		await expect(dialog.locator('#rf-overrideFiscalYear')).toHaveValue('2027');
+		// Only the year is suggested; the period remains the user's choice.
+		await expect(dialog.locator('#rf-overridePeriod')).toHaveValue('');
+		const options = await dialog
+			.locator('#rf-overrideFiscalYear option')
+			.evaluateAll((all) => all.map((option) => (option as HTMLOptionElement).value));
+		expect(options).toContain('1900');
+		expect(options).toContain('2100');
+
+		await dialog.locator('#rf-overrideFiscalYear').selectOption('2031');
+		await dialog.locator('#rf-overridePeriod').selectOption('H1');
+		await dialog.getByRole('button', { name: 'Save review' }).click();
+		await expect(dialog.getByTestId('research-feedback')).toBeVisible();
+		expect(calls.append[0].body).toMatchObject({
+			nextReviewPeriodOverride: { fiscalYear: 2031, period: 'H1' }
+		});
+	});
+
+	test('has no automatic year to offer before a schedule can be calculated', async ({ page }) => {
+		await openApp(page, { detail: (symbol) => unassessedDetailDto(symbol) });
+		const dialog = await openDrawer(page);
+		await dialog.getByRole('button', { name: 'Add first review' }).click();
+		await dialog.getByRole('radio', { name: 'Set period manually' }).check();
+		await expect(dialog.locator('#rf-overrideFiscalYear')).toHaveValue('');
 	});
 
 	test('sends exactly the chosen historical year', async ({ page }) => {
@@ -343,7 +439,8 @@ test.describe('Validation', () => {
 		const calls = await openApp(page, { detail: (symbol) => unassessedDetailDto(symbol) });
 		const dialog = await openDrawer(page);
 		await dialog.getByRole('button', { name: 'Add first review' }).click();
-		// A valid period but no year: the year is wrong, the period is not.
+		// A valid period but the year deliberately cleared: the year is wrong, the period is not.
+		await dialog.locator('#rf-fiscalYear').selectOption('');
 		await dialog.locator('#rf-period').selectOption('Q3');
 		await dialog.getByRole('radio', { name: 'Intact', exact: true }).check();
 		await dialog.getByRole('button', { name: 'Save review' }).click();
