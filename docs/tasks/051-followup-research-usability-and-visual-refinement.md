@@ -1,0 +1,125 @@
+# TASK-051 Follow-up — Research Usability and Visual Refinement
+
+**Status:** Ready  
+**Prerequisite:** TASK-051 (accepted)  
+**Next task:** TASK-052 — Responsive Research Overview
+
+## 1. Context and objective
+
+The Product Owner reviewed the implemented Research indicator, responsive Valuation views and Research detail drawer in actual use. The underlying architecture is accepted. The UI currently exposes too much internal domain terminology, uses unnecessarily wide controls and repeats information. Improve the existing experience before building the Research Overview and History.
+
+Read CLAUDE.md, ARCHITECTURE.md, the Research target architecture, the Research API contract, the decision register, ROADMAP.md and TASK-051 before implementation. Inspect the actual components, workspace and shared domain helpers. The Product Owner approves the UX refinements specified below; this does not authorize changes to domain rules or transport contracts.
+
+## 2. Scope and architectural constraints
+
+- Preserve the independent ResearchWorkspace and WatchlistWorkspace, the page-owned drawer, typed API client and existing shared validators and preview helpers.
+- Keep Target Price and Savings Amount central to Valuation. Do not introduce a Research table column or reduce the existing numeric column widths.
+- Preserve all seven Research indicator states, user isolation, revision checks, retry identity, independent request/save lifecycles and dirty-draft protection.
+- Reuse existing CSS tokens, SVG icons and components where appropriate. No new UI library or production dependency.
+- Keep server authority unchanged. No server, storage, API-contract, scheduling or allocation changes.
+
+## 3. Valuation Research indicator
+
+Place the Table indicator immediately after the visible company name, rather than at the far end of the Name cell. For long names, allow the name to truncate while keeping the indicator visible and operable. Do not let the indicator shrink or overlap adjacent cells. Preserve the full company name affordance.
+
+Provide a clear hover tooltip containing the complete Research status, an accessible name including symbol and status, visible keyboard focus and a usable pointer/touch target. Do not rely on hover or color alone. Preserve the existing Retry behavior for unavailable data and the distinction between unknown and Not assessed. Cards retain the written-out status in their header, wrapping gracefully when necessary.
+
+Measure the Table at 1120, 1280 and 1600 CSS pixels. Preserve the existing 1120px breakpoint, 96px Target Price input and absence of horizontal scrolling. Verify long company names and symbols as well as ordinary fixtures.
+
+## 4. Detail drawer — read mode
+
+Use a compact header containing symbol, company name, one prominent thesis/status indicator and the close action. Remove duplicate thesis presentation. Keep the drawer accessible as Research for the selected symbol.
+
+Replace the visually heavy Valuation box with a compact read-only context strip: Price, Target Price and Distance. Retain currency and existing numeric formatting and distance semantics. Wrap on narrow screens. Do not make Valuation editable here.
+
+Present the current review in a coherent information hierarchy:
+
+- Last review date, review type, reviewed reporting period and effective review frequency.
+- Latest reviewed earnings period (the user-facing name for Earnings Anchor). Keep it distinguishable from the current review's reporting period, especially after event-driven or backdated reviews.
+- Prominent Next review period, with an accurate Automatic schedule / Manual schedule / Not scheduled indication. Never imply a calendar due date or overdue status from a fiscal period alone.
+- Monitoring focus, comment and source link when present; preserve safe text rendering and existing URL validation.
+- Add review and Edit current review as distinct actions; show the review count without introducing a history button.
+
+Keep the first-review empty state clear and actionable. Preserve loading, unavailable, retry, conflict and save feedback. Avoid duplicate status text and unnecessary persistent success banners while retaining accessible confirmation of saves, including saves completed after closing the drawer.
+
+## 5. Review form layout
+
+Organize the form into three sections: Review details, Review schedule, Research notes.
+
+### Review details
+
+Use a compact two-column layout where the drawer width permits, stacking at narrow widths. Group Review date with Review type, and Reporting period with Fiscal year. Use native accessible controls. Present the three thesis choices as clearly labelled radio options with the existing status glyphs and colors. Do not silently select a thesis for a first review if the existing workflow requires explicit selection.
+
+Keep Earnings review and Event-driven review distinct. Preserve required/optional reporting-period semantics for each type. Reduce verbose help text to concise contextual explanations, without hiding material consequences.
+
+### Fiscal year selection
+
+Replace unrestricted numeric year entry with a bounded year selector for both reporting period and manual next-review period. All values permitted by the existing shared domain validators must remain reachable (currently 1900–2100; verify actual bounds, including any distinction between reporting and derived periods). Use the current calendar year as a convenient first-review suggestion and the last relevant fiscal year for subsequent reviews when appropriate. Keep the actual stored value when correcting an existing review. Do not infer the company's reporting period from the review date or silently overwrite an existing draft. Future fiscal years remain valid within the existing domain rules. Prefer convenient nearby years without excluding historical values. Preserve a genuinely unset optional reporting period.
+
+### Review schedule
+
+Present Annually, Semi-annually, Quarterly and No scheduled review as understandable choices, preferably compact radio controls. Where inheritance or an unset value is meaningful, provide a context-appropriate Not set or Keep existing frequency choice. Preserve the distinction between omission, explicit null and a concrete value; never collapse these merely because they currently produce the same display.
+
+Show the resulting next review period prominently within this section. Use contextual actions such as Use automatic schedule, Keep existing manual period, Reset to automatic schedule and Set period manually only where applicable. A checkbox or equivalent simple control may reveal the manual fiscal period/year fields, but must not remove the ability to preserve or explicitly clear an existing override.
+
+Preserve the accepted lifecycle: earnings reviews normally reset manual overrides, event-driven reviews retain them when the frequency is unchanged, and non-current backdated reviews cannot change current frequency or override. An explicit frequency change and all other cases must follow the actual shared lifecycle, not simplified UI assumptions. A manual period earlier than the automatic period must retain the existing warning/validation semantics.
+
+### Research notes
+
+Keep Monitoring focus, Comment and Source URL optional, with existing length limits and validation. Use suitable text inputs/textarea and concise placeholders. Preserve all existing fields and their values in correction mode.
+
+## 6. Preview and terminology
+
+Reuse researchPreview.ts and the existing reduced correction context. Do not duplicate fiscal scheduling or lifecycle rules in components. The preview remains non-authoritative; the saved server result is authoritative.
+
+Replace developer-oriented wording with Review outcome preview or a concise equivalent. Display the calculated next period in Review schedule, avoiding a second redundant preview panel. Retain visibility of consequential changes to thesis, frequency, anchor and override when relevant. Show contextual explanations only when supported by the actual preview result, e.g. Current thesis remains unchanged for a non-current backdated review, Regular review schedule remains unchanged for an event-driven review that actually preserves it, or Manual schedule when an override wins. Do not claim that every event-driven review preserves the schedule.
+
+Use Latest reviewed earnings period instead of Earnings anchor in user-facing text. Internal identifiers remain unchanged. Preserve existing preview warnings, invalid-draft handling and conflict protection. Do not display stale preview results as valid when required input is invalid.
+
+## 7. Date and fiscal-period formatting
+
+Introduce or reuse a cohesive client presentation helper for Research dates and periods, shared by read mode and preview and suitable for reuse in TASK-052/053.
+
+- Display date-only values using browser locale (e.g. 13.12.2026 in de-DE, 12/13/2026 in en-US). Use explicit date-only-safe formatting, e.g. UTC timezone for a validated ISO date, so no timezone changes the calendar day.
+- Preserve YYYY-MM-DD in drafts, API and persistence; do not change O10b.
+- Format full-year periods as FY2027, quarters as Q3 FY2026 and half-years as H1 FY2026. Preserve the actual reported period rather than converting Q4 or H2 into FY for display. Canonical scheduling output remains the domain's responsibility.
+- Missing values must not become fabricated dates or periods. Use the existing missing-value convention.
+
+## 8. Responsive behavior and accessibility
+
+Keep the native modal dialog, focus trapping, Escape/close behavior, focus restoration and discard confirmation. Preserve the draft across Table/Card changes. Ensure the header and action footer do not obscure scrollable content or validation messages; first and last form fields must be reachable. On invalid submission, make the relevant error visible and focus the first invalid field where appropriate. Mark only the invalid control invalid when the error is field-specific (e.g. a bad fiscal year must not imply a valid period selection is invalid).
+
+Save and Cancel must remain easy to reach without covering content. Preserve keyboard submission, busy states, duplicate-submit protection, conflict handling and same-payload retry behavior. Verify 375px mobile, 768px intermediate, 900px Cards and desktop drawer widths. Include long text, validation errors and manual schedule controls. No page-level horizontal overflow.
+
+## 9. Testing and verification
+
+Add focused unit tests for locale/date-only formatting (including different timezones), fiscal-period labels and form-intent mapping. Verify existing domain and workspace tests remain green. Test first review, append, correction, explicit frequency clearing, inheritance, override preservation/reset/manual selection, event-driven reviews with and without schedule changes, backdated reviews and invalid input. Assert actual outgoing payload semantics, not just labels. Confirm unchanged corrections send no mutation and retries preserve the original payload and key.
+
+Add or update Playwright tests for indicator placement/accessibility, drawer read/edit modes, year selection, validation focus, responsive layout, draft preservation, and preview consistency. Preserve existing Valuation assertions and request-count synchronization. Do not mask intermittent failures by increasing timeouts or retries. Report observed failures and their actual diagnosis status.
+
+Run npm run test, npm run test:integration, npm run check, npm run lint, npm run build and npm run test:e2e. Review actual screenshots of Table, Cards and drawer read/add/edit modes at representative desktop and mobile widths. Report which widths were visually inspected versus measured only. Do not claim real-device or screen-reader verification unless performed.
+
+## 10. Documentation and roadmap
+
+Follow the documentation maintenance policy in CLAUDE.md. Update existing architecture sections in place only where current UI behavior changes; do not append a task narrative. Update relevant API/development documentation only if needed for clarity, without changing contracts. Preserve historical task records.
+
+Record TASK-051 Product Owner acceptance and this follow-up's approved UX scope. Carry forward the approved TASK-052 concept: Valuation/Research switch below Watchlist navigation, independent view state, status distribution with status filters, sorting by last review and next fiscal period, responsive Research Table/Cards, reuse of the drawer and already-loaded summaries, and explicit unknown/unavailable/loading semantics. Status counts must not treat unknown or truncated entries as Not assessed. The Overview itself is not part of this follow-up. Keep History in TASK-053 and unresolved E2E findings in TASK-057.
+
+## 11. Acceptance criteria
+
+1. Table indicator is visually associated with the company name, remains accessible and preserves Table fit and numeric column sizing.
+2. Drawer has a compact read-only Valuation context, no redundant thesis display, and prominent accurate next-review information.
+3. Form has three coherent sections, responsive compact controls and a bounded fiscal-year selector without narrowing valid domain input.
+4. Frequency and override controls communicate user intent while preserving every existing mutation distinction and scheduling rule.
+5. Preview uses shared domain logic, accurately describes consequences and remains non-authoritative.
+6. Dates and fiscal periods are consistently formatted without timezone shifts or transport changes.
+7. Drawer accessibility, dirty-draft protection, request lifecycle, revision and retry behavior remain intact.
+8. Responsive measurements, visual checks and all applicable verification commands pass; any unresolved limitations are reported honestly.
+9. Documentation is updated in place and the TASK-052 requirements are carried forward without implementing them.
+10. No unrelated code, server/API/storage changes, new production dependencies or remote actions.
+
+## 12. Completion report and stop condition
+
+Report files changed, before/after layout, actual control-to-payload mapping, formatting examples, preview scenarios, measured viewport widths, screenshots reviewed, accessibility checks, tests executed and results, intermittent failures, decisions made without explicit guidance and remaining limitations. Include any divergence from the approved UX concept and explain why.
+
+Mark this follow-up Done only after technical completion. Product Owner acceptance is separate. Leave TASK-051 Done. Do not stage, commit, push, deploy, access remote resources or begin TASK-052. Leave changes in the working tree for review.
