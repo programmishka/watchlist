@@ -2,7 +2,9 @@ import type {
 	AppendResearchReviewRequest,
 	EditResearchReviewRequest,
 	ResearchDetailResponse,
+	ResearchHistoryResponse,
 	ResearchMutationResponse,
+	ResearchReviewDto,
 	ResearchSummariesResponse
 } from '../shared/researchApi';
 import { parseStockSymbol } from '../shared/stockSymbol';
@@ -40,6 +42,7 @@ import {
 	type SymbolRecord
 } from './researchState';
 import { buildPlanPreview, type PlanPreviewView } from './researchPlanPreview';
+import { mergeHistoryPage } from './researchHistory';
 import {
 	buildOverviewRows,
 	countOverviewRows,
@@ -89,6 +92,20 @@ import { researchErrorMessage, type ResearchIndicatorState } from './researchPre
  *   Watchlist never cancels it. Its outcome is merged into the originating
  *   symbol and scoped to its own draft and operation.
  *
+ * ## History (TASK-053)
+ *
+ * The drawer's History panel is read-only and lazy: nothing is requested until
+ * it is first selected. Its state (`history`) belongs to one **drawer
+ * instance**, so it is discarded when the drawer closes or another symbol is
+ * opened, and never shows another symbol's reviews. It has its own request
+ * sequence (`historySeq`) next to the summary and detail ones, and every request
+ * also captures the epoch, so a late response of a closed drawer, an earlier
+ * symbol, a superseded request or an earlier storage generation is ignored.
+ * Cancellation is not relied on. Pagination is not a snapshot: whenever the
+ * server reports `historyChanged`, a cursor is refused, the symbol's revision
+ * differs from the one the loaded pages describe, or a save of this symbol
+ * succeeds, pagination stops and the user reloads from the first page.
+ *
  * Research state never participates in Valuation's `managementBusy`.
  */
 
@@ -98,6 +115,8 @@ import { researchErrorMessage, type ResearchIndicatorState } from './researchPre
 
 export type SummaryStatus = 'idle' | 'loading' | 'loaded' | 'unavailable';
 export type DetailStatus = 'loading' | 'loaded' | 'unavailable';
+/** The two sections of the detail drawer. `current` is the default of every opened drawer. */
+export type DrawerPanel = 'current' | 'history';
 
 /** The authoritative membership snapshot the page supplies (never filtered or sorted rows). */
 export interface ResearchMembership {
@@ -142,10 +161,56 @@ export interface ResearchDrawerState {
 	/** The symbol as the stock row displays it. */
 	readonly storedSymbol: string;
 	readonly symbolValid: boolean;
+	/** The selected section; a newly opened drawer always starts at `current`. */
+	readonly panel: DrawerPanel;
 	readonly detailStatus: DetailStatus;
 	readonly detail?: ResearchDetailResponse;
 	readonly detailError?: ResearchApiError;
 	readonly feedback?: ResearchFeedback;
+}
+
+/** `loading`: the first page is in flight. `unavailable`: the first page failed (nothing to show). */
+export type HistoryStatus = 'loading' | 'ready' | 'unavailable';
+
+/**
+ * The loaded history of the open drawer's symbol. Entries are held in the
+ * server's order; the cursor is opaque. See the class comment for the lifecycle.
+ */
+export interface ResearchHistoryState {
+	/** The drawer instance this history belongs to. */
+	readonly instanceId: number;
+	readonly symbol: string;
+	readonly status: HistoryStatus;
+	readonly reviews: readonly ResearchReviewDto[];
+	/** Present only while the server reported a further page. */
+	readonly nextCursor?: string;
+	readonly loadingMore: boolean;
+	/** The first page failed. */
+	readonly error?: ResearchApiError;
+	/** A later page failed; the loaded entries are kept and `nextCursor` is the cursor to retry. */
+	readonly pageError?: ResearchApiError;
+	/** The history may no longer match the store. Pagination is stopped until it is reloaded. */
+	readonly changed: boolean;
+	/** The version of the symbol the loaded pages describe (set by the first page). */
+	readonly version?: { readonly generation: string; readonly symbolRevision: number };
+}
+
+/** What the History panel presents: the state plus the authoritative current-review identity. */
+export interface ResearchHistoryView {
+	readonly symbol: string;
+	readonly status: HistoryStatus;
+	readonly reviews: readonly ResearchReviewDto[];
+	readonly hasMore: boolean;
+	readonly loadingMore: boolean;
+	readonly error?: ResearchApiError;
+	readonly pageError?: ResearchApiError;
+	readonly changed: boolean;
+	/**
+	 * The detail's `currentReviewId`, only while the detail describes exactly the
+	 * version these pages describe and the history is not marked changed; otherwise
+	 * `undefined` (no entry is marked rather than a possibly wrong one).
+	 */
+	readonly currentReviewId?: string;
 }
 
 export type SaveOperationStatus = 'saving' | 'ambiguous' | 'rejected' | 'conflict';
@@ -295,6 +360,8 @@ export class ResearchWorkspace {
 
 	// --- Drawer, drafts and notices ---------------------------------------
 	drawer: ResearchDrawerState | undefined = $state.raw(undefined);
+	/** The open drawer's history; `undefined` until History is first selected. */
+	history: ResearchHistoryState | undefined = $state.raw(undefined);
 	private drafts = $state.raw<ReadonlyMap<string, ResearchDraft>>(emptyMap());
 	notices: readonly ResearchNotice[] = $state.raw([]);
 
@@ -303,6 +370,7 @@ export class ResearchWorkspace {
 	private storeGeneration: string | undefined;
 	private summarySeq = 0;
 	private detailSeq = 0;
+	private historySeq = 0;
 	private drawerCounter = 0;
 	private operationCounter = 0;
 	private consecutiveInvalidations = 0;
@@ -413,6 +481,33 @@ export class ResearchWorkspace {
 			unchanged: this.unchangedCorrection,
 			canSave: this.canSave,
 			reloading: drawer.detailStatus === 'loading'
+		};
+	});
+
+	/** The History panel's view of the open drawer, or `undefined` while there is no history to present. */
+	historyView: ResearchHistoryView | undefined = $derived.by(() => {
+		const history = this.history;
+		const drawer = this.drawer;
+		if (history === undefined || drawer === undefined || history.instanceId !== drawer.instanceId) {
+			return undefined;
+		}
+		const detail = drawer.detail;
+		const verified =
+			!history.changed &&
+			detail?.assessed === true &&
+			history.version !== undefined &&
+			detail.version.generation === history.version.generation &&
+			detail.version.symbolRevision === history.version.symbolRevision;
+		return {
+			symbol: history.symbol,
+			status: history.status,
+			reviews: history.reviews,
+			hasMore: history.nextCursor !== undefined,
+			loadingMore: history.loadingMore,
+			error: history.error,
+			pageError: history.pageError,
+			changed: history.changed,
+			currentReviewId: verified && detail?.assessed ? detail.summary.currentReviewId : undefined
 		};
 	});
 
@@ -665,6 +760,7 @@ export class ResearchWorkspace {
 		this.epoch++;
 		this.summarySeq++;
 		this.detailSeq++;
+		this.historySeq++;
 		this.storeGeneration = undefined;
 		this.records = emptyMap();
 		this.coverage = emptyMap();
@@ -698,6 +794,12 @@ export class ResearchWorkspace {
 				});
 			}
 		}
+		// Loaded history and its cursors belong to the old generation: discard them, and reload the
+		// first page when the History panel is showing (within the same bounded number of reloads).
+		this.history = undefined;
+		if (reload && drawer !== undefined && drawer.symbolValid && drawer.panel === 'history') {
+			void this.loadHistoryFirstPage(drawer.instanceId);
+		}
 	}
 
 	// =======================================================================
@@ -710,17 +812,19 @@ export class ResearchWorkspace {
 		if (this.drawer?.symbol === parsed.symbol) {
 			return true;
 		}
-		if (!this.leaveDrawer()) {
+		if (!this.leaveDrawer('close')) {
 			return false;
 		}
 
 		this.consecutiveInvalidations = 0;
 		const instanceId = ++this.drawerCounter;
+		this.resetHistory();
 		this.drawer = {
 			instanceId,
 			symbol: parsed.symbol,
 			storedSymbol,
 			symbolValid: parsed.valid,
+			panel: 'current',
 			detailStatus: parsed.valid ? 'loading' : 'unavailable',
 			detailError: parsed.valid
 				? undefined
@@ -737,9 +841,10 @@ export class ResearchWorkspace {
 		if (this.drawer === undefined) {
 			return true;
 		}
-		if (!this.leaveDrawer()) {
+		if (!this.leaveDrawer('close')) {
 			return false;
 		}
+		this.resetHistory();
 		this.drawer = undefined;
 		return true;
 	};
@@ -750,7 +855,7 @@ export class ResearchWorkspace {
 	 * ambiguous one) is kept for its symbol, a dirty draft needs confirmation,
 	 * a clean one is dropped.
 	 */
-	private leaveDrawer(): boolean {
+	private leaveDrawer(leaving: 'close' | 'history'): boolean {
 		const drawer = this.drawer;
 		if (drawer === undefined) {
 			return true;
@@ -766,7 +871,7 @@ export class ResearchWorkspace {
 				kind: 'info',
 				message:
 					operation.status === 'saving'
-						? `Your review for ${drawer.symbol} is still being saved. It may complete after you close this panel.`
+						? `Your review for ${drawer.symbol} is still being saved. It may complete after you ${leaving === 'close' ? 'close this panel' : 'leave this view'}.`
 						: `The save of your review for ${drawer.symbol} could not be confirmed. Open ${drawer.symbol} to retry or check it.`
 			});
 			return true;
@@ -834,6 +939,7 @@ export class ResearchWorkspace {
 		if (this.drawer?.instanceId === instanceId) {
 			this.setDrawer({ detail, detailStatus: 'loaded', detailError: undefined });
 			this.clearReloadRequirement(symbol, detail);
+			this.reconcileHistory();
 		}
 	}
 
@@ -857,6 +963,339 @@ export class ResearchWorkspace {
 	private setDrawer(patch: Partial<ResearchDrawerState>): void {
 		if (this.drawer !== undefined) {
 			this.drawer = { ...this.drawer, ...patch };
+		}
+	}
+
+	// =======================================================================
+	// History (read-only, lazy)
+	// =======================================================================
+
+	/**
+	 * Selects a section of the drawer. Selecting History for the first time loads
+	 * its first page; nothing is requested before that. Leaving the form for
+	 * History follows the drawer's discard policy: a dirty draft needs the native
+	 * confirmation (declining keeps the form: returns `false`), a draft with an
+	 * unresolved save is kept for its symbol and the save carries on, a clean
+	 * draft is dropped. Returning to Current review needs no policy.
+	 */
+	selectPanel = (panel: DrawerPanel): boolean => {
+		const drawer = this.drawer;
+		if (drawer === undefined) {
+			return false;
+		}
+		if (drawer.panel === panel) {
+			return true;
+		}
+		if (panel === 'history') {
+			if (!drawer.symbolValid || !this.leaveDrawer('history')) {
+				return false;
+			}
+			this.setDrawer({ panel });
+			this.ensureHistory();
+			return true;
+		}
+		this.setDrawer({ panel });
+		return true;
+	};
+
+	/**
+	 * Requests the next page with the cursor the server supplied, unchanged.
+	 * Ignored while a page is in flight (so a double click cannot send the same
+	 * cursor twice), when the server reported no next page and when the history is
+	 * marked changed. After a failed page the same call is the retry: the cursor and
+	 * the entries loaded so far were kept.
+	 */
+	loadMoreHistory = (): void => {
+		const history = this.history;
+		const drawer = this.drawer;
+		if (
+			history === undefined ||
+			drawer === undefined ||
+			history.instanceId !== drawer.instanceId ||
+			history.status !== 'ready' ||
+			history.changed ||
+			history.loadingMore ||
+			history.nextCursor === undefined
+		) {
+			return;
+		}
+		const cursor = history.nextCursor;
+		const seq = ++this.historySeq;
+		this.history = { ...history, loadingMore: true, pageError: undefined };
+		void this.requestHistoryPage(seq, this.epoch, history.instanceId, history.symbol, cursor);
+	};
+
+	/**
+	 * Reloads the history from the first page: the Retry after a failed first page
+	 * and the *Reload history* after a change. Loaded pages and cursors of the
+	 * earlier state are dropped. After a change the open detail is refreshed with
+	 * them, because whatever changed the history (another session, an unconfirmed
+	 * save) may have changed the current review too, and the current review is
+	 * identified from the detail.
+	 */
+	reloadHistory = (): void => {
+		const drawer = this.drawer;
+		if (drawer === undefined || !drawer.symbolValid || this.history?.status === 'loading') {
+			return;
+		}
+		this.consecutiveInvalidations = 0;
+		if (this.history?.changed === true && drawer.detailStatus === 'loaded') {
+			this.reloadDetail();
+		}
+		void this.loadHistoryFirstPage(drawer.instanceId);
+	};
+
+	/** Starts the first page unless the open drawer already holds a usable history (the bounded session cache). */
+	private ensureHistory(): void {
+		const drawer = this.drawer;
+		const history = this.history;
+		if (drawer === undefined || !drawer.symbolValid) {
+			return;
+		}
+		if (
+			history !== undefined &&
+			history.instanceId === drawer.instanceId &&
+			history.status !== 'unavailable' &&
+			!history.changed
+		) {
+			return;
+		}
+		void this.loadHistoryFirstPage(drawer.instanceId);
+	}
+
+	/** Drops the loaded history and makes every request still in flight for it irrelevant. */
+	private resetHistory(): void {
+		this.historySeq++;
+		this.history = undefined;
+	}
+
+	private isCurrentHistoryRequest(seq: number, epoch: number, instanceId: number): boolean {
+		return (
+			seq === this.historySeq &&
+			epoch === this.epoch &&
+			this.drawer?.instanceId === instanceId &&
+			this.history?.instanceId === instanceId
+		);
+	}
+
+	private async loadHistoryFirstPage(instanceId: number): Promise<void> {
+		const drawer = this.drawer;
+		if (drawer === undefined || drawer.instanceId !== instanceId || !drawer.symbolValid) {
+			return;
+		}
+		const seq = ++this.historySeq;
+		const epoch = this.epoch;
+		const symbol = drawer.symbol;
+		this.history = {
+			instanceId,
+			symbol,
+			status: 'loading',
+			reviews: [],
+			loadingMore: false,
+			changed: false
+		};
+		await this.requestHistoryPage(seq, epoch, instanceId, symbol, undefined);
+	}
+
+	private async requestHistoryPage(
+		seq: number,
+		epoch: number,
+		instanceId: number,
+		symbol: string,
+		cursor: string | undefined
+	): Promise<void> {
+		let response: ResearchHistoryResponse;
+		try {
+			response = await this.api.loadResearchHistory(symbol, cursor);
+		} catch (error) {
+			if (this.isCurrentHistoryRequest(seq, epoch, instanceId)) {
+				this.onHistoryFailure(toApiError(error), cursor !== undefined);
+			}
+			return;
+		}
+		if (this.isCurrentHistoryRequest(seq, epoch, instanceId)) {
+			this.applyHistoryPage(response, cursor);
+		}
+	}
+
+	private onHistoryFailure(error: ResearchApiError, laterPage: boolean): void {
+		const history = this.history;
+		if (history === undefined) {
+			return;
+		}
+		if (error.code === 'RESEARCH_CONFLICT') {
+			// A cursor of another storage generation. If the server's current generation is not the
+			// one this workspace accepted, everything is invalidated and reloaded (the generation is
+			// unordered, so nothing is guessed); otherwise only this history is stale.
+			const current =
+				error.details !== undefined && 'current' in error.details
+					? error.details.current.generation
+					: undefined;
+			if (current === undefined || current !== this.storeGeneration) {
+				this.invalidateEverything();
+			} else {
+				this.markHistoryChanged();
+			}
+			return;
+		}
+		if (laterPage) {
+			if (error.code === 'INVALID_CURSOR') {
+				// A refused cursor is never retried: the pages loaded so far can no longer be continued.
+				this.markHistoryChanged();
+				return;
+			}
+			this.history = { ...history, loadingMore: false, pageError: error };
+			return;
+		}
+		this.history = { ...history, status: 'unavailable', loadingMore: false, error };
+	}
+
+	private applyHistoryPage(
+		response: ResearchHistoryResponse,
+		requestedCursor: string | undefined
+	): void {
+		const history = this.history;
+		if (history === undefined) {
+			return;
+		}
+		const laterPage = requestedCursor !== undefined;
+		if (response.symbol !== history.symbol) {
+			// Contract violation: another symbol's reviews are never shown.
+			this.onHistoryFailure(
+				new ResearchApiError('INVALID_RESPONSE', 'Unexpected response.', 200),
+				laterPage
+			);
+			return;
+		}
+		if (!this.acceptGeneration(response.version.generation)) {
+			return; // invalidated: everything, including this history, is reloaded
+		}
+		if (response.historyChanged) {
+			this.markHistoryChanged();
+			return;
+		}
+		if (laterPage) {
+			if (
+				history.version === undefined ||
+				response.version.symbolRevision !== history.version.symbolRevision
+			) {
+				// The symbol changed between pages: this page belongs to another state and is discarded.
+				this.markHistoryChanged();
+				return;
+			}
+			if (response.nextCursor === requestedCursor) {
+				// A cursor that does not advance would repeat forever.
+				this.onHistoryFailure(
+					new ResearchApiError('INVALID_RESPONSE', 'Unexpected response.', 200),
+					true
+				);
+				return;
+			}
+			this.history = {
+				...history,
+				reviews: mergeHistoryPage(history.reviews, response.reviews),
+				nextCursor: response.nextCursor,
+				loadingMore: false,
+				pageError: undefined
+			};
+			return;
+		}
+		this.history = {
+			...history,
+			status: 'ready',
+			reviews: mergeHistoryPage([], response.reviews),
+			nextCursor: response.nextCursor,
+			loadingMore: false,
+			error: undefined,
+			pageError: undefined,
+			version: {
+				generation: response.version.generation,
+				symbolRevision: response.version.symbolRevision
+			}
+		};
+		this.reconcileHistory();
+	}
+
+	/**
+	 * Stops pagination and keeps the loaded entries, flagged as possibly out of
+	 * date. Offered next: *Reload history* (the first page again). Used when the
+	 * server says the history changed or refuses the cursor.
+	 */
+	private markHistoryChanged(): void {
+		const history = this.history;
+		if (history === undefined) {
+			return;
+		}
+		this.historySeq++;
+		this.history = {
+			...history,
+			status: 'ready',
+			loadingMore: false,
+			nextCursor: undefined,
+			pageError: undefined,
+			changed: true
+		};
+	}
+
+	/**
+	 * A successful mutation of `symbol`, or a detail that no longer matches the
+	 * loaded pages, makes this symbol's loaded history obsolete. Requests in
+	 * flight for it are ignored. A history the user is looking at keeps its entries
+	 * behind a *changed* notice; one that is not on screen is simply dropped and
+	 * loads afresh when History is selected again; a first page still loading just
+	 * starts over.
+	 */
+	private invalidateHistory(symbol: string): void {
+		const history = this.history;
+		if (history === undefined || history.symbol !== symbol) {
+			return;
+		}
+		const visible =
+			this.drawer?.instanceId === history.instanceId && this.drawer.panel === 'history';
+		if (history.status === 'unavailable') {
+			return;
+		}
+		if (history.status === 'loading') {
+			this.historySeq++;
+			if (visible) {
+				void this.loadHistoryFirstPage(history.instanceId);
+			} else {
+				this.history = undefined;
+			}
+			return;
+		}
+		if (visible) {
+			this.markHistoryChanged();
+		} else {
+			this.resetHistory();
+		}
+	}
+
+	/**
+	 * The loaded pages and the displayed detail must describe the same state of
+	 * the symbol (same generation, same symbol revision). The current review is
+	 * identified from the detail, so a mismatch makes the history obsolete.
+	 */
+	private reconcileHistory(): void {
+		const history = this.history;
+		const drawer = this.drawer;
+		const version = history?.version;
+		const detail = drawer?.detail;
+		if (
+			history === undefined ||
+			history.status !== 'ready' ||
+			history.changed ||
+			version === undefined ||
+			drawer === undefined ||
+			drawer.instanceId !== history.instanceId ||
+			drawer.detailStatus !== 'loaded' ||
+			detail === undefined ||
+			detail.version.generation !== version.generation
+		) {
+			return;
+		}
+		if (detail.version.symbolRevision !== version.symbolRevision) {
+			this.invalidateHistory(history.symbol);
 		}
 	}
 
@@ -925,7 +1364,12 @@ export class ResearchWorkspace {
 	startAppend = (): void => {
 		const drawer = this.drawer;
 		const detail = drawer?.detail;
-		if (drawer === undefined || detail === undefined || drawer.detailStatus !== 'loaded') {
+		if (
+			drawer === undefined ||
+			detail === undefined ||
+			drawer.detailStatus !== 'loaded' ||
+			drawer.panel !== 'current'
+		) {
 			return;
 		}
 		const existing = this.drafts.get(drawer.symbol);
@@ -963,7 +1407,8 @@ export class ResearchWorkspace {
 			drawer === undefined ||
 			detail === undefined ||
 			!detail.assessed ||
-			drawer.detailStatus !== 'loaded'
+			drawer.detailStatus !== 'loaded' ||
+			drawer.panel !== 'current'
 		) {
 			return;
 		}
@@ -1225,6 +1670,10 @@ export class ResearchWorkspace {
 		if (this.currentOperation(operation) !== undefined) {
 			this.removeDraft(symbol);
 		}
+		// An append or correction (also a backdated one, which moves the earnings anchor but not the
+		// current review, and a replay, which may follow a write this page never saw) changes this
+		// symbol's history. Only this symbol's loaded history is affected.
+		this.invalidateHistory(symbol);
 
 		const becameCurrent = detail.currentReview.id === review.id;
 		const message = response.replayed
@@ -1289,7 +1738,8 @@ export class ResearchWorkspace {
 			requiresReload ? { operation: failed, requiresReload } : { operation: failed }
 		);
 
-		if (this.drawer?.symbol !== symbol) {
+		if (this.drawer?.symbol !== symbol || this.drawer.panel !== 'current') {
+			// The form is not on screen (another symbol, or the History panel): say so.
 			this.pushNotice({
 				id: `save-${operation.id}`,
 				kind: 'error',

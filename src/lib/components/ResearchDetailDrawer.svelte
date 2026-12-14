@@ -13,8 +13,16 @@
 		type ResearchIndicatorState,
 		type ResearchValuationContext
 	} from '$lib/client/researchPresentation';
-	import type { ResearchDrawerState, ResearchFormView } from '$lib/client/researchWorkspace.svelte';
+	import { historyTabLabel } from '$lib/client/researchHistory';
+	import type {
+		DrawerPanel,
+		ResearchDrawerState,
+		ResearchFormView,
+		ResearchHistoryView
+	} from '$lib/client/researchWorkspace.svelte';
+	import ResearchDrawerTabs from '$lib/components/ResearchDrawerTabs.svelte';
 	import ResearchGlyph from '$lib/components/ResearchGlyph.svelte';
+	import ResearchHistoryPanel from '$lib/components/ResearchHistoryPanel.svelte';
 	import ResearchReviewDetails from '$lib/components/ResearchReviewDetails.svelte';
 	import ResearchReviewForm from '$lib/components/ResearchReviewForm.svelte';
 
@@ -26,6 +34,8 @@
 		valuation?: ResearchValuationContext;
 		/** Present while a review is being added or corrected. */
 		form?: ResearchFormView;
+		/** The loaded history of this symbol; only meaningful once History has been selected. */
+		history?: ResearchHistoryView;
 		onClose: () => void;
 		onReload: () => void;
 		onAddReview: () => void;
@@ -36,6 +46,10 @@
 		onRetrySave: () => void;
 		onAbandonSave: () => void;
 		onRebase: () => void;
+		/** Returns `false` when the user declined to leave an unsaved draft. */
+		onSelectPanel: (panel: DrawerPanel) => boolean;
+		onLoadMoreHistory: () => void;
+		onReloadHistory: () => void;
 	}
 
 	let {
@@ -43,6 +57,7 @@
 		indicator,
 		valuation,
 		form,
+		history,
 		onClose,
 		onReload,
 		onAddReview,
@@ -52,7 +67,10 @@
 		onCancelForm,
 		onRetrySave,
 		onAbandonSave,
-		onRebase
+		onRebase,
+		onSelectPanel,
+		onLoadMoreHistory,
+		onReloadHistory
 	}: Props = $props();
 
 	let dialog: HTMLDialogElement | undefined = $state();
@@ -69,6 +87,10 @@
 	let headerPresentation = $derived(presentIndicator(headerState));
 	let distanceState = $derived(distanceStateFor(valuation?.distanceToTarget));
 	let reloading = $derived(drawer.detailStatus === 'loading' && detail !== undefined);
+	// The authoritative review count of the loaded detail (a confirmed absence is 0).
+	let reviewCount = $derived(
+		detail === undefined ? undefined : detail.assessed ? detail.summary.reviewCount : 0
+	);
 
 	// ---- Native modal dialog mechanics (transient and local to this component) ----
 
@@ -228,47 +250,69 @@
 					<p class="status" role="status">Refreshing…</p>
 				{/if}
 
-				{#if detail.assessed}
-					<ResearchReviewDetails {detail} />
-				{:else}
-					<section class="not-assessed" aria-labelledby="research-not-assessed-heading">
-						<h3 id="research-not-assessed-heading">Not assessed</h3>
-						<p>
-							No review has been recorded for {drawer.symbol} yet. Add the first review to document the
-							thesis and start a review schedule.
-						</p>
-					</section>
-				{/if}
+				<ResearchDrawerTabs
+					panel={drawer.panel}
+					historyLabel={historyTabLabel(reviewCount)}
+					onSelect={onSelectPanel}
+				/>
 
-				{#if form}
-					<ResearchReviewForm
-						{form}
-						symbol={drawer.symbol}
-						onChange={onFormChange}
-						{onSave}
-						onCancel={onCancelForm}
-						{onRetrySave}
-						{onAbandonSave}
-						{onRebase}
-						{onReload}
-					/>
-				{:else}
-					<div class="actions">
-						<button
-							type="button"
-							class="btn btn-primary"
-							disabled={reloading}
-							onclick={onAddReview}
-						>
-							{detail.assessed ? 'Add review' : 'Add first review'}
-						</button>
+				<div
+					class="panel-content"
+					role="tabpanel"
+					id="research-drawer-panel"
+					aria-labelledby="research-tab-{drawer.panel}"
+				>
+					{#if drawer.panel === 'history'}
+						<ResearchHistoryPanel
+							view={history}
+							symbol={drawer.symbol}
+							onLoadMore={onLoadMoreHistory}
+							onReload={onReloadHistory}
+						/>
+					{:else}
 						{#if detail.assessed}
-							<button type="button" class="btn" disabled={reloading} onclick={onEditReview}>
-								Edit current review
-							</button>
+							<ResearchReviewDetails {detail} />
+						{:else}
+							<section class="not-assessed" aria-labelledby="research-not-assessed-heading">
+								<h3 id="research-not-assessed-heading">Not assessed</h3>
+								<p>
+									No review has been recorded for {drawer.symbol} yet. Add the first review to document
+									the thesis and start a review schedule.
+								</p>
+							</section>
 						{/if}
-					</div>
-				{/if}
+
+						{#if form}
+							<ResearchReviewForm
+								{form}
+								symbol={drawer.symbol}
+								onChange={onFormChange}
+								{onSave}
+								onCancel={onCancelForm}
+								{onRetrySave}
+								{onAbandonSave}
+								{onRebase}
+								{onReload}
+							/>
+						{:else}
+							<div class="actions">
+								<button
+									type="button"
+									class="btn btn-primary"
+									disabled={reloading}
+									onclick={onAddReview}
+								>
+									{detail.assessed ? 'Add review' : 'Add first review'}
+								</button>
+								{#if detail.assessed}
+									<button type="button" class="btn" disabled={reloading} onclick={onEditReview}>
+										Edit current review
+									</button>
+								{/if}
+							</div>
+						{/if}
+					{/if}
+				</div>
 			{/if}
 		</div>
 	</div>
@@ -389,6 +433,13 @@
 		padding: 1rem;
 		overflow-y: auto;
 		overflow-x: hidden;
+	}
+
+	/* The selected section; it lays out its own children like the body does. */
+	.panel-content {
+		display: grid;
+		gap: 1rem;
+		min-width: 0;
 	}
 
 	.not-assessed h3 {

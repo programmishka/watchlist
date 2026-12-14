@@ -8,7 +8,7 @@
 > and [`docs/development/research-api.md`](../development/research-api.md); it is **not deployed** and no UI uses
 > it. TASK-051 added the first UI part (per-stock status indicators and the detail drawer, realized in
 > [`ARCHITECTURE.md` §10.6](../../ARCHITECTURE.md#106-research-workspace-indicators-and-detail-drawer)).
-> TASK-052 added the Research Overview (realized in the same section). **Not implemented:** the history presentation (TASK-053). The running system is the KV-based
+> TASK-052 added the Research Overview and TASK-053 the read-only review history in the drawer (both realized in the same section). The running system is the KV-based
 > Valuation application described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
 >
 > This document is the **authoritative** consolidated description of the accepted Research
@@ -517,8 +517,8 @@ per-object procedure, and no recovery endpoint may be added to the product.
 > generation-aware invalidation, the separate save lifecycle with scoped results, explicit frequency
 > clearing, the native `<dialog>` drawer with the single close policy and dirty-close confirmation, the
 > measured table fit (the marker adds no column), and the pre-save preview. **Realized by TASK-052:** the
-> Research Overview with its own measured breakpoint. **Still planned:** history pagination with "History changed · Reload"
-> and snapshots labelled as records (TASK-053). The list below is kept as the original requirement text.
+> Research Overview with its own measured breakpoint. **Realized by TASK-053:** history pagination with "History changed ·
+> Reload history" and snapshots labelled as records (*Plan after this review*; ARCHITECTURE.md §10.6, *Review history*). The list below is kept as the original requirement text.
 
 Requirements carried from the TASK-047 follow-up and TASK-048a (Accepted as task directions);
 component structure **Proposed**:

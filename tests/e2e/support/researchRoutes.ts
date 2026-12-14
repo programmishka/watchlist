@@ -1,6 +1,7 @@
 import { expect, type Page, type Route } from '@playwright/test';
 import type {
 	ResearchDetailResponse,
+	ResearchHistoryResponse,
 	ResearchMutationResponse,
 	ResearchSummariesResponse
 } from '../../../src/lib/shared/researchApi';
@@ -64,6 +65,11 @@ export interface ResearchRouteHandlers {
 	detail?: (
 		symbol: string
 	) => Handled<ResearchDetailResponse> | Promise<Handled<ResearchDetailResponse>>;
+	/** `GET /api/research/{symbol}/reviews`: `cursor` is the decoded `cursor` query value, if any. */
+	history?: (
+		symbol: string,
+		query: { cursor?: string; search: string }
+	) => Handled<ResearchHistoryResponse> | Promise<Handled<ResearchHistoryResponse>>;
 	append?: (
 		symbol: string,
 		body: Record<string, unknown>
@@ -78,6 +84,8 @@ export interface ResearchRouteHandlers {
 export interface ResearchCalls {
 	readonly summaries: string[];
 	readonly detail: string[];
+	/** Every history request, with its decoded cursor and raw query string. */
+	readonly history: { symbol: string; cursor?: string; search: string }[];
 	readonly append: { symbol: string; body: Record<string, unknown> }[];
 	readonly edit: { symbol: string; reviewId: string; body: Record<string, unknown> }[];
 }
@@ -118,7 +126,7 @@ export async function mockResearch(
 	page: Page,
 	handlers: ResearchRouteHandlers = {}
 ): Promise<ResearchCalls> {
-	const calls: ResearchCalls = { summaries: [], detail: [], append: [], edit: [] };
+	const calls: ResearchCalls = { summaries: [], detail: [], history: [], append: [], edit: [] };
 
 	await page.route('**/api/watchlists/*/research-summaries', async (route) => {
 		const watchlistId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3]);
@@ -158,6 +166,22 @@ export async function mockResearch(
 		calls.append.push({ symbol, body });
 		const result = handlers.append ? await handlers.append(symbol, body) : RESEARCH_UNAVAILABLE;
 		await respond(route, result, 201);
+	});
+
+	// History pages (TASK-053). Registered after the POST route above so it runs first for GETs.
+	await page.route(/\/api\/research\/[^/]+\/reviews(\?.*)?$/, async (route) => {
+		if (route.request().method() !== 'GET') {
+			await route.fallback();
+			return;
+		}
+		const url = new URL(route.request().url());
+		const symbol = decodeURIComponent(url.pathname.split('/')[3]);
+		const cursor = url.searchParams.get('cursor') ?? undefined;
+		calls.history.push({ symbol, cursor, search: url.search });
+		const result = handlers.history
+			? await handlers.history(symbol, { cursor, search: url.search })
+			: RESEARCH_UNAVAILABLE;
+		await respond(route, result, 200);
 	});
 
 	await page.route(/\/api\/research\/[^/]+\/reviews\/[^/]+$/, async (route) => {

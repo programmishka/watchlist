@@ -376,6 +376,7 @@
 		indicator={indicatorFor(research.drawer.storedSymbol)}
 		valuation={drawerValuation}
 		form={research.formView}
+		history={research.historyView}
 		onClose={research.closeDrawer}
 		onReload={research.reloadDetail}
 		onAddReview={research.startAppend}
@@ -386,6 +387,9 @@
 		onRetrySave={research.retrySave}
 		onAbandonSave={research.abandonSave}
 		onRebase={research.rebaseDraft}
+		onSelectPanel={research.selectPanel}
+		onLoadMoreHistory={research.loadMoreHistory}
+		onReloadHistory={research.reloadHistory}
 	/>
 {/if}
 
