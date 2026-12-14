@@ -21,14 +21,17 @@ flowchart TD
     decision -->|yes| po["Product Owner decides<br/>(recorded in task / decision register)"]
     decision -->|no| task
     po --> task["Task specification<br/>docs/tasks/NNN-*.md, status Ready"]
-    task --> impl["Implementation, tests, verification<br/>(implementation agent)"]
-    impl --> done["Agent marks task Done when criteria and checks pass<br/>(technical completion)"]
+    task --> impl["Implementation, targeted local verification<br/>(implementation agent)"]
+    impl --> done["Agent marks task Done when criteria and local checks pass<br/>(technical completion)"]
     done --> report["Completion report"]
     report --> review["Review of the report<br/>(Product Owner + architecture agent)"]
-    review -->|accepted| commit["Product Owner commits"]
     review -->|defect or gap| follow["Feedback or follow-up task"]
     follow --> task
-    commit --> deploy["Production deployment<br/>(Product Owner, manual, when chosen)"]
+    review -->|ready to verify| commit["Product Owner commits, pushes,<br/>opens a PR into develop"]
+    commit --> ci["GitHub Actions CI: complete suite<br/>(independent execution)"]
+    ci -->|failure| follow
+    ci -->|all jobs green| merge["Product Owner accepts and merges;<br/>post-merge CI on develop"]
+    merge --> deploy["Production deployment<br/>(Product Owner, manual, when chosen)"]
 ```
 
 1. **Requirements.** The Product Owner describes desired behaviour or brings an observation from
@@ -42,19 +45,26 @@ flowchart TD
    and completion-report requirements. Only `Ready` tasks may be implemented.
 4. **Implementation and technical completion.** The implementation agent has considerable autonomy
    *inside* the task, but reports conflicts with the architecture instead of silently redesigning.
-   When every acceptance criterion and required check passes, it marks the task `Done` and writes a
-   completion report listing the changes, the commands run with their results, and any
-   assumptions, deviations and open decisions.
-5. **Review and acceptance.** `Done` is technical completion, not acceptance. The Product Owner,
-   with the architecture agent, reviews the report afterwards and either accepts the result or
-   requests changes through feedback or a follow-up task (for example `046-followup`,
+   It verifies locally with targeted tests plus type check, lint and build. When every acceptance
+   criterion and required local check passes, it marks the task `Done` and writes a completion
+   report. The report lists the changes, the commands run locally with their results, the checks
+   left to CI, and any assumptions, deviations and open decisions.
+5. **Independent CI verification.** Since TASK-063, GitHub Actions runs the complete regression
+   suite (static analysis, unit, storage integration and browser tests, build) on a clean runner for
+   the Product Owner's pull request into `develop`, and again after the merge. This execution is
+   independent of the agent's machine and report. It runs only on the Product Owner's pushes, and
+   all jobs must pass before a merge is accepted. A `Done` task has therefore not necessarily
+   passed CI yet.
+6. **Review and acceptance.** `Done` is technical completion, not acceptance. The Product Owner,
+   with the architecture agent, reviews the report and the CI result and either accepts the result
+   or requests changes through feedback or a follow-up task (for example `046-followup`,
    `048b-remote-verification-continuation`, `059-followup`). A `Done` task never authorizes the
    next task or a deployment.
-6. **Spikes validate assumptions** before they become dependencies: Yahoo Finance under `workerd`
+7. **Spikes validate assumptions** before they become dependencies: Yahoo Finance under `workerd`
    (TASK-002), Durable Object feasibility locally (TASK-048a) and remotely (TASK-048b). Spike
    results inform decisions; they do not make them.
-7. **Git and production stay under human control.** Agents never stage, commit, push or deploy to
-   production. The temporary remote experiments of TASK-048b ran as separate, synthetic Workers on
+8. **Git and production stay under human control.** Agents never stage, commit, push, merge or
+   deploy to production, and never start CI runs. The temporary remote experiments of TASK-048b ran as separate, synthetic Workers on
    the existing Cloudflare account, each step approved by the Product Owner, and the Workers were
    deleted afterwards.
 
@@ -117,7 +127,8 @@ Three short examples of how the process handled larger questions. Each links to 
 | Evidence | Produced by | Strength |
 | --- | --- | --- |
 | Automated tests in the repository (Vitest, Playwright) | Implementation agent | Reproducible by anyone. Tests are written by the same agent that writes the code, so they are only as good as the scenarios specified and chosen. |
-| Verification results in completion reports ("`npm run test` passed") | Implementation agent | **Reported**, not independently re-executed by a third party. The Product Owner can re-run the same commands, but a repeatable command does not guarantee an identical outcome: browser tests showed intermittent failures under high parallelism (TASK-023/024), which is why Playwright workers are pinned to 4 (TASK-025). |
+| Verification results in completion reports ("`npm run test` passed") | Implementation agent | **Reported**, from the agent's own machine. A repeatable command does not guarantee an identical outcome: browser tests showed intermittent failures under high parallelism (TASK-023/024), which is why Playwright workers are pinned to 4 (TASK-025). Since TASK-063 the reports cover targeted local checks; the complete suite is left to CI. |
+| GitHub Actions CI runs (since TASK-063) | GitHub-hosted runners, started by the Product Owner's pull requests and pushes | **Independently executed**: the complete suite on a clean Linux runner, with public run records and a pass/fail gate. Proves the checks pass in that environment for that commit, not that the tests are sufficient, and a green run does not rule out intermittent failures (CI retries a failed browser test up to twice). Found a cross-platform layout defect that local macOS runs missed (TASK-063). |
 | Spike measurements and remote observations | Implementation agent, with explicit Product Owner approval for remote steps | Reported with evidence labels (Observed / Documented / Unverified). Account dashboard facts are recorded only when the Product Owner supplied them. |
 | Production observations and smoke tests | Product Owner | Direct human observation (for example the TASK-028 Access smoke test). |
 | Review of completion reports | Product Owner and architecture agent | A review of the *reported* outcome and the changed documentation. It is **not** an independent line-by-line code review. No independent code review is recorded in the repository. |
@@ -127,8 +138,9 @@ Three short examples of how the process handled larger questions. Each links to 
 
 - Agents do not deploy to production or modify the Cloudflare account autonomously.
 - A successful experiment is not an approval, and a recommendation is not a decision.
-- "Done" means the specified acceptance criteria and checks passed as reported (technical
-  completion). Product Owner acceptance is a separate step. "Done" does not mean that
+- "Done" means the specified acceptance criteria and the required local checks passed as reported
+  (technical completion). Successful GitHub CI verification and Product Owner acceptance are
+  separate steps. "Done" does not mean that
   every design proposed in that task was implemented or approved (for example TASK-047 produced a
   proposal; TASK-048b ended with a CONDITIONAL verdict).
 

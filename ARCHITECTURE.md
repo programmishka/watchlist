@@ -1655,7 +1655,13 @@ and recorded by the Product Owner, not here. Procedures are in
   *Storage Integration*, *Browser Tests*, *Build Verification*) on standard Ubuntu runners with
   Node.js 24. An aggregate *CI Gate* job succeeds only when all five succeed. CI is verification
   only: read-only token, no secrets, no Cloudflare credentials or remote resources, no deployment.
-  Remote commissioning is pending (TASK-063).
+  It is operational (commissioned with TASK-063).
+- **Verification responsibilities:** the implementation agent runs targeted local tests plus
+  `check`, `lint` and `build`. CI runs the complete regression suite on every pull request into,
+  and push to, `develop` and `main`. All CI jobs must pass before the Product Owner accepts a merge
+  (a process rule; GitHub does not enforce it until branch protection, TASK-064). Rules:
+  [`CLAUDE.md`](CLAUDE.md#verification-policy); workflow:
+  [development guide](docs/development/development-guide.md#development-and-pull-request-workflow).
 - **Not automated:** real Cloudflare Access, KV, Yahoo and Frankfurter behaviour, which is
   checked by the post-deployment smoke test.
 

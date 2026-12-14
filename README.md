@@ -1,5 +1,7 @@
 # Watchlist
 
+[![CI](https://github.com/programmishka/watchlist/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/programmishka/watchlist/actions/workflows/ci.yml)
+
 Watchlist helps an investor manage **savings plans for an existing portfolio of individual
 stocks**. You record your own **Target Price** for each stock. The application compares it with
 the current market price and distributes your next savings amount across a Watchlist according to
@@ -117,9 +119,13 @@ npm run build             # production build
 More commands and local runtime modes are in the
 [development guide](docs/development/development-guide.md).
 
-GitHub Actions runs the same checks in isolated jobs for every pull request into, and push to,
-`develop` and `main`. CI only verifies: it never deploys and needs no secrets or Cloudflare
-credentials. See [Continuous integration](docs/development/development-guide.md#continuous-integration).
+Changes are verified in two stages. During development, the affected tests run locally together
+with `check`, `lint` and `build`. GitHub Actions then runs the complete suite in isolated jobs for
+every pull request into, and push to, `develop` and `main`: static analysis, unit tests, storage
+integration, browser tests, the build and an aggregate gate. A pull request is merged only when
+every job passes. CI only verifies: it never deploys and needs no secrets or Cloudflare credentials.
+See the [development and pull request workflow](docs/development/development-guide.md#development-and-pull-request-workflow)
+and [Continuous integration](docs/development/development-guide.md#continuous-integration).
 
 ## Documentation
 
