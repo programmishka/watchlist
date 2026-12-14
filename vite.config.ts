@@ -23,6 +23,16 @@ export default defineConfig({
 	},
 	test: {
 		expect: { requireAssertions: true },
+		// `npm run test:coverage` (TASK-064): unit and application tests only. Integration tests on
+		// real workerd (vitest.integration.config.ts) and browser tests are not measured.
+		coverage: {
+			provider: 'v8',
+			// Every production module of the unit-test scope, so untested modules report 0 %.
+			include: ['src/**/*.{js,ts,svelte}', 'scripts/**/*.{js,mjs,ts}'],
+			// Test files are excluded by Vitest itself. Test-support modules are not production code.
+			exclude: ['src/**/*.d.ts', 'src/**/*TestFixtures.ts', 'src/**/*TestDoubles.ts'],
+			reporter: ['text', 'html']
+		},
 		projects: [
 			{
 				extends: './vite.config.ts',

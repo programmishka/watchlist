@@ -1,9 +1,12 @@
-# Continuous integration (TASK-063): verification only.
+# Continuous integration (TASK-063, quality and security gates TASK-064): verification only.
 #
 # - No deployment, no secrets, no Cloudflare credentials, no remote Cloudflare resources and no
 #   production data. Every job uses the repository's own npm scripts with local fixtures only.
-# - Five isolated verification jobs (own runner, checkout and node_modules; nothing is shared
-#   between jobs except the read-only npm download cache) and one aggregate gate, "CI Gate".
+# - Isolated verification jobs (own runner, checkout and node_modules; nothing is shared between
+#   jobs except the read-only npm download cache) and one aggregate gate, "CI Gate". Dependency
+#   Review runs for pull requests only; every other job runs for every event.
+# - Native GitHub security features (Dependabot, secret scanning, push protection, CodeQL default
+#   setup) are repository settings, not jobs here (development guide, "Quality and security gates").
 # - Pull-request runs verify the merge candidate (refs/pull/<n>/merge); push runs verify the
 #   commit that actually landed on the branch. Both are intended (development guide,
 #   "Continuous integration").
@@ -84,8 +87,18 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Unit and application tests
-        run: npm run test
+      # One run: the unit and application tests with V8 coverage (vite.config.ts). The percentages
+      # are informational; there is no coverage threshold. Integration and browser tests are not
+      # included in this coverage.
+      - name: Unit and application tests with coverage
+        run: npm run test:coverage
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-test-coverage-attempt-${{ github.run_attempt }}
+          path: coverage/
+          retention-days: 7
+          if-no-files-found: warn
 
   storage-integration:
     name: Storage Integration
@@ -201,31 +214,91 @@ jobs:
       - name: Production build
         run: npm run build
 
+  dependency-audit:
+    name: Dependency Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # Every installed package, development dependencies included, against the npm advisory
+      # database. Fails on any high or critical advisory, and on a registry error (fail closed).
+      # No exceptions and no automatic fixes.
+      - name: npm audit (high and critical)
+        run: npm audit --audit-level=high
+
+  dependency-review:
+    name: Dependency Review
+    # Compares the pull request's dependency changes with its base (GitHub dependency graph); it
+    # has nothing to compare on push or manual runs. CI Gate expects it to be skipped there.
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Read-only (contents: read), also for fork pull requests; no PR comment, so no write
+      # permission. Blocks newly introduced high or critical advisories in every dependency scope.
+      - name: Dependency review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime, development, unknown
+
   ci-gate:
     name: CI Gate
     # always(): the gate also runs when a verification job failed, was skipped or was cancelled,
     # and then fails. A skipped gate would not block anything, so it must never be skipped.
     if: ${{ always() }}
-    needs: [static-analysis, unit-tests, storage-integration, browser-tests, build-verification]
+    needs:
+      [
+        static-analysis,
+        unit-tests,
+        storage-integration,
+        browser-tests,
+        build-verification,
+        dependency-audit,
+        dependency-review
+      ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every verification job to succeed
         env:
+          EVENT_NAME: ${{ github.event_name }}
           STATIC_ANALYSIS: ${{ needs.static-analysis.result }}
           UNIT_TESTS: ${{ needs.unit-tests.result }}
           STORAGE_INTEGRATION: ${{ needs.storage-integration.result }}
           BROWSER_TESTS: ${{ needs.browser-tests.result }}
           BUILD_VERIFICATION: ${{ needs.build-verification.result }}
+          DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
+          DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
         run: |
           failed=0
-          for job in STATIC_ANALYSIS UNIT_TESTS STORAGE_INTEGRATION BROWSER_TESTS BUILD_VERIFICATION; do
+          for job in STATIC_ANALYSIS UNIT_TESTS STORAGE_INTEGRATION BROWSER_TESTS BUILD_VERIFICATION DEPENDENCY_AUDIT; do
             result="${!job}"
             echo "$job: ${result:-missing}"
             if [ "$result" != "success" ]; then
               failed=1
             fi
           done
+          # Dependency Review must succeed on pull requests and must be skipped on every other event.
+          if [ "$EVENT_NAME" = "pull_request" ]; then expected=success; else expected=skipped; fi
+          echo "DEPENDENCY_REVIEW: ${DEPENDENCY_REVIEW:-missing} (expected: $expected)"
+          if [ "$DEPENDENCY_REVIEW" != "$expected" ]; then
+            failed=1
+          fi
           if [ "$failed" -ne 0 ]; then
             echo "::error::CI Gate: every verification job must succeed (results above)."
             exit 1

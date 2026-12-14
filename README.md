@@ -109,6 +109,7 @@ app alone when Research is not needed.
 
 ```sh
 npm run test              # unit and application tests (Vitest)
+npm run test:coverage     # the same unit tests with a coverage report
 npm run test:integration  # Research storage tests on real workerd and SQLite (Vitest)
 npm run test:e2e          # browser tests (Playwright; first run: npx playwright install chromium)
 npm run check             # type and Svelte checks
@@ -121,9 +122,11 @@ More commands and local runtime modes are in the
 
 Changes are verified in two stages. During development, the affected tests run locally together
 with `check`, `lint` and `build`. GitHub Actions then runs the complete suite in isolated jobs for
-every pull request into, and push to, `develop` and `main`: static analysis, unit tests, storage
-integration, browser tests, the build and an aggregate gate. A pull request is merged only when
-every job passes. CI only verifies: it never deploys and needs no secrets or Cloudflare credentials.
+every pull request into, and push to, `develop` and `main`: static analysis, unit tests with
+coverage, storage integration, browser tests, the build, a dependency audit, a dependency review for
+pull requests, and an aggregate gate. A pull request is merged only when every job passes. CI only
+verifies: it never deploys and needs no secrets or Cloudflare credentials. GitHub's native security
+features (Dependabot, secret scanning, CodeQL) complement it.
 See the [development and pull request workflow](docs/development/development-guide.md#development-and-pull-request-workflow)
 and [Continuous integration](docs/development/development-guide.md#continuous-integration).
 
