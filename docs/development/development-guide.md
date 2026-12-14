@@ -156,8 +156,8 @@ its Node runtime. A fake `sql` object would prove nothing about atomicity, so no
   Tests that provoke one call it inside `runInDurableObject`; the single filtered exception is the
   "refuses to start on a newer schema" test (see the config).
 - The plugin brings its own, newer Miniflare/`workerd` copy (a beta), accepted by decision O14. CI
-  runs the suite on a clean Linux runner (the *Storage Integration* job); its remote result is
-  recorded in the [TASK-063 record](../tasks/063-github-continuous-integration.md) once commissioned.
+  runs the suite on a clean Linux runner (the *Storage Integration* job). It has passed there since
+  the first CI run ([TASK-063 record](../tasks/063-github-continuous-integration.md)).
 - Test-file `console` output is not forwarded; the measurement test publishes its report as a test
   annotation (run it with `--reporter=verbose`).
 
@@ -196,18 +196,38 @@ npm run test:e2e:ui     # interactive
 
 ### Verification before completing a change
 
+Local verification is targeted. The complete regression suite runs in GitHub CI
+([Continuous integration](#continuous-integration)). The binding rules for agents are in
+[`CLAUDE.md`, Verification Policy](../../CLAUDE.md#verification-policy).
+
 ```sh
-npm run test
-npm run test:integration   # when Research storage code changed
-npm run test:e2e           # when UI or API behaviour exercised by the UI changed
+npx vitest run <affected spec files>             # unit and application tests of the change
+npm run test:integration                         # when persistence, application services or API boundaries changed
+npx playwright test <affected spec files>        # when user-visible behaviour or a frontend workflow changed
 npm run check
 npm run lint
 npm run build
 ```
 
-These local requirements, and the verification-efficiency rules in [`CLAUDE.md`](../../CLAUDE.md),
-stay in force until the Product Owner accepts CI commissioning. See
-[Verification responsibilities](#verification-responsibilities-local-and-ci).
+Run the complete suites (`npm run test`, `npm run test:e2e`) locally only when the scope, risk or a
+dependency change justifies it, or when the Product Owner asks for it. Every pull request into
+`develop` runs all of them in CI before the Product Owner decides on the merge.
+
+## Development and pull request workflow
+
+1. The Product Owner releases a task (status `Ready`).
+2. The implementation agent implements it and performs targeted local verification.
+3. The implementation agent provides a completion report, listing the checks run locally and those
+   left to CI.
+4. The Product Owner reviews, commits and pushes the changes.
+5. A pull request into `develop` triggers full CI verification.
+6. The Product Owner reviews the CI results and decides whether to merge. All CI jobs (and therefore
+   *CI Gate*) must succeed before a merge is accepted.
+7. The post-merge CI run verifies the resulting state of `develop`.
+
+The Product Owner alone commits, pushes, merges and deploys, unless a task explicitly states
+otherwise. GitHub does not yet enforce step 6: branch protection and required status checks are
+TASK-064. Deployment stays manual; automated deployment is TASK-065.
 
 ## Continuous integration
 
@@ -217,9 +237,10 @@ verifies: it has no deployment trigger, no secrets, no Cloudflare credentials, n
 bindings and no production data. Production deployment remains a manual Product Owner action
 ([deployment](../operations/deployment.md)).
 
-> **Status:** implemented in the repository; remote commissioning by the Product Owner is pending
-> (see the [TASK-063 record](../tasks/063-github-continuous-integration.md)). Until a run is
-> recorded there, nothing on this page is evidence that CI passes on GitHub.
+> **Status:** operational. Commissioned and accepted by the Product Owner with TASK-063: the PR run
+> and the post-merge run on `develop` passed. The `main` triggers have not run yet; the first normal
+> release PR into `main` exercises them. Evidence: the
+> [TASK-063 record](../tasks/063-github-continuous-integration.md).
 
 ### Triggers
 
@@ -266,8 +287,9 @@ is shared between jobs except npm's download cache, which is read-only input to 
   installed `workerd`. It needs no login or remote resource. Unit, integration and browser tests do
   not type-check and do not need the file. `npm ci` runs `prepare` (`svelte-kit sync`) in every job.
 - No `continue-on-error`, no changed retries, timeouts, assertions or skip rules. A failed,
-  cancelled or timed-out job is never reported as successful. The time limits are generous first
-  values. Adjust them only from measured commissioning durations.
+  cancelled or timed-out job is never reported as successful. The time limits are generous: in the
+  commissioning runs the longest job (Browser Tests) took about 4 to 5 minutes and the others under
+  1.5 minutes. Adjust them only from measured durations.
 
 ### Environment
 
@@ -337,19 +359,18 @@ intermittent E2E failures are resolved.
 
 | Who | What |
 | --- | --- |
-| Implementation agent | Runs the local verification required by `CLAUDE.md` (unchanged), edits the workflow only within a task, never triggers runs, changes GitHub settings, or stages, commits or pushes |
-| Product Owner | Commits, pushes and opens PRs, which start CI; reads results; merges; changes repository settings; records commissioning evidence |
-| CI | Re-runs the complete suite on a clean Linux runner for every PR into, and push to, `develop` and `main` |
+| Implementation agent | Targeted local verification and `check`, `lint`, `build` ([`CLAUDE.md`, Verification Policy](../../CLAUDE.md#verification-policy)); reports which checks ran locally and which are left to CI; investigates CI failures the Product Owner reports; edits the workflow only within a task; never triggers runs, changes GitHub settings, or stages, commits or pushes |
+| Product Owner | Commits, pushes and opens PRs, which start CI; reads results; decides on merges (all CI jobs green); changes repository settings; accepts tasks |
+| CI | Runs the complete regression suite on a clean Linux runner for every PR into, and push to, `develop` and `main` |
 
-**Proposed policy after commissioning (not in force):** targeted local tests plus `check`, `lint` and
-`build` during a task, and the full regression suite in GitHub CI before merge. Run additional local
-checks when risk or task scope warrants it. The Product Owner decides on this once CI
-commissioning is accepted. Until then, the local rules above and in `CLAUDE.md` apply unchanged.
+A task's `Done` status records local technical completion only. CI verification and Product Owner
+acceptance are separate, later steps.
 
 ### Commissioning procedure (Product Owner)
 
-Commissioning proves that the workflow works on GitHub. Only the owner performs these steps;
-record the results in the [TASK-063 record](../tasks/063-github-continuous-integration.md).
+Commissioning proves that the workflow works on GitHub. It was completed and accepted with TASK-063
+(evidence in the [task record](../tasks/063-github-continuous-integration.md)). Repeat these steps
+after a substantial change to the workflow. Only the owner performs them.
 
 1. **Repository settings** (Settings → Actions → General), check without loosening anything:
    Actions enabled; *Workflow permissions* = **Read repository contents and packages permissions**;
@@ -373,9 +394,7 @@ record the results in the [TASK-063 record](../tasks/063-github-continuous-integ
    `Browser Tests`, `Build Verification`, `CI Gate` (workflow `CI`). Do not enable required checks or
    branch protection before TASK-064.
 
-After a successful run, a status badge can be added to the README. Its URL depends on the workflow
-being on GitHub:
-`[![CI](https://github.com/programmishka/watchlist/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/programmishka/watchlist/actions/workflows/ci.yml)`.
+The README shows the status badge of the `develop` branch.
 
 ## Conventions
 

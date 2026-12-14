@@ -1,6 +1,6 @@
 # TASK-063 — GitHub Continuous Integration
 
-**Status:** Ready  
+**Status:** Done  
 **Target release:** 4.0.0  
 **Execution order:** After TASK-052, before TASK-053
 
@@ -381,21 +381,29 @@ Suggested PR: from this feature branch into `develop`.
 
 ### 15.1 Remote evidence
 
-**None yet.** No remote run has been observed by the implementation agent. Record here only results
-supplied by the Product Owner:
+Sources: the Product Owner's confirmation (2026-12-14, §16) and the public, unauthenticated GitHub REST
+API (runs, jobs, steps, artifact metadata, workflow), read by the implementation agent. Job logs, job
+summaries and artifacts need repository-admin authentication and were not inspected. Values that only
+they contain are marked *not verified*.
 
 | Item | Value |
 | --- | --- |
-| Settings check (Actions enabled, read-only token, PR creation by Actions disabled, contributor approval policy) | pending |
-| PR run into `develop`: URL, verified commit (merge candidate) SHA | attempt 1 (run `49172627739`) failed: Browser Tests, see 15.2; a successful run is pending |
-| Job results and durations (Static Analysis, Unit Tests, Storage Integration, Browser Tests, Build Verification, CI Gate) | pending |
-| Elapsed run time / summed job time (*Usage*) | pending |
-| Browser test counts from the job summary (passed, failed, flaky, skipped) | pending |
-| Secrets or production resources requested or used | pending (expected: none) |
-| Artifacts produced (expected: none for a green run without flaky tests) | pending |
-| Post-merge `push` run on `develop`: URL, SHA, result | pending |
-| `main` PR and push triggers | not exercised until the next normal release PR |
-| Optional negative control (separately authorized) | not performed |
+| Settings check (Actions enabled, read-only token, PR creation by Actions disabled, contributor approval policy) | Reviewed and configured, confirmed by the Product Owner; individual values not supplied |
+| Workflow identity | `CI`, `.github/workflows/ci.yml`, workflow id `452749909`, state `active`; README badge for `develop` returns "CI - passing" |
+| PR run attempt 1 | [`49172627739`](https://github.com/programmishka/watchlist/actions/runs/49172627739), head `bdc68c6`: **failure** (Browser Tests; see 15.2) |
+| PR run (corrected) | [`49174831598`](https://github.com/programmishka/watchlist/actions/runs/49174831598), PR #1 *TASK-063: Introduce GitHub Continuous Integration*, head `9b1841ab5e9f49cd513cbc509db19fe498e1d82b`, 2026-12-13 22:49:28 – 22:53:40 UTC: **success**, all six jobs. The merge-candidate SHA appears only in the checkout log (*not verified*) |
+| Job results and durations, corrected PR run | Static Analysis success 46 s; Unit Tests success 34 s; Storage Integration success 32 s; Browser Tests success 244 s (Playwright install 31 s, test step 184 s); Build Verification success 33 s; CI Gate success 3 s |
+| Elapsed / summed job time, corrected PR run | about 4 min 12 s elapsed; 392 s summed (from API timestamps, not from the *Usage* view) |
+| Post-merge `push` run on `develop` | [`49240827758`](https://github.com/programmishka/watchlist/actions/runs/49240827758), merge commit `771e90f9bdb6fd75b118c82a9d3f79c3f6743c2a` (*Merge pull request #1*), 2026-12-14 08:05:16 – 08:09:14 UTC: **success**, all six jobs; confirmed by the Product Owner and by the API |
+| Job results and durations, post-merge run | Static Analysis success 82 s; Unit Tests success 73 s; Storage Integration success 69 s; Browser Tests success 226 s (Playwright install 20 s, test step 151 s); Build Verification success 70 s; CI Gate success 5 s |
+| Elapsed / summed job time, post-merge run | about 3 min 58 s elapsed; 525 s summed |
+| Browser test counts (passed, skipped) | *not verified* (job summary needs authentication) |
+| Failed or flaky browser tests in both successful runs | **None**, inferred from the workflow: *Collect* and *Upload browser test diagnostics* were **skipped**, and they run when the job failed or `stats.flaky > 0` |
+| Artifacts | None in either successful run (API: `total_count` 0); one in attempt 1 (15.2) |
+| Secrets or production resources | The workflow references no secret; both runs succeeded without any. Logs not inspected |
+| npm cache | The PR run installed in 8–13 s (cache restored); the post-merge run on `develop` needed 43–48 s, because caches saved on a PR ref are not readable from `develop` (GitHub cache scoping). Later `develop` runs can use the cache saved by this run |
+| `main` PR and push triggers | **Not exercised**; first run with the next normal release PR into `main` |
+| Optional negative control (separately authorized) | Not performed. Remote failure handling was nevertheless demonstrated by attempt 1: summary, collection and upload ran after the failed step, the artifact was kept, and *CI Gate* failed |
 
 ### 15.2 Commissioning attempt 1: first remote run failed (Browser Tests), cause and fix
 
@@ -498,9 +506,35 @@ tracked for TASK-062: it was a deterministic layout defect.
 Working tree, macOS, Node.js 26.8.1, not CI mode, each command run once: `npm run test` 1,966 passed
 (77 files); `npm run test:integration` 95 passed (14 files); `npm run test:e2e` (list reporter) **506
 passed, 126 skipped, 0 failed** (1.4 min, first and only full run after the fix); `npm run check` 0 errors,
-0 warnings; `npm run lint` clean; `npm run build` succeeded. Remote verification of the fix is pending
-the Product Owner's next push.
+0 warnings; `npm run lint` clean; `npm run build` succeeded. Remote verification of the fix followed
+with the corrected PR run (15.1).
 
-`Done` requires a successful `develop` PR run and post-merge run, accepted by the Product Owner.
+## 16. Acceptance and closure
+
+**Product Owner acceptance (2026-12-14):** GitHub Actions settings reviewed and configured; the
+corrected PR run passed all six jobs; PR #1 was merged into `develop`; the post-merge run on `develop`
+succeeded; the cross-platform Research layout correction and the 1104 px Research breakpoint are
+accepted; **TASK-063 is accepted** and GitHub CI is operational. Status: `Done`.
+
+**Verification policy update (Product Owner decision, same date):** the local full-suite requirement
+is replaced by the CI-backed policy in [`CLAUDE.md`, Verification Policy](../../CLAUDE.md#verification-policy):
+targeted local tests plus `check`, `lint` and `build`; the complete regression suite in GitHub CI,
+whose jobs must all succeed before the Product Owner accepts a merge; failure-handling rules; and
+three distinct completion states (local technical completion, CI verification, Product Owner
+acceptance). The standard workflow is in the
+[development guide](../development/development-guide.md#development-and-pull-request-workflow).
+This resolves §10 and the open decision recorded in the ROADMAP.
+
+**Closure documentation (no code, workflow, dependency or settings change):** `CLAUDE.md`,
+`ARCHITECTURE.md` §15.1, `README.md` (status badge, verification overview),
+`docs/development/development-guide.md`, `docs/development/agent-collaboration.md`, `docs/ROADMAP.md`,
+ADR-011 (its clean-runner CI limitation marked as resolved) and this record. No tests were run for the
+closure (documentation only). Prettier checked the formatted files and relative links were checked.
+
+**Carried forward, not implemented:** TASK-062 (E2E reliability, Vite reloads, CI retry semantics),
+TASK-064 (quality and security gates, coverage baseline, dependency advisories, branch protection and
+required checks), TASK-065 (Cloudflare continuous deployment without Cloudflare credentials in
+GitHub). The `main` triggers are still unexercised. **Next task:** TASK-053, which needs its own `Ready`
+specification.
 Stable check names for TASK-064: `Static Analysis`, `Unit Tests`, `Storage Integration`,
 `Browser Tests`, `Build Verification`, `CI Gate`.
