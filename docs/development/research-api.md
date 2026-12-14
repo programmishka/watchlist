@@ -3,7 +3,7 @@
 The authoritative contract of the five Research endpoints (implemented by TASK-050). The architecture
 and its rationale are in [`ARCHITECTURE.md`](../../ARCHITECTURE.md) (§7.3 and §8.3) and
 [ADR-015](../decisions/ADR-015-research-revision-and-idempotency.md); this page is for implementers of
-the Research UI (TASK-051 onward; the drawer and indicators are implemented, the Overview and history are not) and for anyone calling the API.
+the Research UI (TASK-051 onward; the drawer, the indicators, the Overview and the read-only history are implemented) and for anyone calling the API.
 
 Transport types live in [`src/lib/shared/researchApi.ts`](../../src/lib/shared/researchApi.ts) (client-safe,
 no server imports). The server maps storage results to them explicitly in
@@ -11,8 +11,9 @@ no server imports). The server maps storage results to them explicitly in
 
 > **Status.** Implemented and verified locally (unit tests, real-`workerd` integration tests). Nothing is
 > deployed and the remote behaviour of the storage Worker is unverified. The status indicators and the
-> detail drawer (TASK-051) use the summaries, detail, append and correction endpoints; the history endpoint
-> has no client yet (TASK-053).
+> detail drawer (TASK-051) use the summaries, detail, append and correction endpoints; the history endpoint is
+> used by the drawer's History section (TASK-053, `loadResearchHistory`: no `limit` is sent, so the default
+> page size of 20 applies, and the cursor is forwarded unchanged).
 
 ## 1. General rules
 
@@ -338,7 +339,7 @@ Limitations:
   affects the live summary.
 - The helpers need an assessed detail. Do not call them with a stale detail: reload after a conflict.
 
-## 8. What the UI must do (carry-forward to TASK-051 to TASK-053)
+## 8. What the UI must do (carry-forward to TASK-051 to TASK-053; all implemented)
 
 - Treat a changed `generation` as invalidation of summaries, details, cursors and pending retry intents.
 - Give every read an independent request generation; never let an older response overwrite a newer confirmed

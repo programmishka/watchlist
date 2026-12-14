@@ -2,6 +2,7 @@ import { vi } from 'vitest';
 import type { ResearchSummary } from '../shared/research';
 import type {
 	ResearchAssessedDetailDto,
+	ResearchHistoryResponse,
 	ResearchMutationResponse,
 	ResearchReviewDto,
 	ResearchSummariesResponse,
@@ -142,6 +143,37 @@ export function mutationResponse(
 	};
 }
 
+/** One history page. Without `nextCursor` it is the last page. */
+export function historyResponse(
+	symbol: string,
+	reviews: ResearchReviewDto[],
+	options: VersionOptions & { nextCursor?: string; historyChanged?: boolean } = {}
+): ResearchHistoryResponse {
+	return {
+		symbol,
+		version: {
+			generation: options.generation ?? GENERATION_A,
+			revision: options.revision ?? 7,
+			symbolRevision: options.symbolRevision ?? 5
+		},
+		historyChanged: options.historyChanged ?? false,
+		reviews,
+		...(options.nextCursor !== undefined && { nextCursor: options.nextCursor })
+	};
+}
+
+/** `count` distinct reviews, newest first, named `<prefix>-<n>`. */
+export function reviewRange(prefix: string, count: number, firstIndex = 1): ResearchReviewDto[] {
+	return Array.from({ length: count }, (_, offset) => {
+		const index = firstIndex + offset;
+		return review({
+			id: `${prefix}-${index}`,
+			reviewedAt: `2026-11-${String(30 - index).padStart(2, '0')}`,
+			comment: `Note ${prefix}-${index}`
+		});
+	});
+}
+
 export interface Deferred<T> {
 	readonly promise: Promise<T>;
 	resolve(value: T): void;
@@ -169,6 +201,7 @@ export function fakeResearchApi(overrides: Partial<ResearchApi> = {}): ResearchA
 	return {
 		loadResearchSummaries: vi.fn(),
 		loadResearchDetail: vi.fn(),
+		loadResearchHistory: vi.fn(),
 		appendResearchReview: vi.fn(),
 		editResearchReview: vi.fn(),
 		...overrides

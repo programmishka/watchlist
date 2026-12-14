@@ -4,9 +4,11 @@ import type {
 	ResearchAssessedDetailDto,
 	EditResearchReviewRequest,
 	ResearchDetailResponse,
+	ResearchHistoryResponse,
 	ResearchMutationResponse,
 	ResearchSummariesResponse
 } from '../shared/researchApi';
+import { THESIS_STATUSES, REVIEW_TYPES } from '../shared/research';
 
 /**
  * Typed HTTP client of the Stock Research REST API (TASK-051). Transport only:
@@ -14,8 +16,8 @@ import type {
  * client-safe shared transport types and nothing from `$lib/server`.
  *
  * The authoritative contract is `docs/development/research-api.md`. History
- * loading is intentionally absent: it arrives with TASK-053 and gets its own
- * independent lifecycle.
+ * paging (TASK-053) is transport only here: the cursor is opaque and is passed
+ * through unchanged; its lifecycle lives in `ResearchWorkspace`.
  */
 
 /**
@@ -166,6 +168,31 @@ function isDetailResponse(value: unknown): value is ResearchDetailResponse {
 	);
 }
 
+function isReviewDto(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		typeof value.id === 'string' &&
+		typeof value.createdAt === 'string' &&
+		typeof value.reviewedAt === 'string' &&
+		(REVIEW_TYPES as readonly unknown[]).includes(value.reviewType) &&
+		(THESIS_STATUSES as readonly unknown[]).includes(value.thesisStatus)
+	);
+}
+
+function isHistoryResponse(value: unknown): value is ResearchHistoryResponse {
+	return (
+		isRecord(value) &&
+		typeof value.symbol === 'string' &&
+		hasStoreVersion(value.version) &&
+		isRecord(value.version) &&
+		typeof value.version.symbolRevision === 'number' &&
+		typeof value.historyChanged === 'boolean' &&
+		Array.isArray(value.reviews) &&
+		value.reviews.every(isReviewDto) &&
+		(value.nextCursor === undefined || typeof value.nextCursor === 'string')
+	);
+}
+
 function isMutationResponse(value: unknown): value is ResearchMutationResponse {
 	return (
 		isRecord(value) &&
@@ -198,6 +225,24 @@ export function loadResearchDetail(symbol: string): Promise<ResearchDetailRespon
 	return requestJson(`/api/research/${encodeURIComponent(symbol)}`, undefined, isDetailResponse);
 }
 
+/**
+ * `GET /api/research/{symbol}/reviews`: one keyset history page, newest first, in
+ * the server's order. The page size is the server default (20). `cursor` is the
+ * previous response's `nextCursor`: it is opaque and forwarded unchanged (only
+ * URL-encoded for transport). Nothing is reordered, merged or interpreted here.
+ */
+export function loadResearchHistory(
+	symbol: string,
+	cursor?: string
+): Promise<ResearchHistoryResponse> {
+	const query = cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`;
+	return requestJson(
+		`/api/research/${encodeURIComponent(symbol)}/reviews${query}`,
+		undefined,
+		isHistoryResponse
+	);
+}
+
 /** `POST /api/research/{symbol}/reviews`: append a review (`201`, or `200` on replay). */
 export function appendResearchReview(
 	symbol: string,
@@ -227,6 +272,7 @@ export function editResearchReview(
 export interface ResearchApi {
 	loadResearchSummaries: typeof loadResearchSummaries;
 	loadResearchDetail: typeof loadResearchDetail;
+	loadResearchHistory: typeof loadResearchHistory;
 	appendResearchReview: typeof appendResearchReview;
 	editResearchReview: typeof editResearchReview;
 }
@@ -234,6 +280,7 @@ export interface ResearchApi {
 export const defaultResearchApi: ResearchApi = {
 	loadResearchSummaries,
 	loadResearchDetail,
+	loadResearchHistory,
 	appendResearchReview,
 	editResearchReview
 };

@@ -1,5 +1,6 @@
 import type {
 	ResearchAssessedDetailDto,
+	ResearchHistoryResponse,
 	ResearchMutationResponse,
 	ResearchReviewDto,
 	ResearchSummariesResponse,
@@ -124,4 +125,44 @@ export function mutationDto(
 	options: { replayed?: boolean } = {}
 ): ResearchMutationResponse {
 	return { replayed: options.replayed ?? false, review: detail.currentReview, detail };
+}
+
+/** One history page. Without `nextCursor` it is the last page. */
+export function historyDto(
+	symbol: string,
+	reviews: ResearchReviewDto[],
+	options: {
+		nextCursor?: string;
+		historyChanged?: boolean;
+		symbolRevision?: number;
+		generation?: string;
+	} = {}
+): ResearchHistoryResponse {
+	return {
+		symbol,
+		version: {
+			generation: options.generation ?? RESEARCH_GENERATION,
+			revision: 7,
+			symbolRevision: options.symbolRevision ?? 5
+		},
+		historyChanged: options.historyChanged ?? false,
+		reviews,
+		...(options.nextCursor !== undefined && { nextCursor: options.nextCursor })
+	};
+}
+
+/**
+ * `count` distinct reviews, newest first, `<prefix>-<n>` (n from `firstIndex`). The date of
+ * entry n is 2026-12-(31 - n), so ten per page stay real dates; comments name the entry.
+ */
+export function reviewListDto(prefix: string, count: number, firstIndex = 1): ResearchReviewDto[] {
+	return Array.from({ length: count }, (_, offset) => {
+		const index = firstIndex + offset;
+		return reviewDto({
+			id: `${prefix}-${index}`,
+			reviewedAt: `2026-12-${String(31 - index).padStart(2, '0')}`,
+			comment: `Note of ${prefix}-${index}.`,
+			monitoringFocus: `Focus ${index}`
+		});
+	});
 }

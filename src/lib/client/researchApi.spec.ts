@@ -4,12 +4,15 @@ import {
 	editResearchReview,
 	isAmbiguousMutationFailure,
 	loadResearchDetail,
+	loadResearchHistory,
 	loadResearchSummaries,
 	ResearchApiError
 } from './researchApi';
 import {
 	assessedDetail,
+	historyResponse,
 	mutationResponse,
+	review,
 	summariesResponse,
 	unassessedDetail
 } from './researchTestFixtures';
@@ -58,6 +61,97 @@ describe('reads', () => {
 		expect((await loadResearchDetail('BRK-B')).assessed).toBe(true);
 		expect((await loadResearchDetail('SAP.DE')).assessed).toBe(false);
 		expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/research/BRK-B');
+	});
+});
+
+describe('history reads (TASK-053)', () => {
+	it('GETs the first page without a query: the server default page size applies', async () => {
+		const body = historyResponse('BRK-B', [review({ id: 'a' })], { nextCursor: '1~abc' });
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, body));
+
+		await expect(loadResearchHistory('BRK-B')).resolves.toEqual(body);
+
+		expect(fetch).toHaveBeenCalledWith('/api/research/BRK-B/reviews', undefined);
+	});
+
+	it('forwards the opaque cursor unchanged: URL-encoded for transport, never reinterpreted', async () => {
+		const cursor = '1~Q8rY+/=&x y?#%é';
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, historyResponse('AAPL', [])));
+
+		await loadResearchHistory('AAPL', cursor);
+
+		const url = String(vi.mocked(fetch).mock.calls[0][0]);
+		expect(url).toBe(`/api/research/AAPL/reviews?cursor=${encodeURIComponent(cursor)}`);
+		// What the server's query parser recovers is exactly what was sent.
+		expect(new URL(url, 'http://localhost').searchParams.get('cursor')).toBe(cursor);
+		expect(url).not.toContain('limit');
+	});
+
+	it('sends no cursor parameter at all for the first page, even for an empty-looking value', async () => {
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, historyResponse('AAPL', [])));
+		await loadResearchHistory('AAPL', undefined);
+		expect(String(vi.mocked(fetch).mock.calls[0][0])).not.toContain('?');
+	});
+
+	it('returns an empty page, a changed marker and the version exactly as supplied', async () => {
+		const changed = historyResponse('AAPL', [], { historyChanged: true, symbolRevision: 9 });
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, changed));
+
+		const result = await loadResearchHistory('AAPL', 'c');
+
+		expect(result.historyChanged).toBe(true);
+		expect(result.reviews).toEqual([]);
+		expect(result.nextCursor).toBeUndefined();
+		expect(result.version.symbolRevision).toBe(9);
+	});
+
+	it('preserves the status, code and details of the history errors', async () => {
+		const details = { current: { generation: 'gen-B-bbbbbbbbbbbbbbbb', revision: 9 } };
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(
+				jsonResponse(409, { error: { code: 'RESEARCH_CONFLICT', message: 'x', details } })
+			)
+			.mockResolvedValueOnce(
+				jsonResponse(400, { error: { code: 'INVALID_CURSOR', message: 'x' } })
+			);
+
+		const conflict = await loadResearchHistory('AAPL', 'c').catch((reason) => reason);
+		const cursor = await loadResearchHistory('AAPL', 'c').catch((reason) => reason);
+
+		expect(conflict).toMatchObject({ code: 'RESEARCH_CONFLICT', status: 409, details });
+		expect(cursor).toMatchObject({ code: 'INVALID_CURSOR', status: 400 });
+	});
+
+	it.each([
+		['a missing review list', { ...historyResponse('AAPL', []), reviews: undefined }],
+		['a missing changed marker', { ...historyResponse('AAPL', []), historyChanged: undefined }],
+		[
+			'a version without a symbol revision',
+			{ ...historyResponse('AAPL', []), version: { generation: 'g', revision: 1 } }
+		],
+		['a non-string cursor', { ...historyResponse('AAPL', []), nextCursor: 12 }],
+		[
+			'a review without an identity',
+			historyResponse('AAPL', [{ ...review(), id: undefined } as never])
+		],
+		[
+			'a review with an unknown thesis status',
+			historyResponse('AAPL', [{ ...review(), thesisStatus: 'GREAT' } as never])
+		],
+		[
+			'a review with an unknown type',
+			historyResponse('AAPL', [{ ...review(), reviewType: 'OTHER' } as never])
+		]
+	])('refuses a successful response with %s', async (_name, body) => {
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, body));
+		const error = await loadResearchHistory('AAPL').catch((reason) => reason);
+		expect(error).toMatchObject({ code: 'INVALID_RESPONSE' });
+	});
+
+	it('maps a failed fetch to NETWORK_ERROR', async () => {
+		vi.mocked(fetch).mockRejectedValue(new TypeError('Failed to fetch'));
+		const error = await loadResearchHistory('AAPL').catch((reason) => reason);
+		expect(error).toMatchObject({ code: 'NETWORK_ERROR', status: 0 });
 	});
 });
 

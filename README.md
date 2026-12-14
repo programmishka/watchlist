@@ -47,8 +47,8 @@ whole euros, and the remainder stays unallocated. The exact rules are in
 review scheduling). Implemented locally and **not deployed**: a Research status marker for every stock
 in the Table and Cards, and a detail drawer to read, add and correct reviews with a pre-save preview of
 the next review period, and a Research Overview of the active Watchlist (a Valuation / Research view
-switch, a status dashboard, filtering and sorting). The review history is still planned. See the
-[roadmap](docs/ROADMAP.md).
+switch, a status dashboard, filtering and sorting), and a read-only, paginated review history in the
+same drawer. See the [roadmap](docs/ROADMAP.md).
 
 ## Technology
 

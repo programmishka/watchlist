@@ -73,8 +73,9 @@ not persist allocation results.
 Stock Research (implemented locally, not deployed): a compact Research status per stock in the Valuation
 Table and Cards, a detail drawer to read, append and correct documented reviews with fiscal review
 scheduling, and a responsive Research Overview of the active Watchlist (a Valuation / Research view switch,
-a status dashboard, filtering and sorting) ([§10.6](#106-research-workspace-indicators-and-detail-drawer)).
-The review history is still to come; see [§16](#16-stock-research-status).
+a status dashboard, filtering and sorting) and a read-only, lazily loaded review history in the same drawer
+([§10.6](#106-research-workspace-indicators-and-detail-drawer)). What is still missing is operational; see
+[§16](#16-stock-research-status).
 
 ### 1.3 Architectural goals
 
@@ -785,8 +786,8 @@ There is no point-in-time recovery or backup for KV data in this application.
 
 > **Status.** Implemented and verified locally on real `workerd` and SQLite (TASK-049), and reachable through
 > the REST API ([§7.5](#75-research-api), TASK-050). The detail drawer and status indicators use it
-> ([§10.6](#106-research-workspace-indicators-and-detail-drawer)); the Overview and history views are not
-> built yet. **Nothing is deployed**. Watchlists and Target Prices stay in KV and are untouched. This section describes the code; the decisions and their
+> ([§10.6](#106-research-workspace-indicators-and-detail-drawer)), as do the Overview and the read-only review
+> history. **Nothing is deployed**. Watchlists and Target Prices stay in KV and are untouched. This section describes the code; the decisions and their
 > rationale are [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md) to
 > [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md).
 
@@ -1188,7 +1189,8 @@ current review's reporting period, the effective frequency, the **latest reviewe
 user-facing name of the earnings anchor, kept apart from the current review's own period) and the review count;
 then monitoring focus, comment (line breaks kept) and the source URL (a link only for http(s), with
 `rel="noopener noreferrer nofollow"`, never fetched). Actions are *Add review* and *Edit current review*;
-historical reviews are not editable and there is no history control yet. A save is confirmed by a compact
+historical reviews are not editable. A compact *Current review* / *History (N)* navigation sits below the
+Valuation strip (see *Review history* below). A save is confirmed by a compact
 `role="status"` line (and by the notification region when the drawer was closed meanwhile), not a dismissible
 banner.
 
@@ -1234,6 +1236,67 @@ frequency, period and source as they were.
 (`13.12.2026` in de-DE, `12/13/2026` in en-US), so no timezone changes the calendar day; drafts, the API and
 storage keep `YYYY-MM-DD`. Fiscal periods read `FY2027`, `Q3 FY2026`, `H1 FY2026` with the reported label kept
 (`Q4` and `H2` are not shown as `FY`); a missing value is `—`. Both live in `researchPresentation.ts`.
+
+#### Review history
+
+**Navigation and loading.** The drawer holds two sections, *Current review* (the default of every opened
+drawer) and *History (N)*, an ARIA tab list of native buttons with manual activation (arrow keys, Home and End
+move focus, Enter or Space selects; only the selected tab is in the tab order). *N* is the authoritative review
+count of the loaded detail (`0` for a confirmed absence); the tabs appear once a detail exists. Nothing about
+history is requested by the summaries, by opening the drawer or by Current review. Selecting History for the first
+time requests the first page of `GET /api/research/{symbol}/reviews` (server default page size 20, maximum 25; no
+`limit` is sent). Further pages load only on an explicit *Load more*, with the server's opaque `nextCursor`
+forwarded unchanged (only URL-encoded). Completion is the absence of `nextCursor`, never the page length. Pages are
+appended in server order (the browser never reorders), a review identity already shown is skipped, and a request
+for the same cursor cannot be sent while one is in flight. A failed later page keeps the loaded entries and the
+cursor, and *Retry* sends the same cursor.
+
+**Ownership and session.** `ResearchWorkspace` owns the history (`history`, `historyView`, `selectPanel`,
+`loadMoreHistory`, `reloadHistory`); components fetch nothing. The history belongs to one **drawer instance**: it
+is reused while the drawer stays open (switching between the sections, resizing, Table/Card changes make no
+request) and discarded when the drawer closes or another symbol is opened, so reopening starts a fresh session and
+another symbol's reviews are never shown. This bounded, in-memory lifetime holds at most one symbol's reviews
+(the server caps a symbol at 200). History has its own request sequence beside the summary and detail ones, and
+each request also captures the epoch, so a late response of a closed drawer, an earlier symbol, a superseded
+request or an earlier storage generation is ignored; cancellation is not relied on. Reads from a history never
+touch Valuation state or the summaries.
+
+**Consistency.** Pagination is not a snapshot, and the UI makes no such claim. The loaded history remembers the
+generation and symbol revision of its first page and is marked **changed** (pagination stops, the loaded entries
+stay with a notice and *Reload history*) when the server reports `historyChanged`, when a later page describes
+another symbol revision (that page is discarded, never combined), when the cursor is refused (`INVALID_CURSOR`,
+never retried), when a successful append or correction of *this* symbol completes (including a backdated one and
+a replay), or when the displayed detail turns out to describe another revision than the pages. A history that is
+not on screen at that moment is simply dropped and loads afresh the next time. A cursor of another generation
+(`RESEARCH_CONFLICT`) or any response of another generation takes the existing recovery path: everything,
+including the history, is discarded and the data reloaded (a history on screen reloads from the first page), within
+the same bounded number of automatic reloads. *Reload history* loads the first page again and, after a change,
+refreshes the detail with it, because the current review is identified from the detail. Nothing re-requests
+automatically after a change, so there is no retry loop.
+
+**Entries.** Each review is a read-only record in a list, newest first: the date (the existing date-only
+formatter), the thesis status with its glyph, the review type, the reported period (existing fiscal-period
+formatter), monitoring focus, comment (line breaks kept), source address (a link only for http(s) with
+`rel="noopener noreferrer nofollow"`, never fetched, notes never interpreted as HTML), the review frequency
+(*Not set* when none was stored) and **Plan after this review**. The plan is the stored snapshot
+(`effectivePlannedPeriod`) shown as recorded: it is never recalculated, compared with today's schedule or turned
+into a calendar date, and a missing snapshot reads *Not scheduled* (with *No review frequency was set* when the
+review has no frequency). *Automatic* or *Manual* is stated only where the review itself proves it (a stored manual
+period equal to the snapshot is manual, a snapshot without a stored manual period is automatic); a manual period
+that differs from the snapshot (a backdated review keeps its own) is named as such and no source is claimed
+(`researchHistory.ts`). The contract does not distinguish an explicitly cleared frequency from one that was never
+set, so both read *Not set*. The current review carries a **Current** badge and `aria-current`, chosen by the
+detail's authoritative `currentReviewId`, only while the detail and the pages describe the same version and the
+history is not marked changed (otherwise no entry is marked).
+
+**States, drafts and accessibility.** The panel has distinct states: loading, confirmed empty history, *History
+unavailable* with Retry (never shown as empty), loaded, loading more, a failed page and changed. Errors use
+`role="alert"`, progress and the changed notice `role="status"`; after Load more, Retry or Reload focus moves to
+the first new entry, the retry control or the panel heading. Leaving the form for History follows the drawer's
+discard policy: a dirty draft needs the native confirmation (declining stays), a clean one is dropped, and a draft
+with a save in flight is kept and its save carries on, never cancelled or misreported; a save that fails while
+History is showing is reported in the notification region because its form is not on screen. Add and Edit exist
+only in Current review mode, and historical reviews have no edit or delete action.
 
 #### Research Overview
 
@@ -1418,6 +1481,9 @@ sequenceDiagram
     P->>R: openDrawer(symbol)
     R->>W: GET /api/research/{symbol}
     W-->>R: detail (assessed or confirmed absence) + version
+    P->>R: selectPanel('history'), first time only
+    R->>W: GET /api/research/{symbol}/reviews (then ?cursor=… on Load more)
+    W-->>R: page + version + historyChanged, nextCursor only while more follow
     P->>R: saveDraft (validated; frozen payload, new retry key)
     R->>W: POST or PUT with expectedGeneration + expectedSymbolRevision
     alt committed, or a recognized replay
@@ -1712,8 +1778,9 @@ the first changes if usage grew.
 | Editable Target Price representability | A stored value below about `1e-18` cannot be shown as plain decimal text within the 20-character input; it falls back to exponent notation and is treated as unchanged on blur. No such value is known to exist. |
 | No built-in authenticated local mode | `npm run preview` is unauthenticated without temporary synthetic test setup; real Access behaviour can only be verified after deployment ([§7.2](#72-authentication-and-user-identity)). |
 | Allocation remainder | Rounding down leaves less than 1 € per participating stock unallocated (up to 999 € for 1,000 stocks), and everything when no stock has a usable distance ([§5.7](#57-investment-allocation)). |
-| Research not deployed; no Overview or history yet | The infrastructure ([§8.3](#83-research-storage-and-api-implemented-not-deployed)) is verified locally only: no remote verification, and the ordered deployment was never run. Billing equivalence of SQL counters, dashboard usage and the actual exposure of the deployed storage Worker are unverified (release gates, TASK-056 and TASK-058). |
+| Research not deployed | The infrastructure ([§8.3](#83-research-storage-and-api-implemented-not-deployed)) is verified locally only: no remote verification, and the ordered deployment was never run. Billing equivalence of SQL counters, dashboard usage and the actual exposure of the deployed storage Worker are unverified (release gates, TASK-056 and TASK-058). |
 | Research drafts are in memory | An unsaved review draft lives only in the page instance: a reload loses it. A draft with an unresolved save is kept while the page stays open, not across a reload; the retry key and payload are not persisted either, so a reload during an unknown save outcome ends the ability to retry that exact attempt (the user checks the current data instead). |
+| Research history is not a snapshot | Pages are keyset-paginated and each carries the symbol's revision, but nothing isolates them from a concurrent write: a change stops pagination and the user reloads from the first page. The history lives in the open drawer only and is requested again when the drawer is reopened. The plan provenance (*Automatic* or *Manual*) of a historical review is derived only where the stored review proves it, and an explicitly cleared frequency cannot be told from one never set. |
 | Research status loads per Watchlist view | Summaries are requested for the shown Watchlist only; a stock added in another browser tab appears after the next membership change or reload. Beyond 1,000 stocks (legacy documents) a stock is *Research not loaded*. |
 | Local jurisdiction | `workerd` cannot emulate Durable Object jurisdictions, so local runs use the default namespace; EU placement is a documented platform guarantee, not something the tests prove. |
 | Research budget exception | Storage-neutral and reducing corrections are admitted above the budget, and physical size does not shrink with logical content, so no hard physical ceiling is claimed for them ([ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md)). |
@@ -1725,7 +1792,7 @@ the first changes if usage grew.
 
 > **Status: under development.** The pure domain, the persistence infrastructure, the application services,
 > the REST API and the user interface (status indicators, the detail drawer and the Research Overview) are
-> implemented and tested locally. **Nothing is deployed**, and the review history is not built yet.
+> implemented and tested locally. **Nothing is deployed.**
 
 **Implemented — pure domain** (`src/lib/shared/`, client-safe, with unit tests):
 
@@ -1764,7 +1831,11 @@ drawer to read, append and correct reviews, with the independent `ResearchWorksp
 filtering and sorting, and the responsive Research Table and Cards, described in
 [§10.6](#106-research-workspace-indicators-and-detail-drawer).
 
-**Not implemented:** the history presentation (TASK-053), and everything operational (recovery procedure, monitoring, private-exposure checks).
+**Implemented — review history** (TASK-053): a read-only, lazily loaded and keyset-paginated history in the detail
+drawer with explicit change handling, described in
+[§10.6](#106-research-workspace-indicators-and-detail-drawer) (*Review history*).
+
+**Not implemented:** everything operational (recovery procedure, monitoring, private-exposure checks).
 The accepted target design is in
 [docs/architecture/research-target-architecture.md](docs/architecture/research-target-architecture.md);
 its realized parts are described here and in the ADRs, and it must not be read as deployed. The

@@ -1,6 +1,6 @@
 # TASK-053 – Research History Presentation
 
-**Status:** Ready  
+**Status:** Done  
 **Dependencies:** TASK-048, TASK-049, TASK-050, TASK-051 and follow-up, TASK-052, TASK-063  
 **Target release:** 4.0.0
 
@@ -154,3 +154,118 @@ Update docs/ROADMAP.md and the task record to reflect technical completion, pend
 Report files changed, component/state ownership, actual DTO fields and pagination behavior, cache lifetime, consistency handling, screenshots/viewport evidence, test commands and results, pending GitHub checks, assumptions, deviations and unresolved findings. Mark technical completion according to CLAUDE.md; do not claim Product Owner acceptance or remote verification.
 
 Suggested branch: `feature/053-research-history` (Product Owner creates and manages the branch). Stop after implementation and local verification for review.
+
+## 14. Completion report
+
+**State.** Technical completion only (all acceptance criteria met, local checks below passed). GitHub CI has **not**
+run on this change, and Product Owner acceptance is not claimed. One unexplained intermittent failure of an
+unrelated existing spec is reported under *Unresolved findings*.
+
+### Files changed
+
+Source: `src/lib/client/researchApi.ts` (`loadResearchHistory`, response guard, injectable surface),
+`src/lib/client/researchHistory.ts` (new: order-preserving page merge, plan-snapshot and entry presentation),
+`src/lib/client/researchWorkspace.svelte.ts` (panel selection and the history lifecycle),
+`src/lib/components/ResearchDrawerTabs.svelte` and `ResearchHistoryPanel.svelte` (new),
+`src/lib/components/ResearchDetailDrawer.svelte`, `src/routes/+page.svelte` (wiring only).
+Tests: `researchHistory.spec.ts`, `researchHistoryWorkspace.spec.ts` (new), `researchApi.spec.ts`,
+`researchTestFixtures.ts`, `tests/e2e/research-history.spec.ts` (new), `tests/e2e/support/researchRoutes.ts` and
+`tests/e2e/fixtures/research.ts` (history route and fixtures).
+Documentation: `ARCHITECTURE.md` (§1.2, §8.3 status note, §10.6 drawer paragraph and new *Review history*
+subsection, §11.5, §15.4, §16), `README.md`, `docs/development/research-api.md`,
+`docs/architecture/research-target-architecture.md` (status), `docs/decisions/README.md`, `docs/ROADMAP.md`
+and this record. No server, shared-domain, storage, schema, endpoint, CI, dependency or configuration change.
+
+### Component and state ownership
+
+`ResearchWorkspace` (per page instance, no singleton) owns `history` (state of the open drawer instance) and the
+derived `historyView`; `ResearchDrawerState` gained `panel` (`current` by default for every opened drawer). The page
+only wires `selectPanel`, `loadMoreHistory` and `reloadHistory`; `WatchlistWorkspace` is untouched and components
+fetch nothing. History has its own sequence (`historySeq`) beside the summary and detail sequences and captures the
+epoch; every response is checked against sequence, epoch, drawer instance and symbol. A narrow separate state owner
+was not justified: history shares the epoch, generation, draft and save lifecycles of the workspace.
+
+### DTO fields and pagination
+
+Used as they are in `ResearchReviewDto` / `ResearchHistoryResponse`: `id`, `reviewedAt`, `reviewType`,
+`reportingPeriod?`, `thesisStatus`, `reviewFrequency?`, `nextReviewPeriodOverride?`, `monitoringFocus?`,
+`comment?`, `sourceUrl?`, `effectivePlannedPeriod?`; response `symbol`, `version` (generation, revision,
+symbolRevision), `historyChanged`, `reviews`, `nextCursor?`. No field was invented and no contract changed.
+First page `GET /api/research/{symbol}/reviews` (no `limit`, so the documented default of 20 applies; the maximum
+is 25), later pages `?cursor=<nextCursor>` forwarded unchanged (URL-encoded only; tested with `+ / = & ? #` and
+non-ASCII). Completion is the absence of `nextCursor`. Pages append in server order, duplicate identities are
+skipped, a second request for an in-flight cursor is ignored, a non-advancing cursor is refused, and a page of
+another symbol revision is discarded.
+
+### Cache lifetime
+
+One in-memory history per **open drawer instance** (at most one symbol, at most the server's 200 reviews). Reused
+while the drawer stays open (section switches, resizes and Table/Card changes make no request); dropped on close,
+on a symbol switch, on invalidation while not on screen, and on a generation change. Reopening starts a fresh session
+and requests the first page again when History is selected. Nothing is persisted.
+
+### Consistency handling
+
+Marked *changed* (pagination stops, entries stay with a notice and **Reload history**, the Current badge is
+withheld) on: `historyChanged`; a later page of another symbol revision; `INVALID_CURSOR` (never retried);
+a successful append, correction (also backdated) or replay for the same symbol (other symbols unaffected); a detail
+whose revision differs from the pages. Off screen, the history is dropped instead and loads afresh. A cursor or
+response of another generation takes the existing recovery (everything discarded, reloaded within the bounded
+number of automatic reloads, History reloaded if showing). *Reload history* reloads the first page and, after a
+change, the detail, because the current review is identified from `summary.currentReviewId`. No claim of snapshot
+isolation is made anywhere.
+
+### Plan presentation (contract limits)
+
+*Plan after this review* is the stored `effectivePlannedPeriod`. *Automatic* / *Manual* is shown only where the
+review proves it (stored manual period equal to the snapshot: manual; snapshot with no stored manual period:
+automatic); a manual period that differs from the snapshot (a backdated review keeps its own) is named as entered
+and no source is claimed. The DTO omits both a never-set and an explicitly cleared frequency, so both read
+*Not set*; a missing snapshot reads *Not scheduled*, with the reason only when the review itself has no frequency.
+
+### Visual evidence
+
+Screenshots of synthetic data were reviewed **by eye** at 1280 px (desktop project) and 375 px (mobile project):
+the three-entry example, long notes with unbroken words and a 2,000-character address, a failed page (375 px), a
+changed history (1280 px) and a failed first page (375 px). **Measured only** (asserted in
+`research-history.spec.ts`, no screenshot viewed): panel-body horizontal overflow ≤ 0, no element beyond the panel
+and no duplicate request at 320, 375, 480, 600, 767, 768, 900, 1104, 1120 and 1280 px; 44 px tab and *Load more*
+height; the paged state, the page-error state at 1280 px and the changed state at 375 px were exercised by tests
+but their screenshots were not viewed. No real touch device or screen reader was used.
+
+### Tests and results (local)
+
+- `npx vitest run src/lib/client`: 23 files, 553 tests passed. New: `researchHistory.spec.ts` (pure helpers),
+  `researchHistoryWorkspace.spec.ts` (54 tests with deferred promises: lazy loading, session reuse, empty,
+  failure, retry, paging, cursor forwarding, duplicate-click, late responses after close, symbol switch, reload
+  and generation change, `historyChanged`, invalidation by append, backdated append, correction, replay and other
+  symbols, current-review identification, dirty draft, unresolved and failed saves) and 13 new history tests in
+  `researchApi.spec.ts`.
+- `npx playwright test tests/e2e/research-history.spec.ts` (46 tests, both projects): 43 passed, 3 skipped by
+  design (each width is measured in the project that runs at it; the sweep runs on desktop only).
+- Affected existing specs together with the new one (`research-drawer`, `research-review-form`, `research-layout`,
+  `research-indicators`, `research-overview`): 250 tests, 222 passed, 27 skipped, **1 failed** (below).
+- `npm run check` (0 errors, 0 warnings), `npm run lint` (clean), `npm run build` (successful).
+- Not run locally: the complete unit and E2E suites, and `npm run test:integration` (no API, storage or server
+  change: the endpoint, DTOs and Durable Object are untouched). **Pending in GitHub CI:** all six jobs and the
+  CI Gate, after the Product Owner's push.
+
+### Unresolved findings
+
+`research-indicators.spec.ts:107` (*Research unavailable is distinct from Not assessed…*), desktop project, failed once
+in the 250-test run: `calls.summaries` had 3 entries instead of 2. It passed on both projects in an isolated rerun.
+The failing run's trace and Vite output were not captured (local retries are 0, traces are kept on the first retry),
+so the cause is **unconfirmed**: the code path (summary loading and `retrySummaries`) is not touched by this task, and
+an extra summaries request is what a page reload or remount would produce, which is the failure mode recorded for
+TASK-062, but that is a hypothesis, not evidence. Not classified as flaky or pre-existing; carried to TASK-062
+(see the roadmap) and to the CI result. No timeout, retry or assertion was changed.
+
+### Assumptions and deviations
+
+- The tab list shows for a confirmed absence as *History (0)*; History then shows the confirmed empty state.
+- Navigating to History with a dirty draft asks via the existing confirmation; a draft with a save in flight is kept
+  (the save carries on and is reported, as a success in the drawer or as an error notice if it fails while History
+  shows). This reuses the drawer's close policy; the notice wording differs only in *leave this view*.
+- *Reload history* after a change also reloads the detail (one extra read, only on that explicit action).
+- No acceptance criterion is unmet. Criterion 7 is met with the unresolved finding above reported, not hidden.
+
