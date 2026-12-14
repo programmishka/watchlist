@@ -1290,11 +1290,15 @@ review period and its automatic or manual source. Only confirmed absences are wo
 sortable columns and uses the existing `ResearchStatusIndicator` (glyph, text and the accessible drawer entry)
 for the status; Cards show symbol, name and status in the header, the next review period prominently and the
 other three fields in a compact grid, with a labelled sort selector and a direction button. Exactly one of
-Table and Cards is mounted. The Research table has its **own measured breakpoint, 1056 px**: the table's
-`min-width` is 64rem (explicit columns of 53rem plus an 11rem floor for Name, widened from a first attempt after
-"Semi-annually" clipped in 7.5rem) and the page reserves 2rem, so at 1052 px the container needed 1024 px but
-had 1020 px, and from 1056 px it fits (Name is then 176 px). The Valuation breakpoint (1120 px) and its column
-sizes are unchanged. Cards flow in one column and in two from 48rem; the tiles are four across, two from
+Table and Cards is mounted. The Research table has its **own measured breakpoint, 1104 px**: the table's
+`min-width` is 67rem (explicit columns of 56rem plus an 11rem floor for Name) and the page reserves 2rem; from
+1104 px it fits with Name at 176 px. The column widths are sized from measured text widths of every value a
+column can show (status labels including *Research unavailable*, review dates in common locale formats,
+periods, frequencies, schedule labels) in the widest font the generic `system-ui … sans-serif` stack resolves
+to on the supported platforms: DejaVu Sans on Linux, which is noticeably wider than the macOS system font.
+Each value keeps at least 4 px of spare room there. The Table never relies on one platform's font metrics;
+only Name is ellipsised (full name as tooltip). The Valuation breakpoint (1120 px) and its column sizes are
+unchanged. Cards flow in one column and in two from 48rem; the tiles are four across, two from
 40rem and one below 18rem. Crossing a breakpoint makes no request and keeps the page-owned drawer and its
 draft; the drawer returns focus to the same stock's control if the original one was unmounted.
 
@@ -1615,7 +1619,8 @@ request is correctly unauthenticated ([§7.2](#72-authentication-and-user-identi
 `npm run preview:valuation` runs the built Worker alone. **Production today is a single Worker.** The
 Research design adds a second Worker, but that is not deployed. Deployment is a manual, human-controlled
 `npm run deploy`, which is prepared as an ordered, fail-fast sequence (build, storage Worker, then
-application); that sequence was tested with mocks only and has never been run remotely. There is no CI
+application); that sequence was tested with mocks only and has never been run remotely. GitHub Actions
+CI verifies pull requests and pushes ([§15.1](#151-testability)) but never deploys: there is no
 deployment pipeline and no separate staging environment.
 
 This document describes the repository. Which commit is deployed in production is decided
@@ -1645,6 +1650,12 @@ and recorded by the Product Owner, not here. Procedures are in
   call intercepted in the browser, Research endpoints included (an automatic default fixture in
   `tests/e2e/support/test.ts` mocks them for the Valuation specs). Workers are pinned to 4, following
   evidence of flaky failures at higher parallelism.
+- **Continuous integration (GitHub Actions, `.github/workflows/ci.yml`):** every pull request into,
+  and push to, `develop` and `main` runs five isolated jobs (*Static Analysis*, *Unit Tests*,
+  *Storage Integration*, *Browser Tests*, *Build Verification*) on standard Ubuntu runners with
+  Node.js 24. An aggregate *CI Gate* job succeeds only when all five succeed. CI is verification
+  only: read-only token, no secrets, no Cloudflare credentials or remote resources, no deployment.
+  Remote commissioning is pending (TASK-063).
 - **Not automated:** real Cloudflare Access, KV, Yahoo and Frankfurter behaviour, which is
   checked by the post-deployment smoke test.
 

@@ -743,8 +743,8 @@ test.describe('Responsive layout (measured)', () => {
 		);
 	});
 
-	/** Measured: the table's 64rem minimum plus the page's 2rem inset is 1056 px. */
-	const BREAKPOINT = 1056;
+	/** Measured: the table's 67rem minimum plus the page's 2rem inset is 1104 px. */
+	const BREAKPOINT = 1104;
 
 	test('has no horizontal overflow from 375 to 1600 px and switches at the measured breakpoint', async ({
 		page
@@ -753,7 +753,7 @@ test.describe('Responsive layout (measured)', () => {
 		await openApp(page);
 		const requests = trackApiRequests(page);
 
-		for (const width of [375, 768, 900, 1055, 1056, 1120, 1280, 1600]) {
+		for (const width of [375, 768, 900, 1056, 1103, 1104, 1120, 1280, 1600]) {
 			await page.setViewportSize({ width, height: 900 });
 			const expected = width >= BREAKPOINT ? 'table' : 'cards';
 			await expect(page.locator(expected === 'table' ? 'table' : '.cards-grid')).toBeVisible();
@@ -777,9 +777,11 @@ test.describe('Responsive layout (measured)', () => {
 			symbol: `LONGSYM${index}.XYZ`,
 			name: `A very long company name that must truncate or wrap gracefully number ${index}`
 		}));
-		await page.setViewportSize({ width: 1056, height: 900 });
+		// The widest status label ("Research unavailable") must stay readable too.
+		const unavailable = { ...MSFT_STOCK, symbol: 'UNAVAILABLE1', name: 'Unavailable Research Ltd' };
+		await page.setViewportSize({ width: BREAKPOINT, height: 900 });
 		await openApp(page, {
-			stocks: [...STOCKS, ...crowded],
+			stocks: [...STOCKS, ...crowded, unavailable],
 			handlers: {
 				summaries: () =>
 					summariesDto(WATCHLIST_ID, [
@@ -794,19 +796,28 @@ test.describe('Responsive layout (measured)', () => {
 										nextReviewPeriod: { fiscalYear: 2027, period: 'H1' },
 										nextReviewPeriodSource: 'override'
 									})
-						)
+						),
+						{ status: 'UNAVAILABLE', symbol: unavailable.symbol, reason: 'INVALID_SYMBOL' }
 					])
 			}
 		});
-		for (const width of [375, 1055, 1056]) {
+		for (const width of [375, BREAKPOINT - 1, BREAKPOINT]) {
 			await page.setViewportSize({ width, height: 900 });
 			await expect(page.locator(width >= BREAKPOINT ? 'table' : '.cards-grid')).toBeVisible();
 			await noHorizontalOverflow(page);
 		}
-		// Table at the breakpoint: no cell clips its own content except the ellipsised name.
-		await page.setViewportSize({ width: 1056, height: 900 });
+		// Table at the breakpoint: no cell clips its own content except the ellipsised name,
+		// including the next review period and schedule lines, which ellipsise on their own.
+		await page.setViewportSize({ width: BREAKPOINT, height: 900 });
+		await expect(
+			researchRows(page).filter({ hasText: unavailable.symbol }).locator('td.status')
+		).toContainText('Research unavailable');
 		const clipped = await page.evaluate(() =>
-			Array.from(document.querySelectorAll('.research-row td:not(.name)'))
+			Array.from(
+				document.querySelectorAll(
+					'.research-row td:not(.name), .research-row .next-period, .research-row .next-schedule'
+				)
+			)
 				.filter((cell) => cell.scrollWidth > cell.clientWidth + 1)
 				.map((cell) => cell.className)
 		);

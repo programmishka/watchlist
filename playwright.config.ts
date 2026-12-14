@@ -22,6 +22,13 @@ export default defineConfig({
 	 */
 	workers: 4,
 	reporter: [['html', { open: 'never' }]],
+	/**
+	 * Under CI, Playwright would otherwise record the commit author and committer names and
+	 * e-mail addresses and a git diff in the report metadata (fetching the PR base from the
+	 * remote to do so). Browser test reports are uploaded as artifacts of a public repository
+	 * (TASK-063), so that personal data must stay out. No effect on how tests run.
+	 */
+	captureGitInfo: { commit: false, diff: false },
 	use: {
 		baseURL: 'http://localhost:5173',
 		trace: 'on-first-retry',

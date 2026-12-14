@@ -117,6 +117,10 @@ npm run build             # production build
 More commands and local runtime modes are in the
 [development guide](docs/development/development-guide.md).
 
+GitHub Actions runs the same checks in isolated jobs for every pull request into, and push to,
+`develop` and `main`. CI only verifies: it never deploys and needs no secrets or Cloudflare
+credentials. See [Continuous integration](docs/development/development-guide.md#continuous-integration).
+
 ## Documentation
 
 | Document                                                                    | Contents                                                        |
