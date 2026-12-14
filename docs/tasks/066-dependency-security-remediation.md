@@ -107,3 +107,160 @@ Provide a concise completion report with the dependency diff, before/after audit
 The Product Owner will review, commit and push to the existing TASK-064 branch. Do not stage, commit, push, merge, change GitHub settings, trigger remote workflows or deploy. Do not access production data or credentials.
 
 After a successful PR run and Product Owner merge, verify the post-merge CI on `develop`. TASK-064 Phase B (branch protection and native security commissioning) remains a separate Product Owner-controlled step. Do not activate branch protection or start TASK-060 as part of this task.
+
+---
+
+## 10. Implementation report — remediation implemented locally, one blocker
+
+Status stays **Ready** (§8): one high advisory remains and needs a Product Owner decision (§10.8).
+Date: 2026-12-14. Branch `feature/064-Automated-Quality-and-Security-Gates`, base commit `8ae936e`
+(TASK-064 Phase A present). Nothing was staged, committed or pushed.
+
+### 10.1 Environment and baseline
+
+- Dependency changes were made with the local Node 26.8.1 / npm 11.19.0. Every verification in §10.6
+  ran with the CI versions, **Node 24.24.0 / npm 11.21.3** (official `darwin-arm64` build, checked
+  against the release's `SHASUMS256.txt`, kept outside the repository).
+- Baseline from the lockfile at `8ae936e`: **36 vulnerable packages** (1 low, 19 moderate, 14 high,
+  2 critical), matching the CI screenshots, made of **81 distinct advisories**, of which **27 high or
+  critical**, matching the TASK-064 record. `--omit=dev`: 10 packages (2 critical, 3 high), all on the
+  `yahoo-finance2` → `@modelcontextprotocol/sdk` → `express` path.
+- npm counts *packages*, including dependents flagged only through a vulnerable dependency
+  (`yahoo-finance2`, `miniflare`, `wrangler`, `@cloudflare/vitest-plugin`); advisories are counted by
+  GHSA ID. The two units are not comparable.
+- `npm audit fix --dry-run` was inspected and **not used**: it leaves the SvelteKit advisory in place
+  and adds unrelated churn (for example `eslint` 10.17, `flat-cache` 6, `wrangler` 4.173.1).
+
+### 10.2 Changes
+
+| Group | Change | Reason |
+| --- | --- | --- |
+| Production chain (lockfile only, in range) | `@modelcontextprotocol/sdk` 1.30.0 → 1.32.2, `cross-spawn` 7.0.6 → 7.1.2, `proxy-addr` 2.0.7 → 2.0.8, `body-parser` 2.3.0 → 2.4.0; `qs` 6.16.0 → 6.17.2 as required by `body-parser` | 2 critical and 7 high advisories. `yahoo-finance2` stays **4.0.2**: its `^1.30.0` range already admits the fixed SDK, so the provider code is unchanged. Versions 4.0.3–4.0.6 would also change Yahoo schema validation. npm's "fix via `yahoo-finance2` 3.14.3 (major)" is a downgrade caused by the `npm:` alias range and was not used. |
+| Tooling transitives (lockfile only, in range) | `devalue` 5.9.2 → 5.9.4, `brace-expansion` 5.0.9 → 5.1.4, `source-map-js` 1.2.1 → 1.3.0 | 7 high advisories. npm takes the newest version in the parents' ranges. |
+| `vite` | `^8.0.16` → `^8.2.4`, locked 8.2.4 | GHSA-587h-7wmj-h5pm (high) and five low/moderate advisories; 8.2.4 is the smallest fixed version in the installed 8.2 line |
+| Cloudflare tooling | `wrangler` `^4.97.0` → `^4.172.1` (locked 4.128.0 → 4.172.1); `@cloudflare/vitest-plugin` `1.10.2` → `1.11.1` (exact pin kept) | `miniflare` pins `ws`, `undici` and `sharp` exactly; `ws` ≥ 8.23 only arrives with `miniflare` 5.20261201.0-beta (`wrangler` 4.171.0). Both packages now use the same stable `miniflare` 5.20261207.1 and `workerd` 1.20261207.1. That removes the plugin's separate beta runtime (64 lockfile entries), and 4.172.1 / 1.11.1 also carry the upstream remote-preview fix released the same day. Since 4.165, `wrangler` itself depends on the `cloudflare` API SDK (with `node-fetch` 2), `@cloudflare/workers-types` and `@cloudflare/workers-utils` (33 new lockfile entries); no newer `wrangler` avoids them. |
+| SvelteKit patch line | `@sveltejs/kit` `^2.63.0` → `^2.70.4`, `@sveltejs/adapter-cloudflare` `^7.2.8` → `^7.2.10` | The latest 2.x / 7.x security patch releases, with identical dependencies. They fix GHSA-rqp5-r3wg-vg35, GHSA-mw6w-2fmv-pvw3 and GHSA-5wg4-q3ww-283h (moderate). They **do not** fix the high GHSA-3r8g-jcqq-3p5j (§10.8). |
+| Policy test | `deploymentConfiguration.spec.ts`: the expected exact plugin version 1.10.2 → 1.11.1 | The test enforces the O14 exact pin. The assertion stays exact, and the deprecated-pool and production-dependency checks are unchanged. |
+
+Lockfile: 484 → 453 entries (33 added, 64 removed, 78 changed, of which 57 are platform binaries of
+`esbuild`, `sharp` and `workerd`). No override, fork, suppression, audit-threshold or CI change.
+Generated `worker-configuration.d.ts` (git-ignored) was regenerated with `npm run gen`. The `Env` section is
+unchanged; the runtime types follow the new `workerd`. Compatibility date, flags, bindings, EU
+jurisdiction, the two-Worker topology and the deploy scripts are unchanged.
+
+### 10.3 Audit after remediation
+
+| | Before | After |
+| --- | --- | --- |
+| Vulnerable packages (npm) | 36: 1 low, 19 moderate, 14 high, 2 critical | 20: 2 low, 17 moderate, 1 high, 0 critical |
+| Distinct advisories | 81 | 28 |
+| High / critical advisories | 27 (25 high, 2 critical) | **1** (GHSA-3r8g-jcqq-3p5j) |
+| `--omit=dev` | 10 packages (2 critical, 3 high) | 4 packages, all moderate |
+| `npm audit --audit-level=high` | exit 1 | **exit 1** (the remaining advisory) |
+
+No advisory is new. `@sveltejs/adapter-cloudflare` is listed as low only through `@sveltejs/kit`.
+
+**Remaining low/moderate findings** (27 advisories, not in scope):
+
+- `hono`, `@hono/node-server`, `ip-address`, `fast-uri`: MCP SDK chain, in-range fixes available
+  (Dependabot #8, #9, #10); not in the Worker bundle (§10.5).
+- `@vitest/mocker` (through `vitest`, `@vitest/coverage-v8`): fixed in 4.1.12 (Dependabot #5); the
+  exact coverage pin would move with it.
+- `minimatch` (through `eslint`, `@eslint/config-array`, `typescript-eslint`) and
+  `postcss-selector-parser` (through `eslint-plugin-svelte`): linting tooling.
+- `@sveltejs/kit` GHSA-pfhg-q3qv-9q6r, GHSA-27mw-82g8-phjj (low) and GHSA-6cf5-gc4q-fm3x (moderate), and
+  `cookie` GHSA-pxg6-pf52-xh8x (low, `cookie` 0.6 through `@sveltejs/kit` 2): fixed only by SvelteKit 3.
+
+### 10.4 Dependabot PRs (public metadata, read only; nothing merged, closed or modified)
+
+| PR | Proposal | Relation to this remediation |
+| --- | --- | --- |
+| #6 `devalue` 5.9.4, #7 `body-parser` 2.4.0 | lockfile | Covered (same versions) |
+| #11 `vite` 8.4.3 | minor upgrade | Security content covered by 8.2.4; the minor upgrade remains optional |
+| #13 `sharp` and `wrangler` `^4.173.1` | | Security content covered by 4.172.1; 4.173.x also moves `miniflare` to `undici` 8 |
+| #12 `@sveltejs/kit` `^3.5.3` | major | The open decision (§10.8). On its own it breaks the peer range of `@sveltejs/adapter-cloudflare` 7.x (`@sveltejs/kit ^2`) |
+| #5 `vitest` 4.1.12, #8 `fast-uri`, #9 `hono`, #10 `ip-address` | | Moderate/low only; not addressed |
+
+After the merge, the Product Owner should review these PRs against `develop`. Several will become
+obsolete or conflict.
+
+### 10.5 Worker bundle inspection
+
+`npm run build` leaves npm dependencies as bare imports, which Wrangler bundles at deployment. To
+avoid a deploy command, I bundled `.svelte-kit/cloudflare/_worker.js` with the project's own `esbuild`
+in a temporary script outside the repository (since deleted), using Wrangler's Worker conditions (`workerd`, `worker`, `browser`) and
+`cloudflare:*` / `node:*` external. I did this for the baseline (`8ae936e`) and the final tree.
+
+- Same package set in both: `@sveltejs/kit`, `clsx`, `cookie`, `devalue`, `esm-env`, `jose`,
+  `set-cookie-parser`, `tldts`, `tldts-core`, `tough-cookie`, `yahoo-finance2`. Size 1,802,113 →
+  1,805,190 bytes.
+- Only dependency code change: `devalue` 5.9.2 → 5.9.4 (the patched serializer). `yahoo-finance2`
+  is byte-identical.
+- No code from `@modelcontextprotocol/sdk`, `express`, `body-parser`, `proxy-addr`, `cross-spawn`,
+  `hono`, `ip-address`, `fast-uri` or `undici`. The only `modelcontextprotocol` strings are an embedded
+  `deno.json` import map inside `yahoo-finance2`.
+- **Limitations:** the bundle is an approximation of Wrangler's build, not the deployed artifact. This
+  is static evidence, not a reachability proof. The MCP chain still runs wherever `yahoo-finance2` is loaded in Node (unit tests,
+  tooling), and the app's own SvelteKit build output (including the `@sveltejs/kit` runtime) is
+  compiled before this step.
+
+### 10.6 Local verification (Node 24.24.0 / npm 11.21.3, clean copy without ignored files or credentials)
+
+| Command | Result |
+| --- | --- |
+| `npm ci` | exit 0, 373 packages; `package.json` and `package-lock.json` byte-identical afterwards (SHA-256); `npm ls --all` clean. npm's existing `allowScripts` notice (`esbuild`, `workerd`, `fsevents`) is unchanged. |
+| `npm audit --audit-level=high` | exit 1 (§10.3) |
+| `npm run gen` | passed |
+| `npm run check` | 0 errors, 0 warnings (1,622 files); `wrangler types --check` up to date |
+| `npm run lint` | passed |
+| `npm run build` | passed |
+| `npm run test:coverage` | 79 files, **2,050 passed**. Coverage 68.54 / 70.76 / 70.80 / 69.96 % (statements, branches, functions, lines), identical to the TASK-064 baseline. The first run failed only the pin test (§10.2), which is the expected effect of the plugin update. |
+| `npm run test:integration` | 14 files, **95 passed**, on `workerd` 1.20261207.1, including the cross-script project. The Research store bundle was rebuilt by the new Wrangler (`pretest`). The logged uncaught exceptions are the deliberate unsupported-schema and store-failure tests, as in earlier records. |
+| Targeted E2E (`watchlist-table`, `target-price`, `investment-allocation`, `research-review-form`, `research-history`, `responsive-layout`; both projects) | **234 passed, 48 skipped** (the existing project-specific skips), 0 failed, 0 flaky |
+| `node scripts/dev.mjs dev --run …` | Storage Worker, then Vite 8.2.4 ready. `GET /api/research/AAPL` returned 200 with a store-issued generation, which shows the app → storage Worker RPC works. Teardown exit 0; ports released and no processes left. |
+| `node scripts/dev.mjs preview --run …` | The built Worker ran under the new `workerd` with `RESEARCH_STORE` "local [connected]". Without a token, the API returned 401 `UNAUTHENTICATED` (fail-closed Access path, as documented). Clean teardown. |
+
+One environmental false alarm was found during verification: a downloaded registry document named
+`wrangler.json` in the clean copy's parent directory was picked up by Wrangler's config discovery. It
+was moved away before the recorded runs. This does not affect the repository.
+
+**Not run locally:** the complete E2E suite, which is left to CI. **Pending in CI:** every job for
+the remediation commit. *Dependency Audit* and therefore *CI Gate* are expected to **fail** until
+§10.8 is decided. *Dependency Review* is expected to pass because no new high advisory was
+introduced; this is unverified.
+
+### 10.7 Documentation
+
+The exact plugin version was updated in the
+[development guide](../development/development-guide.md), [ADR-011](../decisions/ADR-011-test-strategy.md)
+(implementation line), the [decision register](../decisions/README.md) (O14 note) and the
+[target design](../architecture/research-target-architecture.md) (implemented row). The roadmap and
+the [TASK-064 record](064-automated-quality-and-security-gates-revised.md) record progress and the
+open decision. Historical evidence (the TASK-062 investigation report and the TASK-049 carry-forward
+text) keeps the old versions. `ARCHITECTURE.md` names no affected version and is unchanged.
+
+### 10.8 Blocker and options for the Product Owner
+
+**GHSA-3r8g-jcqq-3p5j** (high): SvelteKit DoS while parsing form data from a remote-functions `form`.
+
+- **Affected:** `@sveltejs/kit` ≥ 2.42.0, ≤ 3.1.0. The installed version is 2.70.4, a direct development dependency whose runtime is
+  compiled into the Worker. The first fixed version is **3.1.1**. No 2.x backport exists (2.70.4 is the latest
+  2.x).
+- **Exposure:** the app uses no remote functions. Nothing imports `$app/server`, and
+  `experimental.remoteFunctions` is not enabled. The vulnerable path therefore looks unreachable, but
+  this is code inspection, not proof. `npm audit` and the CI gate cannot see reachability.
+- **Tried:** in-range and patch updates (2.70.4) do not fix it. `npm audit fix` cannot fix it.
+- **The fix is a material migration** (§4.2): SvelteKit 3 requires `@sveltejs/adapter-cloudflare` ≥ 8.
+  Adapter 8 removes the Cloudflare `platform` object in favour of `cloudflare:workers`, but this app
+  reads every binding through `event.platform.env` (`hooks.server.ts`, the composition root). SvelteKit 3
+  itself changes the `$lib` alias, cookie handling (`cookie` v2), error and form-action semantics, and
+  the adapter's Worker output. Node ≥ 22.17, Svelte ≥ 5.57.1, TypeScript 6 and Vite 8 are already met.
+  The migration would also resolve the remaining SvelteKit and `cookie` low/moderate findings.
+
+Options (decision D-066 in the [roadmap](../ROADMAP.md#open-decisions)); none is taken here:
+
+1. Approve the SvelteKit 3 / adapter 8+ migration as an extension of TASK-066, with its own
+   verification of bindings, authentication, the two-Worker topology and deployment output.
+2. Specify the migration as its own task, and in the meantime explicitly decide on the remaining
+   risk (no exception mechanism exists or was added). The audit gate stays red until then.
+3. Another decision of the Product Owner's choosing.

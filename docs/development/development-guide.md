@@ -150,7 +150,7 @@ npm run test:integration
 ```
 
 These tests run the storage Worker's Durable Object on real `workerd` with real SQLite, through
-`@cloudflare/vitest-plugin` (exact version `1.10.2`; the deprecated `vitest-pool-workers` is not
+`@cloudflare/vitest-plugin` (exact version `1.11.1`; the deprecated `vitest-pool-workers` is not
 used). They are a separate configuration (`vitest.integration.config.ts`) so `npm run test` keeps
 its Node runtime. A fake `sql` object would prove nothing about atomicity, so none is used here.
 

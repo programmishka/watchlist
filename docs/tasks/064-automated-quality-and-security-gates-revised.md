@@ -311,3 +311,17 @@ full-history scan.
 4. Resolve TASK-066 or record an explicit risk decision.
 5. After green PR and post-merge runs, ask for the exact branch-rule instructions. Only `CI Gate` is
    suitable as the required check from this workflow, because it runs for every event.
+
+### 10.14 First remote run and remediation status (recorded by TASK-066)
+
+- **First PR run:** PR #14 into `develop`, workflow *CI* run `49400119606` (2026-12-14, head
+  `c096c1e`; Product Owner screenshots, confirmed from public run metadata). Static Analysis, Unit
+  Tests, Storage Integration, Browser Tests, Build Verification and **Dependency Review** succeeded.
+  **Dependency Audit failed as expected**, reporting 36 vulnerable packages (1 low, 19 moderate, 14 high,
+  2 critical), and therefore **CI Gate failed**. The dynamic CodeQL run for the PR (`49400111334`) also succeeded. This failed audit is the
+  historical baseline of §10.5 and stays recorded.
+- **Remediation (TASK-066, local, not yet pushed):** 26 of the 27 high and critical advisories are
+  resolved with targeted compatible updates. The remaining one, GHSA-3r8g-jcqq-3p5j in `@sveltejs/kit`,
+  is fixed only by the SvelteKit 3 major migration, which needs a Product Owner decision (roadmap
+  D-066; [TASK-066 record §10.8](066-dependency-security-remediation.md#108-blocker-and-options-for-the-product-owner)).
+  Until then, *Dependency Audit* and *CI Gate* keep failing, and Phase B step 4 stays open.

@@ -573,7 +573,7 @@ component structure **Proposed**:
 | Local development | **Implemented:** `npm run dev` and `npm run preview` start the storage Worker and then the app, with shared shutdown and failure propagation; `dev:valuation` and `preview:valuation` run the app alone. |
 | Deployment | **Fail-fast ordered deploy** (script implemented and tested with mocks only; never run remotely by TASK-049): build, then the storage Worker (owns the class and the `new_sqlite_classes` migration), then the app only if that succeeded. The order was exercised remotely by TASK-048b; binding to a not-yet-deployed script was not tested. |
 | Types | **Implemented:** `npm run gen` with both configurations (after cleaning `.svelte-kit`). |
-| Integration tests | **Implemented:** `@cloudflare/vitest-plugin@1.10.2` (exact pin) in a separate configuration and `npm run test:integration`, run against real `workerd` and SQLite (O14). `npm run test` is unchanged. A fake `sql` object is not evidence of atomicity. |
+| Integration tests | **Implemented:** `@cloudflare/vitest-plugin` (exact pin, 1.11.1 since TASK-066) in a separate configuration and `npm run test:integration`, run against real `workerd` and SQLite (O14). `npm run test` is unchanged. A fake `sql` object is not evidence of atomicity. |
 | Recovery | Operator-only, per-object point-in-time restore: record the undo bookmark, inform the affected user, never restore in bulk and never from a client request. Optionally a read-only per-user export as an independent backup. |
 | Production deployment | Always a human-controlled action. |
 
