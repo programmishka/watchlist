@@ -1,6 +1,6 @@
 # TASK-062 — E2E Reliability and Race Condition Investigation
 
-**Status:** Ready  
+**Status:** Done  
 **Prerequisites:** TASK-053 accepted after CI; TASK-063 operational  
 **Type:** Investigation, controlled experiments and evidence-based remediation
 
@@ -131,3 +131,92 @@ Provide a concise report with verdict **CONFIRMED CAUSE / PARTIAL DIAGNOSIS / IN
 Mark Done only when the agreed investigation and applicable local verification are complete; if a required experiment remains blocked, retain Ready and explain the blocker. Product Owner acceptance and CI verification remain separate.
 
 Do not stage, commit, push, merge, change GitHub settings, deploy or begin TASK-064. The Product Owner controls the subsequent PR and release decisions.
+
+## 14. Completion report
+
+**Verdict: CONFIRMED CAUSE** (one cause for the mid-test reload family; `ERR_EMPTY_RESPONSE` remains
+unresolved). **Task status:** `Done` = local technical completion. GitHub CI has not run on this change,
+and Product Owner acceptance is not claimed. Full evidence, run ledger and reproduction:
+[`docs/development/e2e-reliability-investigation.md`](../development/e2e-reliability-investigation.md).
+
+### Finding
+
+The intermittent local E2E failures were full page reloads that the Vite dev server pushed into pages
+under test. Three links had to coincide:
+
+1. SvelteKit rewrites every `.svelte-kit/generated/*` file about 1 s after each dev-server start.
+2. In the checkout under `~/Documents`, a process outside the test's Node processes changes only the
+   metadata of those files 6–52 s later (xattr and BSD `hidden` flag; content, mtime and inode
+   unchanged). The process is not attributed; the iCloud Drive / File Provider stack is a plausible
+   hypothesis.
+3. Vite's bundled chokidar classifies that macOS event as a change, and Vite full-reloads every page
+   (`[vite] (client) page reload .svelte-kit/generated/client/nodes/1.js`).
+
+An identical copy outside `~/Documents` showed no metadata events, no reload and no failure (5 runs).
+The mechanism was proven with a positive control. Every natural failure in the affected checkout (5 in
+2 of 5 baseline runs) belonged to a test running during a logged reload burst. Fault injection
+reproduced the historical signatures: lost allocation `Allocated savings: €997`, sort reverted, drawer
+state lost, `Execution context was destroyed`, extra summaries requests, 30 s timeouts. Playwright is
+not implicated. No application race was found; that is not proven absent. High load alone caused no
+failure.
+
+### Fix and files changed
+
+| File | Change |
+| --- | --- |
+| `vite.config.ts` | `server.hmr` is `false` when `E2E_DISABLE_HMR=1`; otherwise Vite's default |
+| `playwright.config.ts` | `webServer.env: { E2E_DISABLE_HMR: '1' }` for the server Playwright starts |
+| `docs/development/e2e-reliability-investigation.md` | New evidence report (deliverable §11) |
+| `docs/development/development-guide.md` | macOS checkout-location prerequisite; HMR-off test server; CI diagnostics text |
+| `ARCHITECTURE.md` (*Testability*) | The E2E server runs with HMR disabled |
+| `docs/ROADMAP.md`, `docs/README.md` | Status and carry-forwards (TASK-053, 062, 064, 057); documentation map |
+
+No test, assertion, timeout, retry, worker count, skip rule, CI workflow or dependency was changed.
+
+### Experiments (sample sizes)
+
+23 bounded Playwright runs, including 1 full suite. Plus 4 positive controls, 3 idle observations and
+2 builds, all with mocked `/api/*` and synthetic fixtures.
+
+| Condition | Runs | Failed runs (tests) |
+| --- | --- | --- |
+| Dev server baseline, `~/Documents` checkout | 6 | 2 (5); each failure inside a reload burst |
+| Same specs, copy outside `~/Documents` | 5 | 0 |
+| HMR off, `~/Documents` checkout (natural trigger present in every run) | 3 + 1 full suite | 0 |
+| Built preview, `~/Documents` checkout | 4 | 0 |
+| Fault injection without / with the fix | 3 / 1 | 3 with first-attempt failures (7; 3 with one worker; 1 that passed on retry, exit code 0) / 0 |
+
+Timings for the 8-spec set: dev server 53–66 s, HMR off 65–67 s (no speed-up), built preview 27–28 s
+plus a 5 s build. CI's *Browser Tests* step took 151–224 s with 0 flaky tests in all 6 green runs
+(public metadata). Not performed: a local Node 24 comparison (not installed; Node was constant across
+the decisive comparison and is not needed to explain it), and a copy inside `~/Documents` (it would
+have synchronised to the owner's iCloud).
+
+### Local verification
+
+- `npm run check`: 0 errors, 0 warnings.
+- `npm run lint`: clean.
+- `npm run build`: succeeded.
+- Targeted Vitest (`src/bootstrap.spec.ts`, `scripts/dev.spec.ts`): 6 passed, confirming the changed
+  configuration still loads under Vitest.
+- E2E with the fix: one full suite in the affected checkout, **549 passed, 129 skipped, 0 failed, no
+  reload**; the 8-spec set under fault injection, 274 passed, 0 failed.
+
+**Pending in GitHub CI:** all six jobs and the CI Gate, after the Product Owner's push.
+
+### Unresolved risks and decisions for the Product Owner
+
+1. Accept the HMR-off E2E server configuration. It changes the runtime of the existing E2E server, not
+   the CI workflow, and is reverted by removing the two settings.
+2. Optionally move the local checkout out of iCloud-synced folders. This also stops spontaneous reloads
+   during manual `npm run dev` use, which the fix does not cover.
+3. Retry and flaky-gate policy for TASK-064: keep `retries: 2`, fail on flaky results.
+4. For TASK-057: `ERR_EMPTY_RESPONSE`, the ADR-011 worker-pin rationale, and the optional built-preview
+   runtime.
+5. A manually started dev server reused by Playwright keeps HMR (documented).
+6. TASK-053's acceptance was recorded from this specification's prerequisites line ("TASK-053 accepted
+   after CI"), following the project's convention for prerequisite statements. Please correct it if
+   that line was not meant as acceptance.
+
+No Git, GitHub (beyond unauthenticated reads of public run metadata), Cloudflare or remote operation
+was performed. TASK-064 was not started.

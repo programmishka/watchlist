@@ -10,6 +10,13 @@ How to set up, run, test and verify the project locally. Architecture is describ
   at least 22.13 (ESLint; Vite and Miniflare need 22.12), and `.npmrc` sets `engine-strict`. CI uses
   Node.js 24 LTS ([Continuous integration](#continuous-integration)).
 - No Cloudflare account is needed for local development.
+- **macOS: keep the checkout outside folders managed by iCloud Drive** (*Desktop & Documents
+  Folders*; use something like `~/Developer/` instead). Observed in a checkout under `~/Documents`:
+  a process outside the dev server changes the metadata of freshly generated `.svelte-kit` files
+  seconds after each dev-server start. Vite reports that as a file change and reloads every open
+  page, which loses unsaved state in manual use and broke browser tests mid-run before HMR was
+  disabled for them. The writing process was not identified
+  ([E2E reliability investigation](e2e-reliability-investigation.md)).
 
 ```sh
 npm install
@@ -176,6 +183,13 @@ npm run test:e2e:ui     # interactive
   Cloudflare Access, KV, Yahoo or Frankfurter. `npm run dev:valuation` is started automatically
   (`http://localhost:5173`, reused if already running outside CI). The storage Worker is not needed
   because every `/api/*` call is intercepted.
+- Playwright starts that server with `E2E_DISABLE_HMR=1` (`playwright.config.ts`), which turns off
+  Vite's HMR (`vite.config.ts`): changed files are still picked up by the next navigation, but no
+  update or full reload is pushed into a page under test. Such reloads caused the intermittent
+  local failures recorded from TASK-049 to TASK-053 ([investigation](e2e-reliability-investigation.md)).
+  A manually started dev server that Playwright reuses keeps HMR, so for reliable local runs stop it
+  and let Playwright start its own. Do not run `check`, `build` or `gen` in the same workspace
+  during a browser run: they delete `.svelte-kit`.
 - Import `test` and `expect` from `tests/e2e/support/test.ts`, not from `@playwright/test`: it adds an
   automatic default Research mock (every stock of a mocked Watchlist is *Not assessed*), because the page
   always requests Research summaries. Research specs install `mockResearch` from
@@ -336,9 +350,9 @@ settings above). Its only CI additions:
 
 - Reporters `list` (job log), `html` and `json` (via `--reporter`; the configuration's `html` reporter
   is otherwise unchanged).
-- `DEBUG=pw:webserver` forwards the dev server's output into the job log: Vite's start-up, the
-  dependency optimizer and any `page reload` messages, which are evidence for TASK-062. Playwright's
-  own web-server polling lines are included too.
+- `DEBUG=pw:webserver` forwards the dev server's output into the job log: Vite's start-up and the
+  dependency optimizer, plus Playwright's own web-server polling lines. With HMR disabled for the
+  test server (TASK-062), file changes no longer produce `page reload` messages.
 - The combined log and the JSON results are written to `$RUNNER_TEMP`, outside the workspace, so
   Vite's file watcher cannot react to them.
 - The run's counts (passed, failed, flaky, skipped, duration) are added to the job summary.
@@ -350,10 +364,10 @@ settings above). Its only CI additions:
   upload nothing. The upload runs after the tests, so it cannot change their result.
 
 CI jobs share no filesystem. While Playwright runs, the browser job runs nothing else that writes
-to `.svelte-kit`. Locally, running `npm run check`, `npm run build` or `npm run gen` during an E2E run
-deletes and regenerates `.svelte-kit`, and so can trigger Vite reloads. CI rules that out but does not
-remove the reloads already observed without it (TASK-062). A green CI run does not show that the
-intermittent E2E failures are resolved.
+to `.svelte-kit`. The mid-test reloads diagnosed by TASK-062 needed a macOS metadata event, which a
+Linux runner does not produce; all green CI runs so far had 0 flaky tests. A green run with retries
+is still not the same as a first-attempt pass: check the flaky count
+([investigation, §10](e2e-reliability-investigation.md#10-ci-evidence-and-retry-policy)).
 
 ### Verification responsibilities (local and CI)
 

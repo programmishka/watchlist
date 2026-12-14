@@ -53,6 +53,9 @@ export default defineConfig({
 		// Valuation-only development server: every /api/* call is intercepted in the browser,
 		// so the storage Worker that `npm run dev` also supervises is not needed here.
 		command: 'npm run dev:valuation',
+		// No HMR updates or reloads into pages under test (TASK-062; see vite.config.ts). Applies only
+		// to a server Playwright starts: a reused, manually started dev server keeps HMR.
+		env: { E2E_DISABLE_HMR: '1' },
 		url: 'http://localhost:5173',
 		reuseExistingServer: !process.env.CI,
 		timeout: 30_000

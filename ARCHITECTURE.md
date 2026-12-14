@@ -1712,7 +1712,9 @@ and recorded by the Product Owner, not here. Procedures are in
   typed cross-Worker RPC and measured SQL costs, with negative controls. They need no network or
   Cloudflare account.
 - **Browser tests (Playwright, `tests/e2e/`):** organized by user concern. Desktop
-  (1280 × 900) and mobile (375 × 812) projects run against `npm run dev:valuation`, with every `/api/*`
+  (1280 × 900) and mobile (375 × 812) projects run against `npm run dev:valuation`, which Playwright
+  starts with HMR disabled so that no file-system event during a run can reload a page under test
+  ([E2E reliability investigation](docs/development/e2e-reliability-investigation.md)), with every `/api/*`
   call intercepted in the browser, Research endpoints included (an automatic default fixture in
   `tests/e2e/support/test.ts` mocks them for the Valuation specs). Workers are pinned to 4, following
   evidence of flaky failures at higher parallelism.

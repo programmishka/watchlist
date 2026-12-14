@@ -13,6 +13,14 @@ export default defineConfig({
 			adapter: adapter()
 		})
 	],
+	server: {
+		// Browser tests only (TASK-062): playwright.config.ts starts this dev server with
+		// E2E_DISABLE_HMR=1, so it never pushes HMR updates or full reloads into a page under test.
+		// A file-system event during a run (on macOS even a metadata-only one, as observed in a
+		// checkout under ~/Documents) otherwise reloaded pages mid-test. Changed modules are still
+		// invalidated, so the next navigation loads current code. Unset: Vite's default.
+		hmr: process.env.E2E_DISABLE_HMR === '1' ? false : undefined
+	},
 	test: {
 		expect: { requireAssertions: true },
 		projects: [
