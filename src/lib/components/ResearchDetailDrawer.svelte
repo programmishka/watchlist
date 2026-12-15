@@ -4,27 +4,27 @@
 		formatPriceWithCurrency,
 		formatSignedPercentage,
 		MISSING_VALUE_PLACEHOLDER
-	} from '$lib/client/format';
-	import { distanceStateFor } from '$lib/client/distancePresentation';
-	import type { ReviewFormValues } from '$lib/client/researchDraft';
+	} from '#lib/client/format.js';
+	import { distanceStateFor } from '#lib/client/distancePresentation.js';
+	import type { ReviewFormValues } from '#lib/client/researchDraft.js';
 	import {
 		presentIndicator,
 		researchErrorMessage,
 		type ResearchIndicatorState,
 		type ResearchValuationContext
-	} from '$lib/client/researchPresentation';
-	import { historyTabLabel } from '$lib/client/researchHistory';
+	} from '#lib/client/researchPresentation.js';
+	import { historyTabLabel } from '#lib/client/researchHistory.js';
 	import type {
 		DrawerPanel,
 		ResearchDrawerState,
 		ResearchFormView,
 		ResearchHistoryView
-	} from '$lib/client/researchWorkspace.svelte';
-	import ResearchDrawerTabs from '$lib/components/ResearchDrawerTabs.svelte';
-	import ResearchGlyph from '$lib/components/ResearchGlyph.svelte';
-	import ResearchHistoryPanel from '$lib/components/ResearchHistoryPanel.svelte';
-	import ResearchReviewDetails from '$lib/components/ResearchReviewDetails.svelte';
-	import ResearchReviewForm from '$lib/components/ResearchReviewForm.svelte';
+	} from '#lib/client/researchWorkspace.svelte.js';
+	import ResearchDrawerTabs from '#lib/components/ResearchDrawerTabs.svelte';
+	import ResearchGlyph from '#lib/components/ResearchGlyph.svelte';
+	import ResearchHistoryPanel from '#lib/components/ResearchHistoryPanel.svelte';
+	import ResearchReviewDetails from '#lib/components/ResearchReviewDetails.svelte';
+	import ResearchReviewForm from '#lib/components/ResearchReviewForm.svelte';
 
 	interface Props {
 		drawer: ResearchDrawerState;

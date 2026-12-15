@@ -27,7 +27,7 @@ import {
 } from './watchlistSort';
 import { allocationBySymbol as buildAllocationBySymbol } from './investmentAllocation';
 import { parseTotalSavingsInput } from './investmentSavingsInput';
-import type { TargetPriceSaveResult } from '$lib/components/TargetPriceCell.svelte';
+import type { TargetPriceSaveResult } from '#lib/components/TargetPriceCell.svelte';
 
 export type MetadataStatus = 'loading' | 'loaded' | 'error';
 export type ActiveViewStatus = 'idle' | 'loading' | 'loaded' | 'error';

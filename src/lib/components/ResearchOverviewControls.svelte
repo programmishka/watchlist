@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { MAX_COMPANY_NAME_FILTER_LENGTH } from '$lib/client/watchlistFilter';
+	import { MAX_COMPANY_NAME_FILTER_LENGTH } from '#lib/client/watchlistFilter.js';
 	import {
 		CONFIRMED_STATUS_KEYS,
 		RESEARCH_STATUS_LABELS,
@@ -7,7 +7,7 @@
 		type ResearchOverviewCounts,
 		type ResearchOverviewFilters,
 		type ResearchStatusFilter
-	} from '$lib/client/researchOverview';
+	} from '#lib/client/researchOverview.js';
 
 	interface Props {
 		filters: ResearchOverviewFilters;

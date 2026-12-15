@@ -166,7 +166,8 @@ During implementation:
 ### GitHub CI verification
 
 GitHub Actions performs the complete regression verification: Static
-Analysis, Unit Tests, Storage Integration, Browser Tests, Build Verification
+Analysis, Unit Tests (with coverage), Storage Integration, Browser Tests,
+Build Verification, Dependency Audit, Dependency Review (pull requests only)
 and the aggregate CI Gate. All required CI jobs must succeed before the
 Product Owner accepts a merge. CI runs on the Product Owner's pull requests and
 pushes, never on the agent's initiative.
@@ -227,10 +228,17 @@ and "Development and pull request workflow".
   - no `continue-on-error`, and no changed retries, timeouts or assertions
     merely to make CI pass;
   - stable job names, and the aggregate `CI Gate` stays green only when every
-    verification job succeeds.
+    verification job succeeds (Dependency Review: skipped only on non-PR events).
+* Native first: use native GitHub security capabilities (dependency graph,
+  Dependabot, secret scanning, push protection, CodeQL default setup), standard
+  tools and declarative configuration. Do not add custom CI scripts, custom
+  secret scanners, exception registers or CI validation frameworks. Do not
+  suppress audit findings or upgrade dependencies automatically. Native
+  settings are changed only by the Product Owner.
 * Keep CI artifacts free of credentials and personal data; they are public.
-* Branch protection and required status checks are TASK-064 scope; automated
-  deployment is TASK-065 scope. Neither exists yet.
+* Branch protection and required status checks are part of TASK-064's
+  commissioning (Product Owner); automated deployment is TASK-065 scope.
+  Neither exists yet.
 
 ## Security
 

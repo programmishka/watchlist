@@ -11,6 +11,9 @@ export default defineConfig({
 	fullyParallel: true,
 	forbidOnly: !!process.env.CI,
 	retries: process.env.CI ? 2 : 0,
+	// CI keeps the retries for their first-retry traces, but a test that passes only on a retry
+	// (flaky) fails the run, so a retry-assisted pass is never silently green (TASK-062, TASK-064).
+	failOnFlakyTests: !!process.env.CI,
 	/**
 	 * Explicit worker cap (TASK-025 §53-54). TASK-023/024 reported intermittent
 	 * failures under high parallel load against the single shared `npm run dev`

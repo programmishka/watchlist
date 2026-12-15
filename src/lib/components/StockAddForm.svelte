@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { MAX_STOCK_SYMBOL_LENGTH } from '$lib/shared/stockSymbol';
+	import { MAX_STOCK_SYMBOL_LENGTH } from '#lib/shared/stockSymbol.js';
 
 	interface Props {
 		value: string;

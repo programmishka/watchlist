@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import adapter from '@sveltejs/adapter-cloudflare';
 import { sveltekit } from '@sveltejs/kit/vite';
@@ -10,7 +11,9 @@ export default defineConfig({
 				runes: ({ filename }) =>
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
-			adapter: adapter()
+			// Not under Vitest (TASK-067): the unit tests need no adapter, and adapter-cloudflare 8
+			// would start a local platform proxy (workerd and local binding state) for every run.
+			adapter: process.env.VITEST ? undefined : adapter()
 		})
 	],
 	server: {
@@ -23,11 +26,31 @@ export default defineConfig({
 	},
 	test: {
 		expect: { requireAssertions: true },
+		// `npm run test:coverage` (TASK-064): unit and application tests only. Integration tests on
+		// real workerd (vitest.integration.config.ts) and browser tests are not measured.
+		coverage: {
+			provider: 'v8',
+			// Every production module of the unit-test scope, so untested modules report 0 %.
+			include: ['src/**/*.{js,ts,svelte}', 'scripts/**/*.{js,mjs,ts}'],
+			// Test files are excluded by Vitest itself. Test-support modules are not production code.
+			exclude: ['src/**/*.d.ts', 'src/**/*TestFixtures.ts', 'src/**/*TestDoubles.ts'],
+			reporter: ['text', 'html']
+		},
 		projects: [
 			{
 				extends: './vite.config.ts',
 				test: {
 					name: 'server',
+					// Route and hook tests supply bindings through this stand-in for the Workers
+					// runtime module (TASK-067), as workerd's own `withEnv` does in the integration tests.
+					alias: {
+						'cloudflare:workers': fileURLToPath(
+							new URL(
+								'./src/lib/server/composition/cloudflareWorkersTestDoubles.ts',
+								import.meta.url
+							)
+						)
+					},
 					environment: 'node',
 					include: ['src/**/*.{test,spec}.{js,ts}', 'scripts/**/*.{test,spec}.{js,ts}'],
 					exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { ResearchAssessedDetailDto } from '$lib/shared/researchApi';
+	import type { ResearchAssessedDetailDto } from '#lib/shared/researchApi.js';
 	import {
 		formatFiscalPeriod,
 		formatReviewDate,
@@ -9,7 +9,7 @@
 		REVIEW_TYPE_LABELS,
 		safeHttpUrl,
 		scheduleKindOf
-	} from '$lib/client/researchPresentation';
+	} from '#lib/client/researchPresentation.js';
 
 	interface Props {
 		detail: ResearchAssessedDetailDto;

@@ -129,7 +129,8 @@ describe('dependency policy', () => {
 			dependencies: Record<string, string>;
 			devDependencies: Record<string, string>;
 		};
-		expect(manifest.devDependencies['@cloudflare/vitest-plugin']).toBe('1.10.2');
+		// Decision O14; the exact pinned version was raised to 1.11.1 by TASK-066 (miniflare advisories).
+		expect(manifest.devDependencies['@cloudflare/vitest-plugin']).toBe('1.11.1');
 		const all = { ...manifest.dependencies, ...manifest.devDependencies };
 		expect(Object.keys(all)).not.toContain('@cloudflare/vitest-pool-workers');
 		expect(Object.keys(manifest.dependencies).sort()).toEqual(['jose', 'yahoo-finance2']);

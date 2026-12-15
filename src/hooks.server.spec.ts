@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Handle } from '@sveltejs/kit';
+import type { Handle } from '@sveltejs/kit/hooks';
 
 /**
  * `DevelopmentAuthenticationContext` is re-imported here (rather than
@@ -10,10 +10,10 @@ import type { Handle } from '@sveltejs/kit';
  */
 async function importHooksWithDevFlag(devValue: boolean) {
 	vi.resetModules();
-	vi.doMock('$app/environment', () => ({ dev: devValue }));
+	vi.doMock('$app/env', () => ({ dev: devValue }));
 	const [hooks, developmentAuth] = await Promise.all([
 		import('./hooks.server'),
-		import('$lib/server/auth/DevelopmentAuthenticationContext')
+		import('#lib/server/auth/DevelopmentAuthenticationContext.js')
 	]);
 	return {
 		...hooks,

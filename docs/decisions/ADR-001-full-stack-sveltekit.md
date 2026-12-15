@@ -2,7 +2,9 @@
 
 - **Status:** Accepted
 - **Origin:** initial architecture; bootstrapped by TASK-001
-- **Implementation:** Implemented
+- **Implementation:** Implemented; upgraded to SvelteKit 3 with `@sveltejs/adapter-cloudflare` 8 by
+  [TASK-067](../tasks/067-sveltekit-3-cloudflare-adapter-migration.md) (decision D-066). The decision is
+  unchanged; bindings now come from `cloudflare:workers` instead of `event.platform`.
 - **Recorded:** retrospectively by TASK-059 from the pre-TASK-059 `ARCHITECTURE.md` (§4.2, §5, §25) and `README.md`
 
 ## Context
@@ -38,7 +40,7 @@ concrete need arises. No comparison with other full-stack frameworks is recorded
 ## Consequences and limitations
 
 - The build and the Worker entry point are owned by `@sveltejs/adapter-cloudflare`. The adapter
-  generates a Worker that exports only `default`, so Durable Object classes cannot live in the
+  generates a Worker that exports only `default` (still true for adapter 8), so Durable Object classes cannot live in the
   application Worker ([ADR-013](ADR-013-research-durable-object-storage.md)).
 - Business logic must be kept out of Svelte components by convention and review
   ([ADR-006](ADR-006-server-owned-business-logic.md)).

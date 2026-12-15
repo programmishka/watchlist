@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { DrawerPanel } from '$lib/client/researchWorkspace.svelte';
+	import type { DrawerPanel } from '#lib/client/researchWorkspace.svelte.js';
 
 	interface Props {
 		panel: DrawerPanel;

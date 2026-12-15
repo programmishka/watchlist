@@ -38,13 +38,12 @@ export default defineConfig({
 		},
 		projects: [
 			{
-				// The Research route modules import SvelteKit aliases; the HTTP-to-storage tests call
-				// the real `+server.ts` handlers, so the aliases resolve to the real source and a
+				// The HTTP-to-storage tests call the real `+server.ts` handlers. Their `#lib` imports
+				// resolve through `package.json` `imports`; SvelteKit's environment module resolves to a
 				// `dev: true` stub (local namespace; workerd cannot emulate jurisdictions).
 				resolve: {
 					alias: {
-						$lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
-						'$app/environment': fileURLToPath(
+						'$app/env': fileURLToPath(
 							new URL('./tests/integration/stubs/appEnvironment.ts', import.meta.url)
 						)
 					}

@@ -1,13 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import type { ApiErrorResponse } from '$lib/server/api/ApiError';
-import { MAX_JSON_REQUEST_BODY_BYTES } from '$lib/server/api/requestBody';
-import { DELETE as activeDelete, PUT as activePut } from './watchlists/active/+server';
-import { GET as watchlistGet } from './watchlists/[watchlistId]/+server';
-import { DELETE as stockDelete } from './watchlists/[watchlistId]/stocks/[symbol]/+server';
-import { POST as stocksPost } from './watchlists/[watchlistId]/stocks/+server';
-import { GET as watchlistsGet, POST as watchlistsPost } from './watchlists/+server';
-import { POST as investmentAllocationPost } from './watchlists/[watchlistId]/investment-allocation/+server';
-import { PUT as targetPricePut } from './target-prices/[symbol]/+server';
+import type { ApiErrorResponse } from '#lib/server/api/ApiError.js';
+import { MAX_JSON_REQUEST_BODY_BYTES } from '#lib/server/api/requestBody.js';
+import { withEnv } from 'cloudflare:workers';
+import { DELETE as activeDeleteRoute, PUT as activePutRoute } from './watchlists/active/+server';
+import { GET as watchlistGetRoute } from './watchlists/[watchlistId]/+server';
+import { DELETE as stockDeleteRoute } from './watchlists/[watchlistId]/stocks/[symbol]/+server';
+import { POST as stocksPostRoute } from './watchlists/[watchlistId]/stocks/+server';
+import { GET as watchlistsGetRoute, POST as watchlistsPostRoute } from './watchlists/+server';
+import { POST as investmentAllocationPostRoute } from './watchlists/[watchlistId]/investment-allocation/+server';
+import { PUT as targetPricePutRoute } from './target-prices/[symbol]/+server';
+
+// Adapter-cloudflare 8 provides bindings through `cloudflare:workers`, not `event.platform`
+// (TASK-067). The fixtures keep describing a request's bindings as `platform.env`; each wrapped
+// handler runs inside `withEnv` with exactly those bindings (none: composition fails closed).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function withBindings<H extends (event: any) => unknown>(handler: H): H {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	return ((event: any) => withEnv(event?.platform?.env ?? {}, () => handler(event))) as H;
+}
+const activeDelete = withBindings(activeDeleteRoute);
+const activePut = withBindings(activePutRoute);
+const watchlistGet = withBindings(watchlistGetRoute);
+const stockDelete = withBindings(stockDeleteRoute);
+const stocksPost = withBindings(stocksPostRoute);
+const watchlistsGet = withBindings(watchlistsGetRoute);
+const watchlistsPost = withBindings(watchlistsPostRoute);
+const investmentAllocationPost = withBindings(investmentAllocationPostRoute);
+const targetPricePut = withBindings(targetPricePutRoute);
 
 class FakeKv {
 	private readonly store = new Map<string, string>();

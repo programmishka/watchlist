@@ -168,7 +168,7 @@ sit behind narrow interfaces chosen by the application.
 
 | Concern | Choice | Rationale | Trade-off | ADR |
 | --- | --- | --- | --- | --- |
-| UI and API framework | Svelte 5 (runes), SvelteKit 2, TypeScript | One codebase for UI and API; fine-grained reactivity suits filtering and sorting already-loaded data; no global state library needed. | Coupled to SvelteKit's adapter model, which limits Worker exports (relevant to Research, [§16](#16-stock-research-status)). | [ADR-001](docs/decisions/ADR-001-full-stack-sveltekit.md) |
+| UI and API framework | Svelte 5 (runes), SvelteKit 3, TypeScript | One codebase for UI and API; fine-grained reactivity suits filtering and sorting already-loaded data; no global state library needed. | Coupled to SvelteKit's adapter model, which limits Worker exports (relevant to Research, [§16](#16-stock-research-status)). | [ADR-001](docs/decisions/ADR-001-full-stack-sveltekit.md) |
 | Runtime and hosting | Cloudflare Workers via `@sveltejs/adapter-cloudflare` | Request-driven, serverless, no always-on server, free tier fits the usage. | Workers runtime rather than full Node.js; dependencies must be verified under `workerd`. | [ADR-002](docs/decisions/ADR-002-cloudflare-workers-runtime.md) |
 | Authentication | Cloudflare Access (email One-Time PIN) plus server-side JWT verification with `jose` | No passwords or account management in the application; identity is cryptographically verified in the Worker. Normal local preview has no Access token and is therefore unauthenticated; an authenticated local run needs temporary synthetic test setup. | [ADR-003](docs/decisions/ADR-003-cloudflare-access-jwt-identity.md) |
 | Persistence (Valuation) | Workers KV, two JSON documents per user | Tiny per-user datasets, no joins, no multi-user transactions. | Eventual consistency and no compare-and-swap (last writer wins). | [ADR-004](docs/decisions/ADR-004-kv-per-user-documents.md) |
@@ -530,8 +530,9 @@ The contracts share some conventions:
 
 ### 6.6 Composition root
 
-`createApplicationServices(platform)` builds a fresh object graph for each request from that
-request's platform bindings: the KV repositories, both adapters, one `ConsoleDiagnosticLogger`
+`createApplicationServices(env)` builds a fresh object graph for each request from the Worker's
+Cloudflare bindings, which routes import as `env` from `cloudflare:workers` (`@sveltejs/adapter-cloudflare` 8
+provides no `event.platform`): the KV repositories, both adapters, one `ConsoleDiagnosticLogger`
 and all Valuation services. Research has its **own** composition function, `createResearchServices`
 (see [§7.5](#75-research-api)): it builds the Research repository (`createResearchRepository`), the query service
 and the mutation service, and never a market-data or exchange-rate provider. The two are separate on purpose, so
@@ -556,7 +557,7 @@ HTTPS request (already admitted by Cloudflare Access)
 → route: requireUserId(locals)                         → 401 if no user
 → route: bounded body read + JSON parse (JSON-body requests only) → 413 / 400
 → route: field and path validation                     → 400
-→ createApplicationServices(platform)
+→ createApplicationServices(env)   (env: the Worker's bindings from cloudflare:workers)
 → application service(s) → domain functions, repositories, providers
 → DTO mapping → JSON response
    (any thrown error → mapErrorToResponse → stable { error: { code, message } })
@@ -713,7 +714,7 @@ codes, retry and version semantics, absence semantics and preview context are sp
   repository. Everything structural is rejected before a service or storage is touched; capacity, concurrency and
   retry checks remain authoritative inside the storage transaction. Handlers are thin: they map a result to a
   status and a DTO.
-- **Composition.** `createResearchServices(platform, { developmentBuild })` is separate from
+- **Composition.** `createResearchServices(env, { developmentBuild })` is separate from
   `createApplicationServices`. Missing binding or wrong jurisdiction fails closed as `500 PERSISTENCE_ERROR`
   before any object is addressed ([ADR-014](docs/decisions/ADR-014-research-eu-jurisdiction.md)). It needs
   `WATCHLIST_KV` only for the summaries membership lookup.
@@ -1704,7 +1705,9 @@ and recorded by the Product Owner, not here. Procedures are in
   authentication against locally generated keys; bounded body reading; error mapping; route
   wiring; client helpers; and `WatchlistWorkspace` and `ResearchWorkspace` against fake APIs, with
   deferred promises for the race and retry scenarios. No test needs the
-  network, Cloudflare, KV, Yahoo or Frankfurter.
+  network, Cloudflare, KV, Yahoo or Frankfurter: the unit-test project runs without the Cloudflare
+  adapter and resolves `cloudflare:workers` to a test double whose `withEnv` scopes fake bindings
+  to one handler call.
 - **Research storage integration tests (Vitest on real `workerd` and SQLite, `tests/integration/`,
   `tests/integration-cross/`):** run with `npm run test:integration`. They cover schema and
   migrations, the shared lifecycle through persistence, revisions and real concurrency, retries,
@@ -1719,15 +1722,22 @@ and recorded by the Product Owner, not here. Procedures are in
   `tests/e2e/support/test.ts` mocks them for the Valuation specs). Workers are pinned to 4, following
   evidence of flaky failures at higher parallelism.
 - **Continuous integration (GitHub Actions, `.github/workflows/ci.yml`):** every pull request into,
-  and push to, `develop` and `main` runs five isolated jobs (*Static Analysis*, *Unit Tests*,
-  *Storage Integration*, *Browser Tests*, *Build Verification*) on standard Ubuntu runners with
-  Node.js 24. An aggregate *CI Gate* job succeeds only when all five succeed. CI is verification
-  only: read-only token, no secrets, no Cloudflare credentials or remote resources, no deployment.
-  It is operational (commissioned with TASK-063).
+  and push to, `develop` and `main` runs isolated jobs (*Static Analysis*, *Unit Tests* with unit
+  coverage, *Storage Integration*, *Browser Tests*, *Build Verification*, *Dependency Audit*, and
+  *Dependency Review* for pull requests) on standard Ubuntu runners with Node.js 24. An aggregate
+  *CI Gate* job succeeds only when every applicable job succeeds. Under CI a browser test that
+  passes only on a retry fails the run. CI is verification only: read-only token, no secrets, no
+  Cloudflare credentials or remote resources, no deployment. It is operational (commissioned with
+  TASK-063). Native GitHub security features (Dependabot, secret scanning, push protection, CodeQL
+  default setup) are repository settings that run outside this workflow
+  ([development guide](docs/development/development-guide.md#quality-and-security-gates)).
+- **Coverage:** unit coverage is measured for the Vitest unit and application suite only; the
+  workerd integration and browser suites are not part of it. There is no coverage threshold.
 - **Verification responsibilities:** the implementation agent runs targeted local tests plus
   `check`, `lint` and `build`. CI runs the complete regression suite on every pull request into,
   and push to, `develop` and `main`. All CI jobs must pass before the Product Owner accepts a merge
-  (a process rule; GitHub does not enforce it until branch protection, TASK-064). Rules:
+  (a process rule; GitHub does not enforce it until branch protection is configured in TASK-064's
+  commissioning). Rules:
   [`CLAUDE.md`](CLAUDE.md#verification-policy); workflow:
   [development guide](docs/development/development-guide.md#development-and-pull-request-workflow).
 - **Not automated:** real Cloudflare Access, KV, Yahoo and Frankfurter behaviour, which is

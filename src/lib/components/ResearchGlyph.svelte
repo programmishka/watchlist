@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { ResearchIndicatorGlyph } from '$lib/client/researchPresentation';
+	import type { ResearchIndicatorGlyph } from '#lib/client/researchPresentation.js';
 
 	interface Props {
 		glyph: ResearchIndicatorGlyph;

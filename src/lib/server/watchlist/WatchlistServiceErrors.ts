@@ -21,7 +21,7 @@ export class NoActiveWatchlistError extends Error {
 
 /**
  * Covers both empty/whitespace-only input and, since TASK-029, symbols that
- * fail the stock-symbol syntax grammar (see `$lib/shared/stockSymbol.ts`).
+ * fail the stock-symbol syntax grammar (see `#lib/shared/stockSymbol.ts`).
  */
 export class InvalidSymbolError extends Error {
 	constructor(symbol: string) {

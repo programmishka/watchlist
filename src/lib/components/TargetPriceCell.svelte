@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { parseTargetPriceInput } from '$lib/client/targetPriceInput';
-	import { formatEditableNumber } from '$lib/client/format';
-	import { TARGET_PRICE_INPUT_MAX_LENGTH } from '$lib/shared/targetPrice';
+	import { parseTargetPriceInput } from '#lib/client/targetPriceInput.js';
+	import { formatEditableNumber } from '#lib/client/format.js';
+	import { TARGET_PRICE_INPUT_MAX_LENGTH } from '#lib/shared/targetPrice.js';
 
 	export type TargetPriceSaveResult =
 		{ ok: true; warningMessage?: string } | { ok: false; message: string };

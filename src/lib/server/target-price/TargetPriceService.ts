@@ -5,7 +5,7 @@ import { InvalidSymbolError, InvalidTargetPriceError } from './TargetPriceServic
 
 /**
  * TASK-038: applies the same canonical trim -> uppercase -> length -> grammar
- * rule as stock addition (`$lib/shared/stockSymbol.ts`), closing the
+ * rule as stock addition (`#lib/shared/stockSymbol.ts`), closing the
  * inconsistency where this route previously only trimmed its path symbol —
  * see `docs/security/input-boundary-audit.md` §4. `parseStockSymbol` is a
  * pure shared module, not a `watchlist` import, so this preserves TASK-010's

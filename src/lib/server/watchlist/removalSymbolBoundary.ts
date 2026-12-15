@@ -8,7 +8,7 @@ import { InvalidSymbolError } from './WatchlistServiceErrors';
  * Removal deliberately keeps its legacy semantics: the symbol is only
  * trimmed and then matched exactly against the stored list. It is not
  * uppercased, not checked against the canonical admission grammar
- * (`$lib/shared/stockSymbol.ts`, 20 characters) and never reaches a provider,
+ * (`#lib/shared/stockSymbol.ts`, 20 characters) and never reaches a provider,
  * so symbols persisted before canonicalization (for example lowercase or
  * mixed-case ones) stay removable. This module only adds a size and
  * well-formedness bound; it never truncates or rewrites the value.

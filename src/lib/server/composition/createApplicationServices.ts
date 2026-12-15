@@ -37,12 +37,12 @@ export interface ApplicationServices {
 
 /**
  * The application composition root. Constructs one request-scoped instance
- * of each concrete repository/provider/service from the current request's
- * Cloudflare platform bindings — never a mutable global, never a fallback
- * that silently bypasses the real KV binding.
+ * of each concrete repository/provider/service from the Worker's Cloudflare
+ * bindings (`env` from `cloudflare:workers`, passed in by the route) — never a
+ * mutable global, never a fallback that silently bypasses the real KV binding.
  */
-export function createApplicationServices(platform: App.Platform | undefined): ApplicationServices {
-	const kv = platform?.env?.WATCHLIST_KV;
+export function createApplicationServices(env: Env | undefined): ApplicationServices {
+	const kv = env?.WATCHLIST_KV;
 	if (!kv) {
 		throw new PlatformUnavailableError();
 	}
@@ -100,7 +100,7 @@ export interface ResearchCompositionOptions {
 	/**
 	 * SvelteKit's build-time `dev` flag and nothing else (ADR-014): it is one of
 	 * the two explicit, request-independent ways to select the local default
-	 * namespace. Passed in so this module never imports `$app/environment`.
+	 * namespace. Passed in so this module never imports `$app/env`.
 	 */
 	readonly developmentBuild: boolean;
 	/** Injected server clock (O10b); defaults to the system clock. */
@@ -120,20 +120,20 @@ export interface ResearchCompositionOptions {
  * therefore needs `WATCHLIST_KV` as well.
  */
 export function createResearchServices(
-	platform: App.Platform | undefined,
+	env: Env | undefined,
 	options: ResearchCompositionOptions
 ): ResearchServices {
-	if (!platform?.env) {
+	if (!env) {
 		throw new PlatformUnavailableError();
 	}
-	const kv = platform.env.WATCHLIST_KV;
+	const kv = env.WATCHLIST_KV;
 	if (!kv) {
 		throw new PlatformUnavailableError();
 	}
 
 	const diagnosticLogger = new ConsoleDiagnosticLogger();
 	const researchRepository = createResearchRepository(
-		platform.env,
+		env,
 		{ developmentBuild: options.developmentBuild },
 		diagnosticLogger
 	);

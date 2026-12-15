@@ -1,12 +1,12 @@
 <script lang="ts">
-	import { browser } from '$app/environment';
-	import type { WatchlistMetadata } from '$lib/client/watchlistApi';
+	import { browser } from '$app/env';
+	import type { WatchlistMetadata } from '#lib/client/watchlistApi.js';
 	import {
 		MEDIUM_NAVIGATION_BREAKPOINT_PX,
 		WIDE_NAVIGATION_BREAKPOINT_PX,
 		navigationCapacityForWidth,
 		partitionWatchlistsForNavigation
-	} from '$lib/client/watchlistNavigation';
+	} from '#lib/client/watchlistNavigation.js';
 
 	interface Props {
 		watchlists: WatchlistMetadata[];

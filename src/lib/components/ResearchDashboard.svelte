@@ -1,5 +1,5 @@
 <script lang="ts">
-	import ResearchGlyph from '$lib/components/ResearchGlyph.svelte';
+	import ResearchGlyph from '#lib/components/ResearchGlyph.svelte';
 	import {
 		CONFIRMED_STATUS_KEYS,
 		RESEARCH_STATUS_LABELS,
@@ -7,9 +7,9 @@
 		type ResearchOverviewCounts,
 		type ResearchStatusFilter,
 		type ResearchStatusKey
-	} from '$lib/client/researchOverview';
-	import type { ResearchIndicatorGlyph } from '$lib/client/researchPresentation';
-	import type { SummaryStatus } from '$lib/client/researchWorkspace.svelte';
+	} from '#lib/client/researchOverview.js';
+	import type { ResearchIndicatorGlyph } from '#lib/client/researchPresentation.js';
+	import type { SummaryStatus } from '#lib/client/researchWorkspace.svelte.js';
 
 	interface Props {
 		counts: ResearchOverviewCounts;

@@ -6,8 +6,8 @@ How to set up, run, test and verify the project locally. Architecture is describ
 
 ## Prerequisites
 
-- Node.js 22.13 or newer and npm. The dependencies' `engines` ranges in `package-lock.json` require
-  at least 22.13 (ESLint; Vite and Miniflare need 22.12), and `.npmrc` sets `engine-strict`. CI uses
+- Node.js 22.17 or newer and npm. The dependencies' `engines` ranges in `package-lock.json` require
+  at least 22.17 (SvelteKit 3; ESLint needs 22.13), and `.npmrc` sets `engine-strict`. CI uses
   Node.js 24 LTS ([Continuous integration](#continuous-integration)).
 - No Cloudflare account is needed for local development.
 - **macOS: keep the checkout outside folders managed by iCloud Drive** (*Desktop & Documents
@@ -38,6 +38,7 @@ All commands are defined in `package.json`:
 | `npm run check:watch` | `svelte-check` in watch mode |
 | `npm run test` | Vitest unit and application tests, single run |
 | `npm run test:unit` | Vitest in watch mode |
+| `npm run test:coverage` | The same unit and application tests, single run, with V8 coverage (text summary and HTML report in `coverage/`) |
 | `npm run test:integration` | Research storage tests on real `workerd` and SQLite (bundles the storage Worker first) |
 | `npm run test:e2e` | Playwright browser tests (starts `npm run dev:valuation` automatically) |
 | `npm run test:e2e:ui` | Playwright interactive UI mode |
@@ -65,9 +66,10 @@ npm run preview:valuation → built app only
 
 - **`npm run dev`** authenticates every request as `local-development-user`. This identity is chosen
   only through SvelteKit's build-time `dev` flag; no header, cookie or query parameter can select
-  it, in development or in production. `WATCHLIST_KV` is emulated by the Cloudflare adapter
-  (Miniflare-backed storage under `.wrangler/`, isolated from production), so every feature works
-  locally. Yahoo Finance and Frankfurter are real network calls in this mode.
+  it, in development or in production. Server code reads every binding as `env` from
+  `cloudflare:workers`; in `vite dev` the Cloudflare adapter emulates that module with Wrangler's
+  platform proxy, so `WATCHLIST_KV` is Miniflare-backed storage under `.wrangler/`, isolated from
+  production, and every feature works locally. Yahoo Finance and Frankfurter are real network calls in this mode.
 - **`npm run preview`** runs the *built* Worker, so it follows the production code path. There is no
   Access session locally, so normally every API request is correctly rejected with `401`. This
   verifies the fail-closed path.
@@ -131,7 +133,18 @@ npm run test
 
 Tests live next to the code (`*.spec.ts` under `src/`). They need no network access, Cloudflare,
 KV, Yahoo or Frankfurter: repositories, providers and the client API are replaced by test doubles.
-Business logic changes require unit tests.
+Business logic changes require unit tests. Under Vitest, `vite.config.ts` omits the Cloudflare
+adapter (it would otherwise start a local platform proxy) and resolves `cloudflare:workers` to
+`cloudflareWorkersTestDoubles.ts`; route and hook tests run a handler inside its `withEnv(bindings, …)`.
+
+**Coverage** (`npm run test:coverage`, configured in `vite.config.ts`): V8 coverage of this unit and
+application suite only. Its scope is every production module under `src/` and `scripts/`, so
+untested modules count as 0 %. Test files, `*.d.ts` and the test-support modules
+(`*TestFixtures.ts`, `*TestDoubles.ts`) are excluded. Coverage **excludes** the workerd integration
+tests and the browser tests. The Research storage Worker (`src/research-store/`) and the Svelte
+components are therefore tested much more thoroughly than the low figures suggest: the integration
+suite covers the storage Worker, and the browser tests cover the components. The figures are
+informational. There is no threshold and no regression rule.
 
 ### Research storage integration tests (Vitest on real `workerd`)
 
@@ -140,7 +153,7 @@ npm run test:integration
 ```
 
 These tests run the storage Worker's Durable Object on real `workerd` with real SQLite, through
-`@cloudflare/vitest-plugin` (exact version `1.10.2`; the deprecated `vitest-pool-workers` is not
+`@cloudflare/vitest-plugin` (exact version `1.11.1`; the deprecated `vitest-pool-workers` is not
 used). They are a separate configuration (`vitest.integration.config.ts`) so `npm run test` keeps
 its Node runtime. A fake `sql` object would prove nothing about atomicity, so none is used here.
 
@@ -153,8 +166,9 @@ its Node runtime. A fake `sql` object would prove nothing about atomicity, so no
   tested with tiny limits.
 - The `storage` project also covers the **HTTP-to-storage boundary** (`tests/integration/research-api.test.ts`): the real
   `+server.ts` Research handlers, application services and repository adapter run against the real Durable Object.
-  The project aliases `$lib` and a test-only `$app/environment` stub (`dev: true`, because local `workerd` cannot emulate
-  jurisdictions); authentication is not part of it (the hook runs before the route), so tests inject `locals.user`.
+  `#lib` resolves through `package.json` `imports`; the project aliases a test-only `$app/env` stub (`dev: true`, because
+  local `workerd` cannot emulate jurisdictions), and each handler runs inside workerd's `withEnv` with the test bindings.
+  Authentication is not part of it (the hook runs before the route), so tests inject `locals.user`.
 - **`cross-script` project** (`tests/integration-cross/`): the caller Worker has no Durable Object
   class; its binding resolves to the storage Worker bundled by `scripts/bundle-research-store.mjs`
   (`wrangler deploy --dry-run`, which contacts nothing; it runs automatically as
@@ -200,8 +214,9 @@ npm run test:e2e:ui     # interactive
 - Workers are pinned to 4. Higher parallelism produced intermittent failures on an 8-core machine,
   so change this number only on evidence.
 - Under `CI=true` (set by GitHub Actions) the configuration retries a failed test twice, records a
-  trace on the first retry, forbids `test.only` and never reuses a running server. Locally none of
-  this applies.
+  trace on the first retry, forbids `test.only` and never reuses a running server. With
+  `failOnFlakyTests`, a test that passes only on a retry (*flaky*) fails the run, so the retries
+  produce diagnostics but never a green result. Locally none of this applies.
 - Git metadata capture is disabled (`captureGitInfo`): under CI Playwright would otherwise put
   commit author and committer e-mail addresses and a diff into the report, which CI uploads as a
   public artifact.
@@ -240,8 +255,9 @@ dependency change justifies it, or when the Product Owner asks for it. Every pul
 7. The post-merge CI run verifies the resulting state of `develop`.
 
 The Product Owner alone commits, pushes, merges and deploys, unless a task explicitly states
-otherwise. GitHub does not yet enforce step 6: branch protection and required status checks are
-TASK-064. Deployment stays manual; automated deployment is TASK-065.
+otherwise. GitHub does not yet enforce step 6. Branch protection and required status checks follow
+in TASK-064's commissioning, once the checks have succeeded on GitHub. Deployment stays manual;
+automated deployment is TASK-065.
 
 ## Continuous integration
 
@@ -269,8 +285,8 @@ bindings and no production data. Production deployment remains a manual Product 
   merged, so the push run verifies the commit the branch really contains.
 - `pull_request` is used, never `pull_request_target`. Fork PRs therefore get a read-only token and no
   secrets. The repository's approval policy for outside contributors still applies.
-- There are no path filters: every PR and push runs every job, so a required check can never be
-  bypassed by the files a change touches.
+- There are no path filters: every PR and push runs every job (*Dependency Review* runs for every
+  PR), so a required check can never be bypassed by the files a change touches.
 - Retargeting a PR to another base branch does not start a run (GitHub's default `pull_request`
   activity types). Push a commit, or close and reopen the PR.
 - **Concurrency:** one active run per event type and ref (`ci-<event>-<ref>`). A newer push to the
@@ -282,19 +298,23 @@ bindings and no production data. Production deployment remains a manual Product 
 Every job runs on its own fresh runner with its own checkout, `npm ci` and generated files. Nothing
 is shared between jobs except npm's download cache, which is read-only input to `npm ci`.
 
-| Job (check name) | Commands | Time limit |
-| --- | --- | --- |
-| **Static Analysis** | `npm run gen`, `npm run check`, `npm run lint` | 15 min |
-| **Unit Tests** | `npm run test` | 15 min |
-| **Storage Integration** | `npm run test:integration` (real local `workerd` and SQLite) | 15 min |
-| **Browser Tests** | `npx playwright install --with-deps chromium`, `npm run test:e2e` (both projects) | 30 min (test step 20 min) |
-| **Build Verification** | `npm run gen`, `npm run build` | 15 min |
-| **CI Gate** | Aggregates the five results | 5 min |
+| Job (check name) | Commands | Events | Time limit |
+| --- | --- | --- | --- |
+| **Static Analysis** | `npm run gen`, `npm run check`, `npm run lint` | all | 15 min |
+| **Unit Tests** | `npm run test:coverage` (the unit suite, once, with coverage; uploads the coverage report) | all | 15 min |
+| **Storage Integration** | `npm run test:integration` (real local `workerd` and SQLite) | all | 15 min |
+| **Browser Tests** | `npx playwright install --with-deps chromium`, `npm run test:e2e` (both projects) | all | 30 min (test step 20 min) |
+| **Build Verification** | `npm run gen`, `npm run build` | all | 15 min |
+| **Dependency Audit** | `npm ci`, `npm audit --audit-level=high` | all | 10 min |
+| **Dependency Review** | `actions/dependency-review-action` | `pull_request` only | 10 min |
+| **CI Gate** | Aggregates the results | all | 5 min |
 
 - **CI Gate** runs whenever the workflow runs (`if: always()`), even when a job failed, was skipped,
-  cancelled or timed out. It succeeds only if all five jobs report `success`, and fails otherwise.
-  It is the stable name intended for a future required status check (TASK-064). No check is
-  required and no branch protection is configured yet.
+  cancelled or timed out. It succeeds only if the six jobs that run for every event report
+  `success`, **and** *Dependency Review* reports `success` on a pull request or `skipped` on any
+  other event. A failed, cancelled, missing or unexpectedly skipped result fails the gate. It is the
+  stable name intended for the required status check (TASK-064 commissioning). No check is required
+  and no branch protection is configured yet.
 - **Generated types:** `worker-configuration.d.ts` is git-ignored, so a clean checkout has none.
   Static Analysis and Build Verification run `npm run gen` first, because `check` and `build` verify
   the file with `wrangler types --check`. Generation uses only the local configuration files and the
@@ -323,11 +343,14 @@ is shared between jobs except npm's download cache, which is read-only input to 
 | `actions/checkout` | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
 | `actions/setup-node` | v7.2.0 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` |
 | `actions/upload-artifact` | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
+| `actions/dependency-review-action` | v5.0.1 | `bbc44d14a204704ccc493733616cd1e93a0321ec` |
 
 To update a pin, read the SHA from the upstream release tag (for example
 `git ls-remote --tags https://github.com/actions/checkout`; for annotated tags use the peeled `^{}`
 commit), check the release notes, and update the SHA and its comment together. Never type a SHA by
-hand. Automated update tooling is TASK-064 scope.
+hand. There are no scheduled version-update pull requests: pins and the exact Node.js version are
+updated manually when necessary. Known advisories are reported by the native Dependabot settings
+([Quality and security gates](#quality-and-security-gates)).
 
 ### Security boundary
 
@@ -340,8 +363,9 @@ hand. Automated update tooling is TASK-064 scope.
 - Public repository: assume workflow logs and artifacts are public. Nothing secret exists in the
   environment to leak. Playwright's git metadata capture is disabled, so reports carry no author or
   committer e-mail addresses. Synthetic data is the only data in the fixtures.
-- Out of scope here (TASK-064): dependency and secret scanning, CodeQL, coverage baselines, workflow
-  security scanning, required checks and branch protection.
+- *Dependency Review* uses the same read-only token, also for pull requests from forks. It posts
+  no PR comment and therefore needs no write permission. The coverage report artifact contains
+  source code, which is public anyway, and relative paths only.
 
 ### Browser test diagnostics
 
@@ -356,8 +380,8 @@ settings above). Its only CI additions:
 - The combined log and the JSON results are written to `$RUNNER_TEMP`, outside the workspace, so
   Vite's file watcher cannot react to them.
 - The run's counts (passed, failed, flaky, skipped, duration) are added to the job summary.
-  A **flaky** test failed and then passed on a retry. With `retries: 2`, such a test does not fail
-  the job, so the counts are the place to see intermittent failures.
+  A **flaky** test failed and then passed on a retry. Because `failOnFlakyTests` is set for CI, a
+  flaky test fails the job and therefore *CI Gate*. The retries remain for their first-retry traces.
 - **Artifact** `browser-tests-diagnostics-attempt-<n>`: uploaded only when the job failed or had
   flaky tests. It contains the HTML report, `test-results/` (traces, failure screenshots), the JSON
   results and the combined log, and is kept for **7 days**. Successful runs without flaky tests
@@ -365,8 +389,8 @@ settings above). Its only CI additions:
 
 CI jobs share no filesystem. While Playwright runs, the browser job runs nothing else that writes
 to `.svelte-kit`. The mid-test reloads diagnosed by TASK-062 needed a macOS metadata event, which a
-Linux runner does not produce; all green CI runs so far had 0 flaky tests. A green run with retries
-is still not the same as a first-attempt pass: check the flaky count
+Linux runner does not produce. All green CI runs before TASK-064 had 0 flaky tests. Since TASK-064
+a retry-assisted pass no longer counts as green
 ([investigation, §10](e2e-reliability-investigation.md#10-ci-evidence-and-retry-policy)).
 
 ### Verification responsibilities (local and CI)
@@ -392,8 +416,8 @@ after a substantial change to the workflow. Only the owner performs them.
    policy for outside contributors' workflows retained.
 2. **Commit and PR:** review the change on a feature branch, commit, push, and open a PR into
    `develop`. The PR starts the run.
-3. **Inspect the run** (Actions tab → *CI*): six jobs, the five verification jobs plus *CI Gate*,
-   all green. Record the run URL, the commit SHA verified (for a PR, the merge commit shown in the
+3. **Inspect the run** (Actions tab → *CI*): the verification jobs plus *CI Gate*, all green (on a
+   pull request eight jobs; on a push *Dependency Review* is skipped). Record the run URL, the commit SHA verified (for a PR, the merge commit shown in the
    checkout step), each job's result and duration, the total elapsed time, the summed job time
    (run page → *Usage*), and the browser test counts from the job summary. Confirm that no secret,
    credential or production resource was asked for or used, and skim the logs and any artifact for
@@ -404,9 +428,48 @@ after a substantial change to the workflow. Only the owner performs them.
 5. **Merge and post-merge run:** after review, merge into `develop` and confirm the `push` run on
    `develop` passes. The `main` triggers are verified with the next normal release PR into `main` and
    its merge; do not merge into `main` only to test CI.
-6. **Check names for TASK-064:** `Static Analysis`, `Unit Tests`, `Storage Integration`,
-   `Browser Tests`, `Build Verification`, `CI Gate` (workflow `CI`). Do not enable required checks or
-   branch protection before TASK-064.
+6. **Check names:** `Static Analysis`, `Unit Tests`, `Storage Integration`, `Browser Tests`,
+   `Build Verification`, `Dependency Audit`, `Dependency Review` (pull requests only), `CI Gate`
+   (workflow `CI`). `CI Gate` runs for every event and is the intended single required check from
+   this workflow. Branch rules are configured only in TASK-064's commissioning, after the checks
+   have succeeded on GitHub.
+
+### Quality and security gates
+
+**Native first.** Quality and security checks use native GitHub capabilities, standard tools and
+declarative configuration: no custom CI scripts, secret scanners, exception registers or
+validation frameworks. Everything in CI is visible in `ci.yml`.
+
+| Gate | Where | Blocks |
+| --- | --- | --- |
+| Dependency Audit | CI job: `npm audit --audit-level=high` over the complete lockfile, development dependencies included | Any high or critical advisory, and a failed registry query (fail closed). No exceptions or automatic fixes. |
+| Dependency Review | CI job, pull requests only: GitHub's dependency-review action, `fail-on-severity: high`, all scopes (`runtime`, `development`, `unknown`) | Dependencies **newly introduced or changed** by the PR with a high or critical advisory. Fails if the dependency graph is unavailable. |
+| Unit coverage | *Unit Tests* job: `npm run test:coverage`; artifact `unit-test-coverage-attempt-<n>` (HTML report, 7 days) | Nothing by itself: the tests must pass, the percentages are informational ([scope](#unit-and-application-tests-vitest)) |
+| Flaky browser tests | *Browser Tests* job: `failOnFlakyTests` under CI | A test that passes only on a retry |
+
+Dependency Audit and Dependency Review complement each other. The audit fails while *any* known
+high or critical advisory remains in the lockfile, including old ones. The review only judges what a
+pull request changes.
+
+There are no scheduled Dependabot version updates and no `.github/dependabot.yml`. Routine dependency
+updates are coordinated manually when necessary; security updates come from the native settings
+below.
+
+**Native repository settings** (Settings → *Advanced Security* or *Code security*). The Product
+Owner owns them and they are not configured in the repository:
+
+| Capability | Role |
+| --- | --- |
+| Dependency graph | Basis for Dependabot and Dependency Review |
+| Dependabot alerts, security updates and grouped security updates | Alerts, plus PRs for vulnerable dependencies against the default branch (`develop`); grouped security updates combine related fixes into fewer PRs. Every PR runs CI; no auto-merge. |
+| Secret scanning and push protection | Detects known secret formats in the repository and blocks pushes that contain them |
+| CodeQL default setup | Code scanning for JavaScript/TypeScript and Actions, run as GitHub's dynamic `CodeQL` workflow, not as a file in this repository |
+
+The actual state of these settings and the remaining limitations are recorded in the
+[TASK-064 record](../tasks/064-automated-quality-and-security-gates-revised.md). A green *CI Gate*
+says nothing about CodeQL or secret scanning, which report separately (Security tab and their own
+checks). Native secret scanning matches known provider formats, so it is no full-history
+generic-secret scan.
 
 The README shows the status badge of the `develop` branch.
 
@@ -422,5 +485,16 @@ The README shows the status badge of the `develop` branch.
 - Keep Svelte components presentational. Workflow state belongs in `WatchlistWorkspace`.
 - Validate mutation input on the server, and return application error codes, never raw provider or
   infrastructure errors.
+- Import `src/lib` modules through the `#lib` subpath import (`package.json` `imports`) with the
+  file extension: `#lib/server/api/auth.js` for `auth.ts`, `#lib/components/Foo.svelte`. SvelteKit 3
+  removed `$lib`.
+- Server code reads Cloudflare bindings and Worker configuration as `env` from `cloudflare:workers`
+  and passes it to the composition root; `event.platform` is not populated.
 - Do not add production dependencies without a clear task-level need.
+- **Exact pins.** `@cloudflare/vitest-plugin` `1.11.1` (decision O14) and
+  `@sveltejs/adapter-cloudflare` `8.0.2` (TASK-067, Product Owner decision B3). The adapter pin keeps a
+  later `npm install` from moving to 8.0.3 or newer, which add `@cloudflare/vite-plugin` (a second,
+  exactly pinned Wrangler and a beta Miniflare/`workerd`) and copy Wrangler `vars` and local
+  `.dev.vars` secrets into `process.env` during `vite dev` and `vite build`. Change it deliberately,
+  with the verification of the TASK-067 record.
 - Documentation rules are in [`CLAUDE.md`](../../CLAUDE.md#documentation-maintenance-policy).

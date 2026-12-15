@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { presentHistoryEntry } from '$lib/client/researchHistory';
-	import { researchErrorMessage } from '$lib/client/researchPresentation';
-	import type { ResearchHistoryView } from '$lib/client/researchWorkspace.svelte';
-	import ResearchGlyph from '$lib/components/ResearchGlyph.svelte';
+	import { presentHistoryEntry } from '#lib/client/researchHistory.js';
+	import { researchErrorMessage } from '#lib/client/researchPresentation.js';
+	import type { ResearchHistoryView } from '#lib/client/researchWorkspace.svelte.js';
+	import ResearchGlyph from '#lib/components/ResearchGlyph.svelte';
 
 	interface Props {
 		/** `undefined` only for the instant before the first request has been registered. */
