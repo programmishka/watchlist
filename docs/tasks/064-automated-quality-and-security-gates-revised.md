@@ -325,3 +325,16 @@ full-history scan.
   is fixed only by the SvelteKit 3 major migration, which needs a Product Owner decision (roadmap
   D-066; [TASK-066 record §10.8](066-dependency-security-remediation.md#108-blocker-and-options-for-the-product-owner)).
   Until then, *Dependency Audit* and *CI Gate* keep failing, and Phase B step 4 stays open.
+
+### 10.15 Dependabot version updates removed (Product Owner decision, 2026-12-15)
+
+The Product Owner configured native Dependabot alerts, security updates and grouped security updates
+in the repository settings and decided that scheduled version-update PRs are not required. Routine
+dependency updates are coordinated manually when necessary. `.github/dependabot.yml` (§10.2) was
+therefore deleted. This changes the §3 Dependabot item (and the expected-files list in §5) of this specification by explicit Product Owner
+instruction. The §10.12 note about the extra version-update PRs no longer applies.
+
+Unchanged: the *Dependency Audit* and *Dependency Review* jobs, *CI Gate* and the rest of
+`.github/workflows/ci.yml`. No replacement script or configuration file was added, and no GitHub
+setting was changed by the agent. The existing Dependabot PRs #5–#13 are security updates and are
+not affected by the deletion.

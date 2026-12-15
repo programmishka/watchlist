@@ -344,9 +344,9 @@ is shared between jobs except npm's download cache, which is read-only input to 
 To update a pin, read the SHA from the upstream release tag (for example
 `git ls-remote --tags https://github.com/actions/checkout`; for annotated tags use the peeled `^{}`
 commit), check the release notes, and update the SHA and its comment together. Never type a SHA by
-hand. Dependabot proposes action updates weekly
-([Quality and security gates](#quality-and-security-gates)). It does not update the exact Node.js
-version, which stays a deliberate manual change.
+hand. There are no scheduled version-update pull requests: pins and the exact Node.js version are
+updated manually when necessary. Known advisories are reported by the native Dependabot settings
+([Quality and security gates](#quality-and-security-gates)).
 
 ### Security boundary
 
@@ -434,7 +434,7 @@ after a substantial change to the workflow. Only the owner performs them.
 
 **Native first.** Quality and security checks use native GitHub capabilities, standard tools and
 declarative configuration: no custom CI scripts, secret scanners, exception registers or
-validation frameworks. Everything in CI is visible in `ci.yml` and `.github/dependabot.yml`.
+validation frameworks. Everything in CI is visible in `ci.yml`.
 
 | Gate | Where | Blocks |
 | --- | --- | --- |
@@ -442,11 +442,14 @@ validation frameworks. Everything in CI is visible in `ci.yml` and `.github/depe
 | Dependency Review | CI job, pull requests only: GitHub's dependency-review action, `fail-on-severity: high`, all scopes (`runtime`, `development`, `unknown`) | Dependencies **newly introduced or changed** by the PR with a high or critical advisory. Fails if the dependency graph is unavailable. |
 | Unit coverage | *Unit Tests* job: `npm run test:coverage`; artifact `unit-test-coverage-attempt-<n>` (HTML report, 7 days) | Nothing by itself: the tests must pass, the percentages are informational ([scope](#unit-and-application-tests-vitest)) |
 | Flaky browser tests | *Browser Tests* job: `failOnFlakyTests` under CI | A test that passes only on a retry |
-| Dependabot version updates | `.github/dependabot.yml`: npm and GitHub Actions, weekly, into `develop`, at most 5 open PRs per ecosystem | Nothing. It only proposes PRs, which run CI. No auto-merge. |
 
 Dependency Audit and Dependency Review complement each other. The audit fails while *any* known
 high or critical advisory remains in the lockfile, including old ones. The review only judges what a
 pull request changes.
+
+There are no scheduled Dependabot version updates and no `.github/dependabot.yml`. Routine dependency
+updates are coordinated manually when necessary; security updates come from the native settings
+below.
 
 **Native repository settings** (Settings → *Advanced Security* or *Code security*). The Product
 Owner owns them and they are not configured in the repository:
@@ -454,7 +457,7 @@ Owner owns them and they are not configured in the repository:
 | Capability | Role |
 | --- | --- |
 | Dependency graph | Basis for Dependabot and Dependency Review |
-| Dependabot alerts and security updates | Alerts, plus PRs for vulnerable dependencies against the default branch (`develop`). The open-PR limit in `dependabot.yml` applies to version updates only. |
+| Dependabot alerts, security updates and grouped security updates | Alerts, plus PRs for vulnerable dependencies against the default branch (`develop`); grouped security updates combine related fixes into fewer PRs. Every PR runs CI; no auto-merge. |
 | Secret scanning and push protection | Detects known secret formats in the repository and blocks pushes that contain them |
 | CodeQL default setup | Code scanning for JavaScript/TypeScript and Actions, run as GitHub's dynamic `CodeQL` workflow, not as a file in this repository |
 
