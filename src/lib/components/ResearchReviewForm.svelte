@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { FISCAL_PERIOD_LABELS } from '$lib/shared/fiscalPeriod';
+	import { FISCAL_PERIOD_LABELS } from '#lib/shared/fiscalPeriod.js';
 	import {
 		MAX_MONITORING_FOCUS_LENGTH,
 		MAX_REVIEW_COMMENT_LENGTH,
 		MAX_SOURCE_URL_INPUT_LENGTH,
 		THESIS_STATUSES
-	} from '$lib/shared/research';
+	} from '#lib/shared/research.js';
 	import {
 		frequencyChoices,
 		overrideChoices,
@@ -14,8 +14,8 @@
 		suggestedFrequencyFor,
 		type ReviewFormField,
 		type ReviewFormValues
-	} from '$lib/client/researchDraft';
-	import type { ResearchFormView } from '$lib/client/researchWorkspace.svelte';
+	} from '#lib/client/researchDraft.js';
+	import type { ResearchFormView } from '#lib/client/researchWorkspace.svelte.js';
 	import {
 		FISCAL_PERIOD_OPTION_TEXT,
 		formatFiscalPeriod,
@@ -25,11 +25,11 @@
 		scheduleKindOf,
 		THESIS_STATUS_LABELS,
 		thesisGlyph
-	} from '$lib/client/researchPresentation';
-	import FiscalYearSelect from '$lib/components/FiscalYearSelect.svelte';
-	import ResearchGlyph from '$lib/components/ResearchGlyph.svelte';
-	import { automaticPeriodOf } from '$lib/client/researchPlanPreview';
-	import ResearchPlanPreview from '$lib/components/ResearchPlanPreview.svelte';
+	} from '#lib/client/researchPresentation.js';
+	import FiscalYearSelect from '#lib/components/FiscalYearSelect.svelte';
+	import ResearchGlyph from '#lib/components/ResearchGlyph.svelte';
+	import { automaticPeriodOf } from '#lib/client/researchPlanPreview.js';
+	import ResearchPlanPreview from '#lib/components/ResearchPlanPreview.svelte';
 
 	interface Props {
 		form: ResearchFormView;

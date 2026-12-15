@@ -54,7 +54,7 @@ same drawer. See the [roadmap](docs/ROADMAP.md).
 
 | Technology                            | Why                                                                                                  |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| **SvelteKit 2, Svelte 5, TypeScript** | One codebase for the browser UI and the JSON API; fine-grained reactivity for filtering and sorting. |
+| **SvelteKit 3, Svelte 5, TypeScript** | One codebase for the browser UI and the JSON API; fine-grained reactivity for filtering and sorting. |
 | **Cloudflare Workers**                | Serverless, request-driven hosting that fits a zero-cost target.                                     |
 | **Cloudflare Access**                 | Email One-Time PIN login with no passwords in the app; the Worker verifies the Access JWT itself.    |
 | **Cloudflare Workers KV**             | Two small JSON documents per user (Watchlists, Target Prices); no database service to operate.       |

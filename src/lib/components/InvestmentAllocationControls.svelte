@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { InvestmentAllocationResponse } from '$lib/client/watchlistApi';
-	import { formatWholeEuro } from '$lib/client/format';
-	import { TOTAL_SAVINGS_INPUT_MAX_LENGTH } from '$lib/shared/investmentSavings';
+	import type { InvestmentAllocationResponse } from '#lib/client/watchlistApi.js';
+	import { formatWholeEuro } from '#lib/client/format.js';
+	import { TOTAL_SAVINGS_INPUT_MAX_LENGTH } from '#lib/shared/investmentSavings.js';
 
 	interface Props {
 		value: string;

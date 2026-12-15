@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { fiscalYearChoices, parseFiscalYearText } from '$lib/client/researchFiscalYears';
+	import { fiscalYearChoices, parseFiscalYearText } from '#lib/client/researchFiscalYears.js';
 
 	interface Props {
 		id: string;

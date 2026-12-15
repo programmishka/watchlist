@@ -1,13 +1,13 @@
 <script lang="ts">
-	import ResearchStatusIndicator from '$lib/components/ResearchStatusIndicator.svelte';
+	import ResearchStatusIndicator from '#lib/components/ResearchStatusIndicator.svelte';
 	import {
 		presentOverviewRow,
 		RESEARCH_OVERVIEW_COLUMNS,
 		type ResearchOverviewRow,
 		type ResearchOverviewSort,
 		type ResearchOverviewSortColumn
-	} from '$lib/client/researchOverview';
-	import { MISSING_RESEARCH_VALUE } from '$lib/client/researchPresentation';
+	} from '#lib/client/researchOverview.js';
+	import { MISSING_RESEARCH_VALUE } from '#lib/client/researchPresentation.js';
 
 	interface Props {
 		rows: readonly ResearchOverviewRow[];

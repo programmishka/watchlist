@@ -6,8 +6,8 @@ How to set up, run, test and verify the project locally. Architecture is describ
 
 ## Prerequisites
 
-- Node.js 22.13 or newer and npm. The dependencies' `engines` ranges in `package-lock.json` require
-  at least 22.13 (ESLint; Vite and Miniflare need 22.12), and `.npmrc` sets `engine-strict`. CI uses
+- Node.js 22.17 or newer and npm. The dependencies' `engines` ranges in `package-lock.json` require
+  at least 22.17 (SvelteKit 3; ESLint needs 22.13), and `.npmrc` sets `engine-strict`. CI uses
   Node.js 24 LTS ([Continuous integration](#continuous-integration)).
 - No Cloudflare account is needed for local development.
 - **macOS: keep the checkout outside folders managed by iCloud Drive** (*Desktop & Documents
@@ -66,9 +66,10 @@ npm run preview:valuation → built app only
 
 - **`npm run dev`** authenticates every request as `local-development-user`. This identity is chosen
   only through SvelteKit's build-time `dev` flag; no header, cookie or query parameter can select
-  it, in development or in production. `WATCHLIST_KV` is emulated by the Cloudflare adapter
-  (Miniflare-backed storage under `.wrangler/`, isolated from production), so every feature works
-  locally. Yahoo Finance and Frankfurter are real network calls in this mode.
+  it, in development or in production. Server code reads every binding as `env` from
+  `cloudflare:workers`; in `vite dev` the Cloudflare adapter emulates that module with Wrangler's
+  platform proxy, so `WATCHLIST_KV` is Miniflare-backed storage under `.wrangler/`, isolated from
+  production, and every feature works locally. Yahoo Finance and Frankfurter are real network calls in this mode.
 - **`npm run preview`** runs the *built* Worker, so it follows the production code path. There is no
   Access session locally, so normally every API request is correctly rejected with `401`. This
   verifies the fail-closed path.
@@ -132,7 +133,9 @@ npm run test
 
 Tests live next to the code (`*.spec.ts` under `src/`). They need no network access, Cloudflare,
 KV, Yahoo or Frankfurter: repositories, providers and the client API are replaced by test doubles.
-Business logic changes require unit tests.
+Business logic changes require unit tests. Under Vitest, `vite.config.ts` omits the Cloudflare
+adapter (it would otherwise start a local platform proxy) and resolves `cloudflare:workers` to
+`cloudflareWorkersTestDoubles.ts`; route and hook tests run a handler inside its `withEnv(bindings, …)`.
 
 **Coverage** (`npm run test:coverage`, configured in `vite.config.ts`): V8 coverage of this unit and
 application suite only. Its scope is every production module under `src/` and `scripts/`, so
@@ -163,8 +166,9 @@ its Node runtime. A fake `sql` object would prove nothing about atomicity, so no
   tested with tiny limits.
 - The `storage` project also covers the **HTTP-to-storage boundary** (`tests/integration/research-api.test.ts`): the real
   `+server.ts` Research handlers, application services and repository adapter run against the real Durable Object.
-  The project aliases `$lib` and a test-only `$app/environment` stub (`dev: true`, because local `workerd` cannot emulate
-  jurisdictions); authentication is not part of it (the hook runs before the route), so tests inject `locals.user`.
+  `#lib` resolves through `package.json` `imports`; the project aliases a test-only `$app/env` stub (`dev: true`, because
+  local `workerd` cannot emulate jurisdictions), and each handler runs inside workerd's `withEnv` with the test bindings.
+  Authentication is not part of it (the hook runs before the route), so tests inject `locals.user`.
 - **`cross-script` project** (`tests/integration-cross/`): the caller Worker has no Durable Object
   class; its binding resolves to the storage Worker bundled by `scripts/bundle-research-store.mjs`
   (`wrangler deploy --dry-run`, which contacts nothing; it runs automatically as
@@ -481,5 +485,16 @@ The README shows the status badge of the `develop` branch.
 - Keep Svelte components presentational. Workflow state belongs in `WatchlistWorkspace`.
 - Validate mutation input on the server, and return application error codes, never raw provider or
   infrastructure errors.
+- Import `src/lib` modules through the `#lib` subpath import (`package.json` `imports`) with the
+  file extension: `#lib/server/api/auth.js` for `auth.ts`, `#lib/components/Foo.svelte`. SvelteKit 3
+  removed `$lib`.
+- Server code reads Cloudflare bindings and Worker configuration as `env` from `cloudflare:workers`
+  and passes it to the composition root; `event.platform` is not populated.
 - Do not add production dependencies without a clear task-level need.
+- **Exact pins.** `@cloudflare/vitest-plugin` `1.11.1` (decision O14) and
+  `@sveltejs/adapter-cloudflare` `8.0.2` (TASK-067, Product Owner decision B3). The adapter pin keeps a
+  later `npm install` from moving to 8.0.3 or newer, which add `@cloudflare/vite-plugin` (a second,
+  exactly pinned Wrangler and a beta Miniflare/`workerd`) and copy Wrangler `vars` and local
+  `.dev.vars` secrets into `process.env` during `vite dev` and `vite build`. Change it deliberately,
+  with the verification of the TASK-067 record.
 - Documentation rules are in [`CLAUDE.md`](../../CLAUDE.md#documentation-maintenance-policy).

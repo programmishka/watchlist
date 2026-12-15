@@ -1,3 +1,4 @@
+import { withEnv } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import type { ApiErrorResponse } from '../../src/lib/server/api/ApiError';
@@ -59,8 +60,8 @@ class FakeWatchlistKv {
 const kv = new FakeWatchlistKv();
 
 function client(userId: string) {
-	const platform = { env: { WATCHLIST_KV: kv, RESEARCH_STORE: namespaces.RESEARCH_STORE } };
-	const base = { locals: { user: { id: userId } }, platform };
+	const bindings = { WATCHLIST_KV: kv, RESEARCH_STORE: namespaces.RESEARCH_STORE };
+	const base = { locals: { user: { id: userId } } };
 	const url = (path: string) => new URL(`https://example.test${path}`);
 	const body = (method: string, payload: unknown) =>
 		new Request('https://example.test', {
@@ -68,11 +69,10 @@ function client(userId: string) {
 			body: typeof payload === 'string' ? payload : JSON.stringify(payload)
 		});
 	const call = async <T>(handler: Handler, event: Record<string, unknown>) => {
-		const response = await handler({
-			...base,
-			request: new Request('https://example.test'),
-			...event
-		});
+		// Bindings come from `cloudflare:workers` (TASK-067); workerd's `withEnv` scopes them to this call.
+		const response = (await withEnv(bindings, () =>
+			handler({ ...base, request: new Request('https://example.test'), ...event })
+		)) as Response;
 		return { status: response.status, body: (await response.json()) as T, response };
 	};
 	return {

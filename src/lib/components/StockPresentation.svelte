@@ -1,15 +1,15 @@
 <script lang="ts">
-	import { browser } from '$app/environment';
-	import type { StockAllocationResponse, WatchlistStock } from '$lib/client/watchlistApi';
+	import { browser } from '$app/env';
+	import type { StockAllocationResponse, WatchlistStock } from '#lib/client/watchlistApi.js';
 	import {
 		STOCK_CARD_PRESENTATION_BREAKPOINT_PX,
 		stockPresentationModeForWidth
-	} from '$lib/client/watchlistPresentation';
-	import type { WatchlistSort, WatchlistSortColumn } from '$lib/client/watchlistSort';
-	import WatchlistTable from '$lib/components/WatchlistTable.svelte';
-	import WatchlistCards from '$lib/components/WatchlistCards.svelte';
-	import type { TargetPriceSaveResult } from '$lib/components/TargetPriceCell.svelte';
-	import type { ResearchIndicatorState } from '$lib/client/researchPresentation';
+	} from '#lib/client/watchlistPresentation.js';
+	import type { WatchlistSort, WatchlistSortColumn } from '#lib/client/watchlistSort.js';
+	import WatchlistTable from '#lib/components/WatchlistTable.svelte';
+	import WatchlistCards from '#lib/components/WatchlistCards.svelte';
+	import type { TargetPriceSaveResult } from '#lib/components/TargetPriceCell.svelte';
+	import type { ResearchIndicatorState } from '#lib/client/researchPresentation.js';
 
 	interface Props {
 		stocks: WatchlistStock[];

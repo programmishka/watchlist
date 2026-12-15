@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { StockAllocationResponse, WatchlistStock } from '$lib/client/watchlistApi';
+	import type { StockAllocationResponse, WatchlistStock } from '#lib/client/watchlistApi.js';
 	import {
 		formatNumber,
 		formatPercentage,
@@ -7,15 +7,15 @@
 		formatSignedPercentage,
 		formatWholeEuro,
 		MISSING_VALUE_PLACEHOLDER
-	} from '$lib/client/format';
-	import { distanceStateFor } from '$lib/client/distancePresentation';
-	import { SORTABLE_STOCK_COLUMNS } from '$lib/client/sortableStockColumns';
-	import type { WatchlistSort, WatchlistSortColumn } from '$lib/client/watchlistSort';
+	} from '#lib/client/format.js';
+	import { distanceStateFor } from '#lib/client/distancePresentation.js';
+	import { SORTABLE_STOCK_COLUMNS } from '#lib/client/sortableStockColumns.js';
+	import type { WatchlistSort, WatchlistSortColumn } from '#lib/client/watchlistSort.js';
 	import TargetPriceCell, {
 		type TargetPriceSaveResult
-	} from '$lib/components/TargetPriceCell.svelte';
-	import ResearchStatusIndicator from '$lib/components/ResearchStatusIndicator.svelte';
-	import type { ResearchIndicatorState } from '$lib/client/researchPresentation';
+	} from '#lib/components/TargetPriceCell.svelte';
+	import ResearchStatusIndicator from '#lib/components/ResearchStatusIndicator.svelte';
+	import type { ResearchIndicatorState } from '#lib/client/researchPresentation.js';
 
 	interface Props {
 		stocks: WatchlistStock[];

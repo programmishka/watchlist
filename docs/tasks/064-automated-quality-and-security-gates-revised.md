@@ -325,6 +325,12 @@ full-history scan.
   is fixed only by the SvelteKit 3 major migration, which needs a Product Owner decision (roadmap
   D-066; [TASK-066 record §10.8](066-dependency-security-remediation.md#108-blocker-and-options-for-the-product-owner)).
   Until then, *Dependency Audit* and *CI Gate* keep failing, and Phase B step 4 stays open.
+- **Resolution (TASK-067, local, not yet pushed; 2026-12-15):** the Product Owner approved the migration
+  (D-066 resolved). With `@sveltejs/kit` 3.1.1 and `@sveltejs/adapter-cloudflare` 8.0.2,
+  `npm audit --audit-level=high` exits 0 locally (17 moderate packages remain, none new;
+  [TASK-067 record](067-sveltekit-3-cloudflare-adapter-migration.md)). *Dependency Audit*, *Dependency
+  Review* and *CI Gate* are expected to pass in the next PR run; this is unverified until the Product
+  Owner pushes. Phase B step 4 is therefore satisfied locally; the remaining Phase B steps are unchanged.
 
 ### 10.15 Dependabot version updates removed (Product Owner decision, 2026-12-15)
 

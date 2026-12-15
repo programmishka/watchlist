@@ -1,22 +1,22 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import WatchlistTabs from '$lib/components/WatchlistTabs.svelte';
-	import StockPresentation from '$lib/components/StockPresentation.svelte';
-	import StockAddForm from '$lib/components/StockAddForm.svelte';
-	import InvestmentAllocationControls from '$lib/components/InvestmentAllocationControls.svelte';
-	import ResearchDetailDrawer from '$lib/components/ResearchDetailDrawer.svelte';
+	import WatchlistTabs from '#lib/components/WatchlistTabs.svelte';
+	import StockPresentation from '#lib/components/StockPresentation.svelte';
+	import StockAddForm from '#lib/components/StockAddForm.svelte';
+	import InvestmentAllocationControls from '#lib/components/InvestmentAllocationControls.svelte';
+	import ResearchDetailDrawer from '#lib/components/ResearchDetailDrawer.svelte';
 	import WorkspaceViewSwitch, {
 		type WorkspaceView
-	} from '$lib/components/WorkspaceViewSwitch.svelte';
-	import ResearchDashboard from '$lib/components/ResearchDashboard.svelte';
-	import ResearchOverviewControls from '$lib/components/ResearchOverviewControls.svelte';
-	import ResearchOverviewPresentation from '$lib/components/ResearchOverviewPresentation.svelte';
-	import { overviewCountText } from '$lib/client/researchOverview';
-	import { MAX_COMPANY_NAME_FILTER_LENGTH } from '$lib/client/watchlistFilter';
-	import { MAX_WATCHLIST_NAME_LENGTH } from '$lib/shared/watchlistName';
-	import { WatchlistWorkspace } from '$lib/client/watchlistWorkspace.svelte';
-	import { membershipKey, ResearchWorkspace } from '$lib/client/researchWorkspace.svelte';
-	import { valuationContextFor } from '$lib/client/researchPresentation';
+	} from '#lib/components/WorkspaceViewSwitch.svelte';
+	import ResearchDashboard from '#lib/components/ResearchDashboard.svelte';
+	import ResearchOverviewControls from '#lib/components/ResearchOverviewControls.svelte';
+	import ResearchOverviewPresentation from '#lib/components/ResearchOverviewPresentation.svelte';
+	import { overviewCountText } from '#lib/client/researchOverview.js';
+	import { MAX_COMPANY_NAME_FILTER_LENGTH } from '#lib/client/watchlistFilter.js';
+	import { MAX_WATCHLIST_NAME_LENGTH } from '#lib/shared/watchlistName.js';
+	import { WatchlistWorkspace } from '#lib/client/watchlistWorkspace.svelte.js';
+	import { membershipKey, ResearchWorkspace } from '#lib/client/researchWorkspace.svelte.js';
+	import { valuationContextFor } from '#lib/client/researchPresentation.js';
 
 	// One WatchlistWorkspace instance per rendered page instance (TASK-044).
 	// This MUST stay a component-scoped construction, never a module-level

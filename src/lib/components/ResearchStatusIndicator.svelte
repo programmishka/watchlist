@@ -3,8 +3,8 @@
 		indicatorAccessibleName,
 		presentIndicator,
 		type ResearchIndicatorState
-	} from '$lib/client/researchPresentation';
-	import ResearchGlyph from '$lib/components/ResearchGlyph.svelte';
+	} from '#lib/client/researchPresentation.js';
+	import ResearchGlyph from '#lib/components/ResearchGlyph.svelte';
 
 	interface Props {
 		/** The symbol exactly as the stock row shows it. */

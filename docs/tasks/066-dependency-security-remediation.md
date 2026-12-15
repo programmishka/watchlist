@@ -1,6 +1,6 @@
 # TASK-066 - Dependency Security Remediation
 
-**Status:** Ready  
+**Status:** Done (local technical completion; the last advisory was resolved by TASK-067, §11)  
 **Prerequisite:** TASK-064 revised Phase A implemented; first PR CI run completed with the expected Dependency Audit failure.  
 **Branch:** Existing TASK-064 feature branch and pull request into `develop`.
 
@@ -264,3 +264,20 @@ Options (decision D-066 in the [roadmap](../ROADMAP.md#open-decisions)); none is
 2. Specify the migration as its own task, and in the meantime explicitly decide on the remaining
    risk (no exception mechanism exists or was added). The audit gate stays red until then.
 3. Another decision of the Product Owner's choosing.
+
+## 11. Resolution of the blocker (2026-12-15)
+
+The Product Owner chose option 2: the migration was specified as
+[TASK-067](067-sveltekit-3-cloudflare-adapter-migration.md) and its Phase B was approved (D-066
+resolved). TASK-067 upgraded `@sveltejs/kit` to 3.1.1, `@sveltejs/adapter-cloudflare` to 8.0.2 (exact)
+and `svelte` to 5.57.1. In a clean copy with the CI Node/npm versions, `npm audit --audit-level=high`
+exits **0**: 17 vulnerable packages, all moderate (23 advisories, 3 of them low); `--omit=dev`: 4
+moderate. GHSA-3r8g-jcqq-3p5j, GHSA-6cf5-gc4q-fm3x, GHSA-pfhg-q3qv-9q6r, GHSA-27mw-82g8-phjj and the
+`cookie` GHSA-pxg6-pf52-xh8x are gone; no advisory is new. The remaining findings are those of
+§10.3 without the SvelteKit and `cookie` items.
+
+The remediation objective (§8, criterion 1) is therefore met locally, and the status is **Done**
+(technical completion; the §10 checks still apply, TASK-067 repeated them on the final tree).
+Pending: the PR CI run for both tasks (criterion 6) and Product Owner acceptance (criterion 7).
+Superseded detail: Dependabot #12 was closed by Dependabot as superseded by the grouped security
+update #15 (see the TASK-067 record).

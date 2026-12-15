@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { previewHighlights, type PlanPreviewView } from '$lib/client/researchPlanPreview';
-	import type { ReviewFormMode } from '$lib/client/researchDraft';
+	import { previewHighlights, type PlanPreviewView } from '#lib/client/researchPlanPreview.js';
+	import type { ReviewFormMode } from '#lib/client/researchDraft.js';
 
 	interface Props {
 		preview: PlanPreviewView;

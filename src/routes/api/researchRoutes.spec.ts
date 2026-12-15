@@ -3,14 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // SvelteKit's build-time `dev` flag decides local versus deployed namespace selection
 // (ADR-014). The test controls it explicitly, like the hooks tests do.
 const environment = vi.hoisted(() => ({ dev: true }));
-vi.mock('$app/environment', () => ({
+vi.mock('$app/env', () => ({
 	get dev() {
 		return environment.dev;
 	}
 }));
 
-import type { ApiErrorResponse } from '$lib/server/api/ApiError';
-import { MAX_RESEARCH_REQUEST_BODY_BYTES } from '$lib/server/api/requestBody';
+import type { ApiErrorResponse } from '#lib/server/api/ApiError.js';
+import { MAX_RESEARCH_REQUEST_BODY_BYTES } from '#lib/server/api/requestBody.js';
 import {
 	GENERATION,
 	assessedDetail,
@@ -18,13 +18,32 @@ import {
 	ok,
 	reviewOf,
 	summaryOf
-} from '$lib/server/research/researchTestDoubles';
-import type { StoreOutcome } from '$lib/server/research/researchStoreContract';
-import { GET as watchlistGet } from './watchlists/[watchlistId]/+server';
-import { GET as summariesGet } from './watchlists/[watchlistId]/research-summaries/+server';
-import { GET as detailGet } from './research/[symbol]/+server';
-import { GET as historyGet, POST as reviewPost } from './research/[symbol]/reviews/+server';
-import { PUT as reviewPut } from './research/[symbol]/reviews/[reviewId]/+server';
+} from '#lib/server/research/researchTestDoubles.js';
+import type { StoreOutcome } from '#lib/server/research/researchStoreContract.js';
+import { withEnv } from 'cloudflare:workers';
+import { GET as watchlistGetRoute } from './watchlists/[watchlistId]/+server';
+import { GET as summariesGetRoute } from './watchlists/[watchlistId]/research-summaries/+server';
+import { GET as detailGetRoute } from './research/[symbol]/+server';
+import {
+	GET as historyGetRoute,
+	POST as reviewPostRoute
+} from './research/[symbol]/reviews/+server';
+import { PUT as reviewPutRoute } from './research/[symbol]/reviews/[reviewId]/+server';
+
+// Adapter-cloudflare 8 provides bindings through `cloudflare:workers`, not `event.platform`
+// (TASK-067). The fixtures keep describing a request's bindings as `platform.env`; each wrapped
+// handler runs inside `withEnv` with exactly those bindings (none: composition fails closed).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function withBindings<H extends (event: any) => unknown>(handler: H): H {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	return ((event: any) => withEnv(event?.platform?.env ?? {}, () => handler(event))) as H;
+}
+const watchlistGet = withBindings(watchlistGetRoute);
+const summariesGet = withBindings(summariesGetRoute);
+const detailGet = withBindings(detailGetRoute);
+const historyGet = withBindings(historyGetRoute);
+const reviewPost = withBindings(reviewPostRoute);
+const reviewPut = withBindings(reviewPutRoute);
 
 // ---------------------------------------------------------------------------
 // Fakes

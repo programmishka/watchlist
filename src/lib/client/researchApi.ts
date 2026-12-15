@@ -13,7 +13,7 @@ import { THESIS_STATUSES, REVIEW_TYPES } from '../shared/research';
 /**
  * Typed HTTP client of the Stock Research REST API (TASK-051). Transport only:
  * URLs, methods, JSON and mapping failures to `ResearchApiError`. It imports
- * client-safe shared transport types and nothing from `$lib/server`.
+ * client-safe shared transport types and nothing from `#lib/server`.
  *
  * The authoritative contract is `docs/development/research-api.md`. History
  * paging (TASK-053) is transport only here: the cursor is opaque and is passed

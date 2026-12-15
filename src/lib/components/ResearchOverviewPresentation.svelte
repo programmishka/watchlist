@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { browser } from '$app/environment';
-	import ResearchOverviewTable from '$lib/components/ResearchOverviewTable.svelte';
-	import ResearchOverviewCards from '$lib/components/ResearchOverviewCards.svelte';
+	import { browser } from '$app/env';
+	import ResearchOverviewTable from '#lib/components/ResearchOverviewTable.svelte';
+	import ResearchOverviewCards from '#lib/components/ResearchOverviewCards.svelte';
 	import {
 		overviewModeForWidth,
 		RESEARCH_TABLE_BREAKPOINT_PX,
@@ -9,7 +9,7 @@
 		type ResearchOverviewRow,
 		type ResearchOverviewSort,
 		type ResearchOverviewSortColumn
-	} from '$lib/client/researchOverview';
+	} from '#lib/client/researchOverview.js';
 
 	interface Props {
 		rows: readonly ResearchOverviewRow[];

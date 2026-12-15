@@ -26,13 +26,13 @@ describe('createApplicationServices', () => {
 	});
 
 	it('throws PlatformUnavailableError when the WATCHLIST_KV binding is missing', () => {
-		const platform = { env: {} } as unknown as App.Platform;
+		const platform = {} as unknown as Env;
 
 		expect(() => createApplicationServices(platform)).toThrow(PlatformUnavailableError);
 	});
 
 	it('constructs the full application service graph from a KV binding, without live network access', () => {
-		const platform = { env: { WATCHLIST_KV: new FakeKv() } } as unknown as App.Platform;
+		const platform = { WATCHLIST_KV: new FakeKv() } as unknown as Env;
 
 		const services = createApplicationServices(platform);
 
@@ -53,7 +53,7 @@ const namespaceDouble = {
 
 describe('createApplicationServices without Research infrastructure (TASK-050)', () => {
 	it('builds the Valuation graph from the KV binding alone, with no Research binding or variable', () => {
-		const platform = { env: { WATCHLIST_KV: new FakeKv() } } as unknown as App.Platform;
+		const platform = { WATCHLIST_KV: new FakeKv() } as unknown as Env;
 		expect(() => createApplicationServices(platform)).not.toThrow();
 		expect(Object.keys(createApplicationServices(platform)).sort()).toEqual([
 			'addStockToWatchlistService',
@@ -67,14 +67,15 @@ describe('createApplicationServices without Research infrastructure (TASK-050)',
 
 	it('still builds when the Research configuration is wrong', () => {
 		const platform = {
-			env: { WATCHLIST_KV: new FakeKv(), RESEARCH_STORE_JURISDICTION: 'definitely-wrong' }
-		} as unknown as App.Platform;
+			WATCHLIST_KV: new FakeKv(),
+			RESEARCH_STORE_JURISDICTION: 'definitely-wrong'
+		} as unknown as Env;
 		expect(() => createApplicationServices(platform)).not.toThrow();
 	});
 });
 
 describe('createResearchServices', () => {
-	const platform = (env: Record<string, unknown>) => ({ env }) as unknown as App.Platform;
+	const platform = (env: Record<string, unknown>) => env as unknown as Env;
 
 	it('throws PlatformUnavailableError without a platform or without the KV binding', () => {
 		expect(() => createResearchServices(undefined, { developmentBuild: true })).toThrow(

@@ -1,8 +1,9 @@
-import type { Handle } from '@sveltejs/kit';
-import { dev } from '$app/environment';
-import { DevelopmentAuthenticationContext } from '$lib/server/auth/DevelopmentAuthenticationContext';
-import { createCloudflareAccessJwtAuthenticationContext } from '$lib/server/auth/CloudflareAccessJwtAuthenticationContext';
-import type { AuthenticationContext } from '$lib/server/auth/AuthenticationContext';
+import type { Handle } from '@sveltejs/kit/hooks';
+import { env } from 'cloudflare:workers';
+import { dev } from '$app/env';
+import { DevelopmentAuthenticationContext } from '#lib/server/auth/DevelopmentAuthenticationContext.js';
+import { createCloudflareAccessJwtAuthenticationContext } from '#lib/server/auth/CloudflareAccessJwtAuthenticationContext.js';
+import type { AuthenticationContext } from '#lib/server/auth/AuthenticationContext.js';
 
 /**
  * `dev` is a build-time constant (true only for `npm run dev`'s Vite dev
@@ -16,7 +17,8 @@ export function selectAuthenticationContext(
 	if (dev) {
 		return new DevelopmentAuthenticationContext();
 	}
-	return createCloudflareAccessJwtAuthenticationContext(event.request, event.platform?.env);
+	// The Worker's own configuration (`cloudflare:workers`), never request data.
+	return createCloudflareAccessJwtAuthenticationContext(event.request, env);
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
