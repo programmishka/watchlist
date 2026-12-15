@@ -24,7 +24,8 @@ test.describe('Watchlist management', () => {
 		await input.fill('Main');
 		await page.getByRole('button', { name: 'Add watchlist' }).click();
 
-		expect(createCalls.calls).toEqual(['Main']);
+		// click() does not wait for the request; poll until the route handler has recorded it.
+		await expect.poll(() => createCalls.calls).toEqual(['Main']);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
 		await expect(page.getByText('This watchlist is empty.')).toBeVisible();
 		await expect(input).toHaveValue('');
@@ -68,7 +69,7 @@ test.describe('Watchlist management', () => {
 		await page.getByLabel('Watchlist name').fill('Dividend');
 		await page.getByRole('button', { name: 'Add watchlist' }).click();
 
-		expect(createCalls.calls).toEqual(['Dividend']);
+		await expect.poll(() => createCalls.calls).toEqual(['Dividend']);
 		// "Main" remains a direct tab on desktop, or moves into the responsive
 		// overflow menu on mobile (TASK-035) — either way, the important
 		// guarantee here is that the newly created watchlist becomes active.
@@ -292,7 +293,7 @@ test.describe('Watchlist management', () => {
 		page.once('dialog', (dialog) => void dialog.accept());
 		await page.getByRole('button', { name: 'Remove watchlist "Dividend"' }).click();
 
-		expect(deleteCalls.calls).toHaveLength(1);
+		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveCount(0);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
 		await expect(page.getByText('AAPL')).toBeVisible();
@@ -329,7 +330,7 @@ test.describe('Watchlist management', () => {
 		page.once('dialog', (dialog) => void dialog.accept());
 		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
 
-		expect(deleteCalls.calls).toHaveLength(1);
+		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveCount(0);
 		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
 			'aria-selected',
@@ -357,7 +358,7 @@ test.describe('Watchlist management', () => {
 		page.once('dialog', (dialog) => void dialog.accept());
 		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
 
-		expect(deleteCalls.calls).toHaveLength(1);
+		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByText('No watchlist has been created yet.')).toBeVisible();
 		await expect(page.getByRole('tablist')).toHaveCount(0);
 		// No watchlists remain, so there is no active tab to attach a delete control to (TASK-034 §15).
@@ -510,7 +511,7 @@ test.describe('Watchlist management', () => {
 		await expect(input).toHaveValue('A'.repeat(50));
 		await page.getByRole('button', { name: 'Add watchlist' }).click();
 
-		expect(createCalls.calls).toEqual(['A'.repeat(50)]);
+		await expect.poll(() => createCalls.calls).toEqual(['A'.repeat(50)]);
 	});
 
 	test('mobile layout keeps create/delete controls and tabs usable without page overflow', async ({

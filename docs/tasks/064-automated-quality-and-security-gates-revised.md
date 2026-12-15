@@ -344,3 +344,55 @@ Unchanged: the *Dependency Audit* and *Dependency Review* jobs, *CI Gate* and th
 `.github/workflows/ci.yml`. No replacement script or configuration file was added, and no GitHub
 setting was changed by the agent. The existing Dependabot PRs #5–#13 are security updates and are
 not affected by the deletion.
+
+### 10.16 Post-merge flaky Browser Test (2026-12-15)
+
+- **Report (Product Owner):** the post-merge `develop` run of the merged TASK-064/066/067 pull request
+  passed every applicable job, including *Dependency Audit*, except *Browser Tests*, which
+  `failOnFlakyTests` failed (§10.7), and therefore *CI Gate*. The flaky test was
+  `watchlist-management.spec.ts` "the watchlist-name input has maxlength=50 …" (TASK-038).
+  Its first attempt failed at `expect(createCalls.calls).toEqual(['A'.repeat(50)])` with
+  `Received: []`, and a retry passed. The agent could not read the CI logs (no GitHub CLI here). A
+  trace exists only for the passing retry (`trace: on-first-retry`).
+- **Root cause (test defect, not an application defect):** the recorder array is filled by the
+  Playwright route handler in the test process. `click()` resolves when the browser has dispatched the
+  click and does not wait for the request it starts. The app sends the POST synchronously in the
+  submit handler, since the form only renders after the initial load and the button is enabled only
+  for a non-empty bound name. The intercepted request then reaches the Node handler asynchronously, so
+  a synchronous assertion right after the click races that handoff.
+- **Reproduction:** in a temporary spec (deleted), an extra route registered last delayed the
+  handoff by 200 ms. The original assertion then failed with exactly `Received: []`, and the
+  corrected assertion passed. Throttling the renderer CPU 50× did not reproduce it, which is
+  consistent with the race lying in the interception handoff and not in the page.
+- **Correction:** `watchlist-management.spec.ts` now uses
+  `await expect.poll(() => recorder.calls)` with unchanged matchers (`toEqual([...])`,
+  `toHaveLength(1)`). That is the suite's existing pattern (`research-indicators`, `research-drawer`).
+  It is applied at the failing assertion and at the five other sites in the same spec with the same
+  defect: the create tests (2) and the confirmed-delete tests (3). Request count and payload are
+  unchanged. There are no sleeps, timeout or retry changes, or application changes, and
+  `failOnFlakyTests` stays on.
+  Not changed:
+  - assertions of zero calls;
+  - an assertion that follows an awaited UI state which can only appear after the request was handled.
+- **Extension (approved by the Product Owner, 2026-12-15):** the same correction was applied to 17
+  assertions in four more specs, each checked individually. Each one asserts an exact list, follows
+  its triggering click with nothing awaited in between, and reads a shared mock recorder:
+  - `stock-management.spec.ts` (10): add-stock and remove-stock calls;
+  - `investment-allocation.spec.ts` (4): three allocation calls, one create call;
+  - `watchlist-tabs.spec.ts` (2): selections from the overflow menu;
+  - `stock-cards.spec.ts` (1): a remove call.
+
+  That makes 23 polled assertions in five specs. Zero-call assertions stay synchronous.
+- **Duplicates stay detected:** every recorder only ever grows, so once an extra request is recorded,
+  the exact matcher can never pass again. The poll checks immediately at the point of the old
+  assertion and then until the normal `expect` timeout. It therefore rejects every duplicate the
+  synchronous check would have rejected, plus any that arrive while it is still waiting.
+- **Local verification (Node 24.24.0):**
+  - `CI=1 npx playwright test tests/e2e/watchlist-management.spec.ts`: 32 passed, 2 skipped (the
+    existing project-specific skips), exit 0.
+  - The four extended specs, run once with `CI=1`: 155 passed, 37 skipped (existing skips), 0 flaky,
+    exit 0.
+  - `npm run lint`, `npm run check` (0 errors, 0 warnings) and `npm run build` passed. Prettier
+    re-wrapped three multi-line assertions in `investment-allocation.spec.ts`; layout only.
+
+  Full regression is left to GitHub CI. TASK-064 stays **Ready** until remote verification succeeds.

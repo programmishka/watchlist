@@ -342,7 +342,7 @@ test.describe('Stock Cards: mutation and filtering', () => {
 
 		await removeButton.click();
 
-		expect(removeCalls.calls).toEqual(['SAP.DE']);
+		await expect.poll(() => removeCalls.calls).toEqual(['SAP.DE']);
 		await expect(stockRow(page, 'SAP.DE')).toHaveCount(0);
 		await expect(stockRow(page, 'GAW.L')).toBeVisible();
 	});

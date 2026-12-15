@@ -376,7 +376,7 @@ test.describe('Responsive watchlist navigation', () => {
 		await page.getByRole('button', { name: /^More|^Watchlists/ }).click();
 		await page.getByRole('button', { name: 'List 13', exact: true }).click();
 
-		expect(activeCalls.calls).toEqual(['wl-13']);
+		await expect.poll(() => activeCalls.calls).toEqual(['wl-13']);
 		await expect(page.getByRole('tab', { name: 'List 13' })).toHaveAttribute(
 			'aria-selected',
 			'true'
@@ -463,7 +463,7 @@ test.describe('Responsive watchlist navigation', () => {
 		await expect(overflowDuplicates).toHaveCount(2);
 		await overflowDuplicates.nth(1).click();
 
-		expect(activeCalls.calls).toEqual(['wl-11']);
+		await expect.poll(() => activeCalls.calls).toEqual(['wl-11']);
 		await expect(page.getByText('SAP.DE')).toBeVisible();
 	});
 

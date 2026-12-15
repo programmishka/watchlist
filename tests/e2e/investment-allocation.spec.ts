@@ -82,9 +82,9 @@ test.describe('Investment allocation', () => {
 		await page.getByLabel('Total savings').fill('1000');
 		await page.getByRole('button', { name: 'Calculate investment allocation' }).click();
 
-		expect(allocationCalls.calls).toEqual([
-			{ totalSavings: 1000, rawBody: { totalSavings: 1000 } }
-		]);
+		await expect
+			.poll(() => allocationCalls.calls)
+			.toEqual([{ totalSavings: 1000, rawBody: { totalSavings: 1000 } }]);
 		await expect(savingsCellFor(page, 'AAPL')).toHaveText('€320');
 		await expect(savingsCellFor(page, 'SAP.DE')).toHaveText('€427');
 		await expect(savingsCellFor(page, 'GAW.L')).toHaveText('€250');
@@ -280,9 +280,9 @@ test.describe('Investment allocation', () => {
 		await page.getByLabel('Total savings').fill('1000');
 		await page.getByRole('button', { name: 'Calculate investment allocation' }).click();
 
-		expect(allocationCalls.calls).toEqual([
-			{ totalSavings: 1000, rawBody: { totalSavings: 1000 } }
-		]);
+		await expect
+			.poll(() => allocationCalls.calls)
+			.toEqual([{ totalSavings: 1000, rawBody: { totalSavings: 1000 } }]);
 		await expect(page.getByText('Allocated savings: €997')).toBeVisible();
 		await expect(savingsCellFor(page, 'AAPL')).toHaveText('€320');
 	});
@@ -599,7 +599,7 @@ test.describe('Investment allocation', () => {
 		await page.getByLabel('Watchlist name').fill('Tech');
 		await page.getByRole('button', { name: 'Add watchlist' }).click();
 
-		expect(createCalls.calls).toEqual(['Tech']);
+		await expect.poll(() => createCalls.calls).toEqual(['Tech']);
 		await expect(page.getByText('Allocated savings:')).toHaveCount(0);
 		await expect(savingsCellFor(page, 'AAPL')).toHaveText('—');
 	});
@@ -688,9 +688,9 @@ test.describe('Investment allocation', () => {
 		await input.fill('10000000');
 		await page.getByRole('button', { name: 'Calculate investment allocation' }).click();
 
-		expect(allocationCalls.calls).toEqual([
-			{ totalSavings: 10_000_000, rawBody: { totalSavings: 10_000_000 } }
-		]);
+		await expect
+			.poll(() => allocationCalls.calls)
+			.toEqual([{ totalSavings: 10_000_000, rawBody: { totalSavings: 10_000_000 } }]);
 	});
 
 	test('mobile layout keeps the allocation controls usable and the Savings Amount column reachable', async ({
