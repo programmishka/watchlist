@@ -47,7 +47,7 @@ test.describe('Stock management', () => {
 		await input.fill('AAPL');
 		await page.getByRole('button', { name: 'Add stock' }).click();
 
-		expect(addCalls.calls).toEqual(['AAPL']);
+		await expect.poll(() => addCalls.calls).toEqual(['AAPL']);
 		await expect(page.getByText('AAPL')).toBeVisible();
 		await expect(input).toHaveValue('');
 		// Only the initial load GET; adding a stock issues no follow-up composed-Watchlist GET.
@@ -192,7 +192,7 @@ test.describe('Stock management', () => {
 		await page.goto('/');
 		await page.getByRole('button', { name: 'Remove SAP.DE' }).click();
 
-		expect(removeCalls.calls).toEqual(['SAP.DE']);
+		await expect.poll(() => removeCalls.calls).toEqual(['SAP.DE']);
 		await expect(page.getByText('SAP.DE')).toHaveCount(0);
 		await expect(page.getByText('GAW.L')).toBeVisible();
 		expect(viewCalls.calls).toEqual([WATCHLIST_ID]);
@@ -222,7 +222,7 @@ test.describe('Stock management', () => {
 		await page.goto('/');
 		await page.getByRole('button', { name: 'Remove HEXA-B.ST' }).click();
 
-		expect(removeCalls.calls).toEqual(['HEXA-B.ST']);
+		await expect.poll(() => removeCalls.calls).toEqual(['HEXA-B.ST']);
 		await expect(page.getByText('HEXA-B.ST')).toHaveCount(0);
 		await expect(page.getByText('SAP.DE')).toBeVisible();
 	});
@@ -324,7 +324,7 @@ test.describe('Stock management', () => {
 
 		await page.getByRole('button', { name: 'Add stock' }).click();
 
-		expect(addCalls.calls).toEqual(['AAPL']);
+		await expect.poll(() => addCalls.calls).toEqual(['AAPL']);
 		await expect(page.getByText('AAPL')).toBeVisible();
 	});
 
@@ -352,7 +352,7 @@ test.describe('Stock management', () => {
 		await expect(input).toHaveValue('SAP.DE');
 		await page.getByRole('button', { name: 'Add stock' }).click();
 
-		expect(addCalls.calls).toEqual(['SAP.DE']);
+		await expect.poll(() => addCalls.calls).toEqual(['SAP.DE']);
 	});
 
 	test('normalizes a lowercase hyphenated symbol to uppercase', async ({ page }) => {
@@ -380,7 +380,7 @@ test.describe('Stock management', () => {
 		await expect(input).toHaveValue('HEXA-B.ST');
 		await page.getByRole('button', { name: 'Add stock' }).click();
 
-		expect(addCalls.calls).toEqual(['HEXA-B.ST']);
+		await expect.poll(() => addCalls.calls).toEqual(['HEXA-B.ST']);
 	});
 
 	test('accepts a numeric symbol with an exchange suffix', async ({ page }) => {
@@ -398,7 +398,7 @@ test.describe('Stock management', () => {
 		await expect(input).toHaveValue('0700.HK');
 		await page.getByRole('button', { name: 'Add stock' }).click();
 
-		expect(addCalls.calls).toEqual(['0700.HK']);
+		await expect.poll(() => addCalls.calls).toEqual(['0700.HK']);
 		await expect(page.getByText('0700.HK')).toBeVisible();
 	});
 
@@ -455,7 +455,7 @@ test.describe('Stock management', () => {
 		await input.fill('ZZZZZZ');
 		await page.getByRole('button', { name: 'Add stock' }).click();
 
-		expect(addCalls.calls).toEqual(['ZZZZZZ']);
+		await expect.poll(() => addCalls.calls).toEqual(['ZZZZZZ']);
 		await expect(page.getByRole('alert')).toContainText('The symbol could not be found.');
 		await expect(page.getByRole('alert')).not.toContainText(
 			'Use letters, numbers, dots, or hyphens.'
@@ -505,7 +505,7 @@ test.describe('Stock management', () => {
 		await input.fill('aapl');
 		await page.getByRole('button', { name: 'Add stock' }).click();
 
-		expect(addCalls.calls).toEqual(['AAPL']);
+		await expect.poll(() => addCalls.calls).toEqual(['AAPL']);
 		await expect(page.getByRole('alert')).toContainText('The symbol already exists.');
 	});
 
@@ -527,7 +527,7 @@ test.describe('Stock management', () => {
 		await input.fill('AAPL');
 		await page.getByRole('button', { name: 'Add stock' }).click();
 
-		expect(addCalls.calls).toEqual(['AAPL']);
+		await expect.poll(() => addCalls.calls).toEqual(['AAPL']);
 	});
 
 	test('displays the capacity error and leaves the watchlist unchanged when the server reports WATCHLIST_STOCK_LIMIT_REACHED (TASK-038)', async ({
