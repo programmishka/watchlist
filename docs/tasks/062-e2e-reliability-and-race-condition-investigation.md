@@ -220,3 +220,9 @@ have synchronised to the owner's iCloud).
 
 No Git, GitHub (beyond unauthenticated reads of public run metadata), Cloudflare or remote operation
 was performed. TASK-064 was not started.
+
+### CI verification and acceptance (2026-12-16)
+
+The Product Owner confirmed that GitHub CI passed and accepted TASK-062, including the HMR-off E2E
+server configuration (item 1). Item 3 was realized by TASK-064 (`failOnFlakyTests` under CI). Items 2
+and 4 remain as recorded: item 2 is a recommendation only, and item 4 is carried forward to TASK-057.

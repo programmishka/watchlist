@@ -1,6 +1,6 @@
 # TASK-067 – SvelteKit 3 and Cloudflare Adapter Migration
 
-**Status:** Done (Phase B; local technical completion, §12)  
+**Status:** Done (Phase B, §12; GitHub CI passed and accepted by the Product Owner, §12.4)  
 **Dependencies:** TASK-064 Phase A, TASK-066 partial remediation  
 **Decision:** D-066  
 **Branch:** Existing TASK-064 feature branch; existing PR #14 into `develop`.
@@ -370,3 +370,14 @@ milliseconds, as in Phase A.
   Audit*, *Dependency Review* and *CI Gate*, the full E2E suite, and the post-merge `develop` run.
   Product Owner acceptance is separate. TASK-064 Phase B was not started.
 - Dependabot PRs to review after the merge: #5, #13, #15 (§11.7).
+
+### 12.4 CI verification and acceptance (2026-12-16)
+
+The Product Owner confirmed that PR and post-merge CI verification succeeded on Linux, with every
+applicable job green, including *Dependency Audit*, *Dependency Review* (PR), *Browser Tests* and
+*CI Gate*. The Product Owner accepted TASK-067 with the TASK-064 Phase B commissioning
+([TASK-064 record §10.17](064-automated-quality-and-security-gates-revised.md#1017-phase-b-commissioning-product-owner-confirmation-2026-12-16)).
+These items in §12.3 stay open:
+
+- the authenticated built-Worker path (TASK-056);
+- the Dependabot PR review.

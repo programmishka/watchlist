@@ -32,7 +32,7 @@ concurrency:
 
 env:
   # Node.js 24 LTS: satisfies every engines range in package-lock.json (on the 22 line they need
-  # at least 22.13) and matches @types/node ^24. Change deliberately, never by floating.
+  # at least 22.17) and matches @types/node ^24. Change deliberately, never by floating.
   NODE_VERSION: 24.24.0
   # Wrangler only generates types and bundles in --dry-run mode here; no usage telemetry.
   WRANGLER_SEND_METRICS: 'false'

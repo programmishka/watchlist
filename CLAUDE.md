@@ -140,7 +140,8 @@ Backend-only tasks do not necessarily need Playwright unless they change an API 
 
 ## Verification Policy
 
-GitHub CI is operational (accepted with TASK-063). Verification is split
+GitHub CI is operational (accepted with TASK-063; branch protection and
+security gates commissioned with TASK-064). Verification is split
 between targeted local checks by the agent and the complete regression suite
 in CI.
 
@@ -236,9 +237,12 @@ and "Development and pull request workflow".
   suppress audit findings or upgrade dependencies automatically. Native
   settings are changed only by the Product Owner.
 * Keep CI artifacts free of credentials and personal data; they are public.
-* Branch protection and required status checks are part of TASK-064's
-  commissioning (Product Owner); automated deployment is TASK-065 scope.
-  Neither exists yet.
+* Integration into `develop` and `main` is PR-based only. An active GitHub
+  ruleset without bypass actors (commissioned with TASK-064) rejects direct
+  pushes and requires a successful `CI Gate` check and CodeQL code-scanning
+  results before a merge. PR and post-merge CI, and CodeQL, have succeeded on
+  GitHub. Details: development guide, section "Branch protection". Automated
+  deployment is TASK-065 scope and does not exist yet.
 
 ## Security
 

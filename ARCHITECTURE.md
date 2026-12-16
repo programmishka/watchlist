@@ -1731,13 +1731,16 @@ and recorded by the Product Owner, not here. Procedures are in
   TASK-063). Native GitHub security features (Dependabot, secret scanning, push protection, CodeQL
   default setup) are repository settings that run outside this workflow
   ([development guide](docs/development/development-guide.md#quality-and-security-gates)).
+- **Branch protection:** an active GitHub ruleset without bypass actors protects `develop` and
+  `main`. Changes reach them only through a pull request, which needs a successful `CI Gate` check
+  and CodeQL code-scanning results
+  ([development guide](docs/development/development-guide.md#branch-protection)).
 - **Coverage:** unit coverage is measured for the Vitest unit and application suite only; the
   workerd integration and browser suites are not part of it. There is no coverage threshold.
 - **Verification responsibilities:** the implementation agent runs targeted local tests plus
   `check`, `lint` and `build`. CI runs the complete regression suite on every pull request into,
-  and push to, `develop` and `main`. All CI jobs must pass before the Product Owner accepts a merge
-  (a process rule; GitHub does not enforce it until branch protection is configured in TASK-064's
-  commissioning). Rules:
+  and push to, `develop` and `main`. All CI jobs must pass before the Product Owner merges; the
+  branch ruleset enforces this through the required `CI Gate` check. Rules:
   [`CLAUDE.md`](CLAUDE.md#verification-policy); workflow:
   [development guide](docs/development/development-guide.md#development-and-pull-request-workflow).
 - **Not automated:** real Cloudflare Access, KV, Yahoo and Frankfurter behaviour, which is
