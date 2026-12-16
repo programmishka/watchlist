@@ -1,6 +1,7 @@
 import { expect, test } from './support/test';
 import type { Page } from '@playwright/test';
 import { waitForResearchSettled } from './support/researchRoutes';
+import { ZERO_YIELD_STOCK } from './fixtures/stocks';
 import {
 	mockAddStock,
 	mockCreateWatchlist,
@@ -73,7 +74,7 @@ const UNKNOWN: WatchlistStock = {
 	currency: undefined,
 	targetPrice: 100,
 	distanceToTarget: 0.05,
-	dividendYield: 0,
+	dividendYield: undefined,
 	marketCapBillionsUsd: undefined
 };
 
@@ -218,6 +219,36 @@ test.describe('Watchlist table sorting', () => {
 
 		await targetPriceButton.click();
 		expect(await symbolColumn(page)).toEqual(['GAW.L', 'MSFT', 'SAP.DE', 'UNKNOWN', 'AAPL']);
+	});
+
+	test('sorts Dividend Yield numerically with a confirmed zero first and unavailable last in both directions (TASK-060)', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [...API_ORDER, ZERO_YIELD_STOCK]);
+		await page.goto('/');
+
+		const yieldButton = sortButton(page, 'Dividend Yield');
+		await yieldButton.click();
+		await expect(columnHeader(page, 'Dividend Yield')).toHaveAttribute('aria-sort', 'ascending');
+		expect(await symbolColumn(page)).toEqual([
+			'ZEROYLD',
+			'AAPL',
+			'MSFT',
+			'SAP.DE',
+			'GAW.L',
+			'UNKNOWN'
+		]);
+
+		await yieldButton.click();
+		await expect(columnHeader(page, 'Dividend Yield')).toHaveAttribute('aria-sort', 'descending');
+		expect(await symbolColumn(page)).toEqual([
+			'GAW.L',
+			'SAP.DE',
+			'MSFT',
+			'AAPL',
+			'ZEROYLD',
+			'UNKNOWN'
+		]);
 	});
 
 	test('sorts Distance to Target numerically including negative, zero, and missing values', async ({

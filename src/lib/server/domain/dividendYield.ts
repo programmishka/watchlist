@@ -13,23 +13,29 @@ export function normalizeAnnualDividendForYield(
 	return currency === 'GBp' ? annualDividend * 100 : annualDividend;
 }
 
+/**
+ * Availability is explicit (TASK-060): the yield is `undefined` when the
+ * dividend is missing, negative or non-finite, when the price is missing or
+ * not a finite positive number, or when the result is not a finite
+ * non-negative number. It is never replaced by `0`. A numeric `0` is returned
+ * only for an explicit zero dividend with a valid price, i.e. a confirmed
+ * zero yield; a zero must therefore never be passed in as a stand-in for
+ * "unknown" (see the provider boundary in `YahooFinanceAdapter`).
+ */
 export function calculateDividendYield(
 	annualDividend: number | undefined,
 	price: number | undefined,
 	currency: string | undefined
-): number {
-	if (annualDividend === undefined) {
-		return 0;
-	}
-	if (!Number.isFinite(annualDividend) || annualDividend < 0) {
-		return 0;
+): number | undefined {
+	if (annualDividend === undefined || !Number.isFinite(annualDividend) || annualDividend < 0) {
+		return undefined;
 	}
 	if (price === undefined || !Number.isFinite(price) || price <= 0) {
-		return 0;
+		return undefined;
 	}
 
 	const normalizedAnnualDividend = normalizeAnnualDividendForYield(annualDividend, currency);
 	const dividendYield = normalizedAnnualDividend / price;
 
-	return Number.isFinite(dividendYield) && dividendYield >= 0 ? dividendYield : 0;
+	return Number.isFinite(dividendYield) && dividendYield >= 0 ? dividendYield : undefined;
 }

@@ -35,8 +35,8 @@ whole euros, and the remainder stays unallocated. The exact rules are in
   only if the market-data provider recognizes them as equities (no ETFs, funds, options, …).
 - Target Prices per user and symbol, shared across Watchlists and kept when a stock is removed.
 - Current price, trading currency, dividend yield and market capitalization in billions of USD.
-  Unavailable values are shown as `—`; one known exception is dividend yield, which currently
-  shows `0.00%` when the dividend is unavailable.
+  Unavailable values are shown as `—`, including a dividend yield that is missing or that the
+  provider reports as zero (it cannot tell "no dividend" from "no data").
 - On-demand savings allocation over the whole active Watchlist.
 - Filtering by company name, and sorting by symbol, name, market cap, price, currency, dividend
   yield, Target Price and distance (Savings Amount is not sortable).

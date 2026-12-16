@@ -344,7 +344,7 @@ describe('WatchlistQueryService.getWatchlist — market-data partial success', (
 		expect(unknown.currency).toBeUndefined();
 		expect(unknown.name).toBeUndefined();
 		expect(unknown.marketCapBillionsUsd).toBeUndefined();
-		expect(unknown.dividendYield).toBe(0);
+		expect(unknown.dividendYield).toBeUndefined();
 		expect(unknown.distanceToTarget).toBeUndefined();
 		expect(result.stocks[0].price).toBe(100);
 		expect(result.stocks[2].price).toBe(200);
@@ -491,6 +491,39 @@ describe('WatchlistQueryService.getWatchlist — dividend yield composition', ()
 		const result = await service.getWatchlist('user-1', 'wl-1');
 
 		expect(result.stocks[0].dividendYield).toBeCloseTo(0.026944, 5);
+	});
+});
+
+describe('WatchlistQueryService.getWatchlist — dividend yield availability (TASK-060)', () => {
+	it('keeps a stock with an unavailable yield, preserving a confirmed zero and every other field', async () => {
+		const watchlistRepository = new FakeWatchlistRepository(
+			new Map([['user-1', watchlistDocument('wl-1', ['NODIV', 'ZERO', 'NOPRICE', 'PAYER'])]])
+		);
+		const marketDataProvider = new FakeMarketDataProvider(
+			new Map([
+				['NODIV', { symbol: 'NODIV', name: 'No Data', price: 100, currency: 'USD' }],
+				['ZERO', { symbol: 'ZERO', price: 100, currency: 'USD', annualDividend: 0 }],
+				['NOPRICE', { symbol: 'NOPRICE', currency: 'USD', annualDividend: 2 }],
+				['PAYER', { symbol: 'PAYER', price: 100, currency: 'USD', annualDividend: 2 }]
+			])
+		);
+		const service = new WatchlistQueryService(
+			watchlistRepository,
+			new FakeTargetPriceRepository(),
+			marketDataProvider,
+			new FakeExchangeRateProvider()
+		);
+
+		const result = await service.getWatchlist('user-1', 'wl-1');
+
+		expect(result.stocks.map((s) => s.symbol)).toEqual(['NODIV', 'ZERO', 'NOPRICE', 'PAYER']);
+		expect(result.stocks[0].dividendYield).toBeUndefined();
+		expect(result.stocks[0].name).toBe('No Data');
+		expect(result.stocks[0].price).toBe(100);
+		expect(result.stocks[1].dividendYield).toBe(0);
+		expect(result.stocks[2].dividendYield).toBeUndefined();
+		expect(result.stocks[3].dividendYield).toBeCloseTo(0.02);
+		expect(result.warnings).toEqual([]);
 	});
 });
 

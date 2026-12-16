@@ -34,7 +34,8 @@ export interface WatchlistStockDto {
 	targetPrice?: number;
 	/** Omitted from serialized JSON when unavailable (TASK-031 §30); a real `0` is preserved (§31). */
 	distanceToTarget?: number;
-	dividendYield: number;
+	/** Omitted from serialized JSON when unavailable (TASK-060), like `distanceToTarget`; a real `0` is preserved. */
+	dividendYield?: number;
 	marketCapBillionsUsd?: number;
 }
 
