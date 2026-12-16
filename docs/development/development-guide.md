@@ -496,6 +496,17 @@ push that reported all three rules. Copilot Autofix is disabled.
 Evidence is in the
 [TASK-064 record](../tasks/064-automated-quality-and-security-gates-revised.md#1017-phase-b-commissioning-product-owner-confirmation-2026-12-16).
 
+### Dependabot and CodeQL
+
+GitHub CodeQL default setup has a documented limitation regarding merge protection for Dependabot
+pull requests.
+
+- A neutral CodeQL result on a Dependabot PR is acceptable when the changes are limited to
+  reviewed dependency manifests and lockfiles, and all required CI checks pass.
+- Verify the CodeQL analysis on the target branch after merging.
+- This is not a general exception: regular feature and fix pull requests still require
+  successful CodeQL results ([Branch protection](#branch-protection)).
+
 ## Conventions
 
 - TypeScript everywhere. Business rules are server-authoritative and implemented as pure
