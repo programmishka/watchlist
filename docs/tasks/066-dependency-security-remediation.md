@@ -1,6 +1,6 @@
 # TASK-066 - Dependency Security Remediation
 
-**Status:** Done (local technical completion; the last advisory was resolved by TASK-067, §11)  
+**Status:** Done (the last advisory was resolved by TASK-067, §11; GitHub CI passed and accepted by the Product Owner, §12)  
 **Prerequisite:** TASK-064 revised Phase A implemented; first PR CI run completed with the expected Dependency Audit failure.  
 **Branch:** Existing TASK-064 feature branch and pull request into `develop`.
 
@@ -281,3 +281,10 @@ The remediation objective (§8, criterion 1) is therefore met locally, and the s
 Pending: the PR CI run for both tasks (criterion 6) and Product Owner acceptance (criterion 7).
 Superseded detail: Dependabot #12 was closed by Dependabot as superseded by the grouped security
 update #15 (see the TASK-067 record).
+
+## 12. CI verification and acceptance (2026-12-16)
+
+The Product Owner confirmed that PR and post-merge CI verification succeeded, including
+*Dependency Audit* and *Dependency Review* (criterion 6). The Product Owner accepted TASK-066 with
+the TASK-064 Phase B commissioning (criterion 7;
+[TASK-064 record §10.17](064-automated-quality-and-security-gates-revised.md#1017-phase-b-commissioning-product-owner-confirmation-2026-12-16)).

@@ -1,6 +1,6 @@
 # TASK-064 – Automated Quality and Security Gates (Revised)
 
-**Status:** Ready  
+**Status:** Done (Phase B commissioning complete, §10.17)  
 **Supersedes:** Original TASK-064 implementation specification  
 **Prerequisites:** TASK-063 operational; TASK-062 HMR fix retained.
 
@@ -396,3 +396,35 @@ not affected by the deletion.
     re-wrapped three multi-line assertions in `investment-allocation.spec.ts`; layout only.
 
   Full regression is left to GitHub CI. TASK-064 stays **Ready** until remote verification succeeds.
+
+### 10.17 Phase B commissioning (Product Owner confirmation, 2026-12-16)
+
+Status: **Done**. The evidence below is the Product Owner's confirmation. The agent did not observe
+the runs or settings itself, and no run identifiers were supplied for this record.
+
+- **CI:** PR and post-merge `develop` CI verification succeeded, with every applicable job green
+  (*Dependency Review* runs on the PR only). That includes *Dependency Audit*, *Browser Tests* with
+  `failOnFlakyTests`, and *CI Gate*. The §10.16 correction reached `develop` with PR #18 (Git
+  history).
+- **Branch ruleset:** active enforcement, targeting `develop` and `main` explicitly, with no bypass
+  actors. A direct push was rejected, which verified three rules:
+  - changes must be made through a pull request;
+  - the required status check `CI Gate` is expected;
+  - code scanning requires CodeQL results.
+
+  No second reviewer is required (sole contributor).
+- **Native security settings:** dependency graph, Dependabot alerts, security updates and grouped
+  security updates (no `.github/dependabot.yml`, §10.15), secret scanning, push protection and CodeQL
+  default setup are configured. Copilot Autofix stays disabled. Code scanning results now gate merges
+  through the ruleset, which resolves the open CodeQL question of §10.10.
+- **Pending (not yet verified):**
+  - a successful merge under the newly activated ruleset. It is verified with the next regular PR
+    into `develop`;
+  - the `main` triggers and the ruleset on `main`. They are verified with the next normal release
+    PR into `main`; no merge into `main` is made solely for testing.
+- **Not reported:** whether the ruleset also restricts deletion and force pushes was not part of the
+  reported verification.
+- **Unchanged:** the two historical `generic-api-key` findings stay unresolved follow-up evidence
+  (§10.11).
+- **Phase A note:** the stale Node.js minimum in a `ci.yml` comment (22.13, raised to 22.17 by
+  TASK-067) was corrected. This is a comment-only change; the workflow behaviour is unchanged.

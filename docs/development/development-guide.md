@@ -255,9 +255,8 @@ dependency change justifies it, or when the Product Owner asks for it. Every pul
 7. The post-merge CI run verifies the resulting state of `develop`.
 
 The Product Owner alone commits, pushes, merges and deploys, unless a task explicitly states
-otherwise. GitHub does not yet enforce step 6. Branch protection and required status checks follow
-in TASK-064's commissioning, once the checks have succeeded on GitHub. Deployment stays manual;
-automated deployment is TASK-065.
+otherwise. GitHub enforces step 6 through the [branch ruleset](#branch-protection). Deployment stays
+manual; automated deployment is TASK-065.
 
 ## Continuous integration
 
@@ -313,8 +312,7 @@ is shared between jobs except npm's download cache, which is read-only input to 
   cancelled or timed out. It succeeds only if the six jobs that run for every event report
   `success`, **and** *Dependency Review* reports `success` on a pull request or `skipped` on any
   other event. A failed, cancelled, missing or unexpectedly skipped result fails the gate. It is the
-  stable name intended for the required status check (TASK-064 commissioning). No check is required
-  and no branch protection is configured yet.
+  single required status check of the [branch ruleset](#branch-protection).
 - **Generated types:** `worker-configuration.d.ts` is git-ignored, so a clean checkout has none.
   Static Analysis and Build Verification run `npm run gen` first, because `check` and `build` verify
   the file with `wrangler types --check`. Generation uses only the local configuration files and the
@@ -330,7 +328,7 @@ is shared between jobs except npm's download cache, which is read-only input to 
 | Item | Choice | Reason |
 | --- | --- | --- |
 | Runner | `ubuntu-24.04` (standard GitHub-hosted, x64) | Explicit label, so the image does not silently move with `ubuntu-latest` (now 26.04). Playwright 1.62 supports it. Free for public repositories; no larger or self-hosted runners. |
-| Node.js | `24.24.0` (workflow `env.NODE_VERSION`) | LTS line supported until April 2028 (in maintenance since October 2026). Satisfies every `engines` range in the lockfile (on the 22 line they need at least 22.13) and matches `@types/node ^24`, so it is no runtime upgrade beyond what the project already declares. Pinned exactly; bump deliberately. |
+| Node.js | `24.24.0` (workflow `env.NODE_VERSION`) | LTS line supported until April 2028 (in maintenance since October 2026). Satisfies every `engines` range in the lockfile (on the 22 line they need at least 22.17) and matches `@types/node ^24`, so it is no runtime upgrade beyond what the project already declares. Pinned exactly; bump deliberately. |
 | Install | `npm ci` | Installs exactly `package-lock.json` (with its Linux `workerd`, `esbuild`, `rolldown`, `lightningcss` and `sharp` binaries); never rewrites the lockfile. |
 | Cache | `actions/setup-node` `cache: npm` | Caches npm's download directory, keyed by runner OS and architecture and the lockfile hash. `node_modules`, `.svelte-kit`, `.wrangler`, build output and browsers are not cached. |
 | Browsers | Repository-pinned Playwright CLI, `--with-deps chromium` | Installs the Chromium build matching `@playwright/test` and its Linux libraries on every run (not cached: restoring takes about as long as downloading). |
@@ -430,9 +428,9 @@ after a substantial change to the workflow. Only the owner performs them.
    its merge; do not merge into `main` only to test CI.
 6. **Check names:** `Static Analysis`, `Unit Tests`, `Storage Integration`, `Browser Tests`,
    `Build Verification`, `Dependency Audit`, `Dependency Review` (pull requests only), `CI Gate`
-   (workflow `CI`). `CI Gate` runs for every event and is the intended single required check from
-   this workflow. Branch rules are configured only in TASK-064's commissioning, after the checks
-   have succeeded on GitHub.
+   (workflow `CI`). `CI Gate` runs for every event and is the single required check from this
+   workflow ([branch protection](#branch-protection)). Renaming it requires a matching ruleset
+   change, or no pull request can be merged.
 
 ### Quality and security gates
 
@@ -472,6 +470,31 @@ checks). Native secret scanning matches known provider formats, so it is no full
 generic-secret scan.
 
 The README shows the status badge of the `develop` branch.
+
+### Branch protection
+
+A GitHub branch ruleset (Settings → *Rules* → *Rulesets*) protects the integration branches. The
+Product Owner owns it; it is not configured in the repository.
+
+| Setting | Value |
+| --- | --- |
+| Enforcement | Active, no bypass actors |
+| Target branches | `develop` and `main`, named explicitly |
+| Pull request | Required for every change; no second reviewer required (sole contributor) |
+| Required status check | `CI Gate` (workflow `CI`) |
+| Code scanning | CodeQL results required |
+
+A direct push to a protected branch is rejected. The Product Owner verified this with a rejected
+push that reported all three rules. Copilot Autofix is disabled.
+
+**Not yet verified:**
+
+- A merge that succeeds under the ruleset. The next regular PR into `develop` verifies it.
+- The `main` triggers and the ruleset on `main`. The next normal release PR into `main` verifies
+  them.
+
+Evidence is in the
+[TASK-064 record](../tasks/064-automated-quality-and-security-gates-revised.md#1017-phase-b-commissioning-product-owner-confirmation-2026-12-16).
 
 ## Conventions
 
