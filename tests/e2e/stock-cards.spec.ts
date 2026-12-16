@@ -6,7 +6,8 @@ import {
 	FRACTIONAL_EQUAL_PRICE_TARGET_STOCK,
 	GAW_L_STOCK,
 	SAP_DE_STOCK,
-	UNKNOWN_STOCK
+	UNKNOWN_STOCK,
+	ZERO_YIELD_STOCK
 } from './fixtures/stocks';
 import {
 	mockAddStock,
@@ -34,6 +35,13 @@ async function mockSingleWatchlist(
 		watchlists: [{ id: watchlistId, name }]
 	});
 	await mockWatchlistView(page, watchlistId, { id: watchlistId, name, stocks, warnings: [] });
+}
+
+function dividendYieldValue(page: Page, symbol: string) {
+	return stockRow(page, symbol)
+		.locator('.card-field')
+		.filter({ hasText: 'Dividend Yield' })
+		.locator('.card-value');
 }
 
 function sortColumnSelect(page: Page) {
@@ -113,6 +121,17 @@ test.describe('Stock Cards: presentation and content', () => {
 		await expect(card).toContainText('3.20%');
 	});
 
+	test('shows positive, confirmed-zero and unavailable Dividend Yield distinctly (TASK-060)', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK, ZERO_YIELD_STOCK, UNKNOWN_STOCK]);
+		await page.goto('/');
+
+		await expect(dividendYieldValue(page, 'SAP.DE')).toHaveText('3.20%');
+		await expect(dividendYieldValue(page, 'ZEROYLD')).toHaveText('0.00%');
+		await expect(dividendYieldValue(page, 'UNKNOWN')).toHaveText('—');
+	});
+
 	test('Target Price input is present and stock-specific', async ({ page }) => {
 		await mockSingleWatchlist(page, [SAP_DE_STOCK, AAPL_STOCK]);
 		await page.goto('/');
@@ -123,6 +142,17 @@ test.describe('Stock Cards: presentation and content', () => {
 
 	test.describe('German locale (TASK-046)', () => {
 		test.use({ locale: 'de-DE' });
+
+		test('Card Dividend Yield shows 0,00 % for a confirmed zero and the placeholder when unavailable (TASK-060)', async ({
+			page
+		}) => {
+			await mockSingleWatchlist(page, [SAP_DE_STOCK, ZERO_YIELD_STOCK, UNKNOWN_STOCK]);
+			await page.goto('/');
+
+			await expect(dividendYieldValue(page, 'SAP.DE')).toHaveText('3,20\u00a0%');
+			await expect(dividendYieldValue(page, 'ZEROYLD')).toHaveText('0,00\u00a0%');
+			await expect(dividendYieldValue(page, 'UNKNOWN')).toHaveText('—');
+		});
 
 		test('Card Price and the Target Price input use the same decimal comma', async ({ page }) => {
 			await mockSingleWatchlist(page, [FRACTIONAL_EQUAL_PRICE_TARGET_STOCK]);
@@ -286,6 +316,20 @@ test.describe('Stock Cards: sorting', () => {
 
 		expect(await symbolTexts(page)).toEqual(['GAW.L', 'AAPL', 'SAP.DE', 'UNKNOWN']);
 		await expect(sortDirectionButton(page)).toHaveAccessibleName('Sort direction: descending');
+	});
+
+	test('sorts Dividend Yield numerically with a confirmed zero first and unavailable last in both directions (TASK-060)', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK, AAPL_STOCK, ZERO_YIELD_STOCK, UNKNOWN_STOCK]);
+		await page.goto('/');
+
+		await sortColumnSelect(page).selectOption({ label: 'Dividend Yield' });
+		expect(await symbolTexts(page)).toEqual(['ZEROYLD', 'AAPL', 'SAP.DE', 'UNKNOWN']);
+
+		await sortDirectionButton(page).click();
+		await expect(sortDirectionButton(page)).toHaveAccessibleName('Sort direction: descending');
+		expect(await symbolTexts(page)).toEqual(['SAP.DE', 'AAPL', 'ZEROYLD', 'UNKNOWN']);
 	});
 
 	test('sorts Distance to Target numerically, including negative, and keeps missing values last', async ({

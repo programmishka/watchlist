@@ -197,6 +197,26 @@ describe('sortWatchlistStocks', () => {
 	});
 });
 
+describe('sortWatchlistStocks — dividend yield availability (TASK-060)', () => {
+	const stocks = [
+		stock({ symbol: 'NONE1', dividendYield: undefined }),
+		stock({ symbol: 'HIGH', dividendYield: 0.04 }),
+		stock({ symbol: 'ZERO', dividendYield: 0 }),
+		stock({ symbol: 'NONE2', dividendYield: undefined }),
+		stock({ symbol: 'LOW', dividendYield: 0.01 })
+	];
+
+	it('sorts available yields numerically with zero first and unavailable last ascending', () => {
+		const sorted = sortWatchlistStocks(stocks, { column: 'dividendYield', direction: 'asc' });
+		expect(sorted.map((s) => s.symbol)).toEqual(['ZERO', 'LOW', 'HIGH', 'NONE1', 'NONE2']);
+	});
+
+	it('keeps unavailable yields last descending, in stable original order', () => {
+		const sorted = sortWatchlistStocks(stocks, { column: 'dividendYield', direction: 'desc' });
+		expect(sorted.map((s) => s.symbol)).toEqual(['HIGH', 'LOW', 'ZERO', 'NONE1', 'NONE2']);
+	});
+});
+
 describe('toggleWatchlistSort', () => {
 	it('starts ascending when no sort is active', () => {
 		expect(toggleWatchlistSort(undefined, 'price')).toEqual({ column: 'price', direction: 'asc' });

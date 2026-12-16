@@ -53,13 +53,26 @@ function createDefaultClient(): YahooQuoteClient {
 	return new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 }
 
+/**
+ * Yahoo documents `trailingAnnualDividendRate` only as the "Trailing 12-month
+ * annual dividend rate" and does not say whether `0` means "no dividend" or
+ * "no data". TASK-002 observed `0` for `RELIANCE.NS`, which has a real
+ * dividend history (alongside a missing `marketCap`). An explicit `0` is
+ * therefore not reliable evidence of a zero dividend and is reported as
+ * unavailable (TASK-060); `-0` is covered too. Invalid values (negative,
+ * non-finite) are passed through for the domain function to reject.
+ */
+function mapAnnualDividend(rate: number | undefined): number | undefined {
+	return rate === 0 ? undefined : rate;
+}
+
 function mapYahooQuote(quote: YahooQuoteFields): StockMarketData {
 	return {
 		symbol: quote.symbol,
 		name: quote.longName,
 		price: quote.regularMarketPrice,
 		currency: quote.currency,
-		annualDividend: quote.trailingAnnualDividendRate,
+		annualDividend: mapAnnualDividend(quote.trailingAnnualDividendRate),
 		marketCap: quote.marketCap
 	};
 }

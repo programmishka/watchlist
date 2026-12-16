@@ -1,6 +1,6 @@
 # TASK-060 – Dividend Yield Availability Semantics
 
-**Status:** Ready  
+**Status:** Done (local technical completion; GitHub CI and Product Owner acceptance pending)  
 **Dependencies:** TASK-064 commissioning; existing Valuation architecture  
 **Suggested branch:** `fix/060-dividend-yield-availability`
 
@@ -96,3 +96,15 @@ Do not create a new architecture document, helper framework or unrelated documen
 No unrelated refactoring, dependency upgrades, provider replacement, CI changes, new scripts, deployment or remote resource changes. Follow the native-first and minimal-complexity principles. Do not stage, commit, push or merge. Work on the Product Owner's designated branch based on current develop; do not create or switch branches without authorization.
 
 Provide a concise completion report listing changed files, the provider evidence for zero versus missing, the chosen API representation, sorting behaviour, local checks, pending CI, assumptions and unresolved issues. Mark Done only for local technical completion when the requirements are satisfied; Product Owner acceptance remains separate. Stop before TASK-061.
+
+## 12. Completion record
+
+**Provider evidence.** yahoo-finance2 4.0.2 types `trailingAnnualDividendRate` as an optional number ("Trailing 12-month annual dividend rate") without defining `0` versus absent. The TASK-002 spike recorded `0` for `RELIANCE.NS` (with `marketCap` missing), conflicting with the company's real dividend history. Absence of the field is also possible. A confirmed zero therefore cannot be established from Yahoo. **Product Owner decision (explicit):** an explicit `0` is mapped to unavailable, only in `YahooFinanceAdapter`; no extra requests, heuristics or fallback calculations. Consequence: non-dividend stocks show `—`; the domain, API, sorting and UI still support a confirmed numeric zero.
+
+**Changes.** `calculateDividendYield` returns `number | undefined` (invalid or missing dividend/price, negative values and non-finite results are unavailable; explicit zero dividend with a valid price is `0`). `WatchlistStock.dividendYield`, `WatchlistStockDto.dividendYield` and the client `WatchlistStock.dividendYield` are optional. API representation: **omitted** when unavailable, the same convention as `distanceToTarget`; zero stays numeric. No endpoint, status code, persistence or migration change: no persisted or cached representation contains dividend yield. Formatting, tooltips and sorting needed no code change (`formatPercentage`/`isDisplayableNumber` and `compareWithMissingLast` already treat `undefined` as unavailable and zero as a value; unavailable sorts last in both directions). No new diagnostics. Documentation: `ARCHITECTURE.md` (§2.2, §5.5, §9, §15), `README.md`, ADR-009 note, `ROADMAP.md`.
+
+**Changed files.** Source: `dividendYield.ts`, `YahooFinanceAdapter.ts`, `WatchlistView.ts`, `watchlistDto.ts`, `watchlistApi.ts`. Tests: `dividendYield.spec.ts`, `YahooFinanceAdapter.spec.ts`, `WatchlistQueryService.spec.ts`, `watchlistDto.spec.ts`, `watchlistSort.spec.ts`, `format.spec.ts`, E2E `watchlist-table`, `stock-cards`, `watchlist-sorting` and `fixtures/stocks.ts`.
+
+**Local verification.** Targeted unit tests (domain, adapter, query service, API, client; 12 and 23 files, all passing), Playwright `watchlist-table`, `stock-cards`, `watchlist-sorting`, `investment-allocation`, `target-price` (170 passed, 86 project-skipped), `npm run check`, `npm run lint`, `npm run build`: all passed. **Pending in GitHub CI:** full unit coverage, storage integration, complete browser suite, dependency checks, build verification, CodeQL.
+
+**Assumptions / unresolved.** The Yahoo `0` mapping was the Product Owner's choice; if a reliable zero source is introduced later, only the adapter mapping changes.

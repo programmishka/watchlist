@@ -42,7 +42,7 @@ built.
 - Successful operations leave no trace by design.
 - Logged stock symbols can, in context, indicate a user's investment interests. Platform-level
   request metadata recorded by Cloudflare is outside this allowlist.
-- A missing dividend is not diagnosed (the dividend-yield fallback to `0` is a known limitation).
+- A missing dividend is not diagnosed: it is a normal availability state, shown as `—` (TASK-060; [ARCHITECTURE.md §5.5](../../ARCHITECTURE.md#55-dividend-yield)).
 - Research will use an even stricter allowlist with no exception messages
   ([target design §11](../architecture/research-target-architecture.md#11-security-and-diagnostics-target)).
 

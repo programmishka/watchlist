@@ -25,7 +25,8 @@ export interface WatchlistStock {
 	 * must be displayed distinctly from a real numeric `0`.
 	 */
 	distanceToTarget?: number;
-	dividendYield: number;
+	/** Undefined when unavailable (TASK-060), displayed as `—`; a real `0` is a confirmed zero yield. */
+	dividendYield?: number;
 	marketCapBillionsUsd?: number;
 }
 

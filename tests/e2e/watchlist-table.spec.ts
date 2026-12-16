@@ -7,7 +7,8 @@ import {
 	JPY_LARGE_PRICE_STOCK,
 	MISSING_PRICE_STOCK,
 	SAP_DE_STOCK,
-	UNKNOWN_STOCK
+	UNKNOWN_STOCK,
+	ZERO_YIELD_STOCK
 } from './fixtures/stocks';
 import {
 	mockCalculateInvestmentAllocation,
@@ -177,6 +178,51 @@ test.describe('Watchlist table', () => {
 		await expect(row.getByRole('cell').nth(5)).toHaveText('3.20%');
 	});
 
+	test('shows positive, confirmed-zero and unavailable Dividend Yield distinctly (TASK-060)', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK, ZERO_YIELD_STOCK, UNKNOWN_STOCK]);
+		await page.goto('/');
+
+		const yieldCell = (symbol: string) =>
+			page
+				.getByRole('table')
+				.locator('tbody tr')
+				.filter({ hasText: symbol })
+				.getByRole('cell')
+				.nth(5);
+
+		await expect(yieldCell('SAP.DE')).toHaveText('3.20%');
+		await expect(yieldCell('SAP.DE')).toHaveAttribute('title', '3.20%');
+		await expect(yieldCell('ZEROYLD')).toHaveText('0.00%');
+		await expect(yieldCell('ZEROYLD')).toHaveAttribute('title', '0.00%');
+		await expect(yieldCell('UNKNOWN')).toHaveText('—');
+		await expect(yieldCell('UNKNOWN')).not.toHaveAttribute('title');
+	});
+
+	test.describe('German locale (TASK-060)', () => {
+		test.use({ locale: 'de-DE' });
+
+		test('formats a confirmed zero as 0,00 % and an unavailable yield as the placeholder', async ({
+			page
+		}) => {
+			await mockSingleWatchlist(page, [SAP_DE_STOCK, ZERO_YIELD_STOCK, UNKNOWN_STOCK]);
+			await page.goto('/');
+
+			const yieldCell = (symbol: string) =>
+				page
+					.getByRole('table')
+					.locator('tbody tr')
+					.filter({ hasText: symbol })
+					.getByRole('cell')
+					.nth(5);
+
+			await expect(yieldCell('SAP.DE')).toHaveText('3,20\u00a0%');
+			await expect(yieldCell('ZEROYLD')).toHaveText('0,00\u00a0%');
+			await expect(yieldCell('UNKNOWN')).toHaveText('—');
+		});
+	});
+
 	test('applies favorable presentation and an explicit sign to a negative Distance to Target', async ({
 		page
 	}) => {
@@ -323,7 +369,7 @@ test.describe('Watchlist table', () => {
 			await expect(distanceCell).toHaveAttribute('title', '-4.60%');
 		});
 
-		test('missing values have no misleading title, while a real zero keeps its title (not missing)', async ({
+		test('missing values have no misleading title, while a real zero Distance keeps its title (not missing)', async ({
 			page
 		}) => {
 			await mockSingleWatchlist(page, [UNKNOWN_STOCK]);
@@ -332,7 +378,7 @@ test.describe('Watchlist table', () => {
 			const row = page.getByRole('table').locator('tbody tr').filter({ hasText: 'UNKNOWN' });
 			await expect(row.getByRole('cell').nth(2)).not.toHaveAttribute('title'); // market cap
 			await expect(row.getByRole('cell').nth(3)).not.toHaveAttribute('title'); // price
-			await expect(row.getByRole('cell').nth(5)).toHaveAttribute('title', '0.00%'); // dividend yield: real 0
+			await expect(row.getByRole('cell').nth(5)).not.toHaveAttribute('title'); // dividend yield: unavailable (TASK-060)
 			await expect(distanceValue(page, 'UNKNOWN')).not.toHaveAttribute('title'); // distance: unavailable
 		});
 

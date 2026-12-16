@@ -16,7 +16,8 @@ export interface WatchlistStock {
 	 * current price exactly equals Target Price.
 	 */
 	distanceToTarget?: number;
-	dividendYield: number;
+	/** Undefined when unavailable (TASK-060) — never a fabricated `0`. A real `0` is a confirmed zero yield. */
+	dividendYield?: number;
 	marketCapBillionsUsd?: number;
 }
 

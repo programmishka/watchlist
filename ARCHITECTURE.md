@@ -114,9 +114,8 @@ or passwords, and automated end-to-end testing against production infrastructure
 In order of precedence when they conflict:
 
 1. **Correctness of financial results.** A wrong allocation is worse than an unavailable one.
-   Missing price, market cap, Target Price and Distance to Target are represented as
-   unavailable (`undefined`, shown as `—`) rather than as a number. One known exception
-   remains: an unavailable dividend yield is currently reported as `0`
+   Missing price, market cap, Target Price, Distance to Target and dividend yield are
+   represented as unavailable (`undefined`, shown as `—`) rather than as a number
    ([§5.5](#55-dividend-yield)).
 2. **Security and isolation.** No request can read or change another user's data.
 3. **Maintainability.** Clear boundaries, small modules, pure functions and extensive tests.
@@ -327,12 +326,28 @@ a fixed unit relationship, not an exchange-rate conversion, and it is the **only
 dividend-normalization rule. Symbol-specific and other currency corrections from the
 previous application were intentionally not carried over without current evidence.
 
-A missing, negative or non-finite dividend, or a missing or non-positive price, gives a
-yield of `0`. This is the one place where unavailable input becomes a number: `dividendYield`
-is always numeric in the API, is displayed as `0.00%` rather than `—`, and a missing dividend
-is not reported by the diagnostics. A missing yield therefore cannot be told apart from a
-genuine zero yield. This is a known limitation, not an intended product rule; it is planned
-for review as proposed TASK-060 ([roadmap](docs/ROADMAP.md), [§15.4](#154-known-limitations)).
+**Availability is explicit.** A yield exists only when the dividend is present, finite and not
+negative, the price is present, finite and strictly positive, and the result is finite and not
+negative. Otherwise `calculateDividendYield` returns `undefined`: the API omits the field, the
+client model leaves it `undefined`, and the UI shows `—` without a tooltip. Invalid inputs are
+rejected, never clamped. The value is never replaced by `0`.
+
+**Zero is a real value.** An explicit zero dividend with a valid price gives a numeric `0`,
+which is kept through composition, JSON and the client model, is sorted as a number and is
+displayed as `0.00%` (`0,00 %` in de-DE). Unavailable yields sort after available ones in both
+directions.
+
+**Provider ambiguity.** Yahoo documents `trailingAnnualDividendRate` only as the "Trailing
+12-month annual dividend rate" and does not say whether `0` means "no dividend" or "no data".
+The TASK-002 spike observed `0` for `RELIANCE.NS` (together with a missing `marketCap`), which
+conflicts with that company's real dividend history ([spike](docs/spikes/002-yahoo-finance.md)).
+`YahooFinanceAdapter` therefore reports an explicit `0` as an unavailable dividend
+(`annualDividend: undefined`), and only there; no further request, heuristic or fallback
+calculation is used. As a consequence a Yahoo-sourced yield is never a confirmed zero today,
+and stocks that genuinely pay no dividend also show `—`. The domain, API, sorting and UI still
+distinguish a confirmed zero, should a reliable source provide one. A missing dividend is a
+normal availability state and is not diagnosed ([ADR-009](docs/decisions/ADR-009-anomaly-only-diagnostics.md)).
+No persisted or cached representation contains the dividend yield, so no migration applies.
 
 ### 5.6 Market capitalization in billions of USD
 
@@ -933,8 +948,8 @@ diagnostic.
 
 | Situation | Effect |
 | --- | --- |
-| A symbol has no quote | The row stays, with `—` for name, price, currency, market cap and distance, and `0.00%` for dividend yield ([§5.5](#55-dividend-yield)); other rows are unaffected. |
-| A quote lacks price, currency or market cap | The affected values (and distance or market cap derived from them) are `undefined`; a missing dividend or price yields a dividend yield of `0`. |
+| A symbol has no quote | The row stays, with `—` for name, price, currency, market cap, distance and dividend yield ([§5.5](#55-dividend-yield)); other rows are unaffected. |
+| A quote lacks price, currency or market cap | The affected values (and distance or market cap derived from them) are `undefined`; a missing, zero (see [§5.5](#55-dividend-yield)) or invalid dividend, or a missing price, makes the dividend yield `undefined`. |
 | FX provider fails globally | The Watchlist still loads; USD market caps are still computed; non-USD market caps become `undefined`; the response carries `FX_PROVIDER_UNAVAILABLE`; price, dividend yield, distance and allocation are unaffected. |
 | A single currency has no rate | Only those market caps become `undefined` (no warning). |
 | Yahoo fails globally | Composition, stock admission and allocation fail with `503 MARKET_DATA_UNAVAILABLE`; a Target Price save still succeeds with a warning. |
@@ -1752,7 +1767,7 @@ See [ADR-011](docs/decisions/ADR-011-test-strategy.md) and
 ### 15.2 Reliability and maintainability
 
 - Optional data fails soft: unavailable values are shown as `—` and missing quote fields are
-  diagnosed. The exception is dividend yield, which falls back to `0` and is not diagnosed
+  diagnosed. A missing dividend is a normal availability state and is not diagnosed
   ([§5.5](#55-dividend-yield)).
 - Boundaries (repositories, providers, authentication context, diagnostics) let each
   infrastructure piece be replaced or faked independently.
@@ -1785,7 +1800,7 @@ the first changes if usage grew.
 | No KV backup or point-in-time recovery | Recovery relies on Cloudflare's own durability. |
 | Unofficial market data | Yahoo may change or rate-limit without notice; there is no fallback provider. |
 | No caching | Each composed load of a non-empty Watchlist calls Yahoo, and Frankfurter when non-USD market caps are present. |
-| Dividend yield `0` for missing data | A missing yield cannot be told apart from a genuine zero yield, and it is not diagnosed ([§5.5](#55-dividend-yield)); proposed TASK-060. |
+| No confirmed zero dividend from Yahoo | Yahoo's `trailingAnnualDividendRate` of `0` is treated as unavailable because the provider does not distinguish "no dividend" from "no data"; non-dividend stocks show `—` ([§5.5](#55-dividend-yield)). |
 | Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated; they stay removable because removal matches trimmed symbols exactly. A stored symbol above the 256-byte removal bound, which is not expected but not verified against production data, would be unreachable ([§5.3](#53-equity-symbol-admission)). |
 | Unbounded aggregate user data | Number of Watchlists and retained Target Prices per user ([§15.3](#153-scalability)). |
 | Target Price drafts across a breakpoint | An uncommitted Target Price edit and per-row messages are discarded when Table and Cards swap ([§10.5](#105-responsive-presentation)). |

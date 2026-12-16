@@ -34,44 +34,51 @@ describe('calculateDividendYield', () => {
 		expect(stock).toEqual(snapshot);
 	});
 
-	it('returns 0 for a missing dividend', () => {
-		expect(calculateDividendYield(undefined, 100, 'USD')).toBe(0);
+	it('returns undefined for a missing dividend, never 0', () => {
+		expect(calculateDividendYield(undefined, 100, 'USD')).toBeUndefined();
 	});
 
-	it('returns 0 for a genuine zero dividend', () => {
+	it('returns a numeric 0 for an explicit zero dividend with a valid price', () => {
 		expect(calculateDividendYield(0, 100, 'USD')).toBe(0);
+		expect(calculateDividendYield(0, 18_000, 'GBp')).toBe(0);
 	});
 
-	it('returns 0 for a missing price', () => {
-		expect(calculateDividendYield(5, undefined, 'USD')).toBe(0);
+	it('returns undefined for a missing price', () => {
+		expect(calculateDividendYield(5, undefined, 'USD')).toBeUndefined();
 	});
 
-	it('returns 0 for a zero price', () => {
-		expect(calculateDividendYield(5, 0, 'USD')).toBe(0);
+	it('returns undefined for a zero price', () => {
+		expect(calculateDividendYield(5, 0, 'USD')).toBeUndefined();
+		expect(calculateDividendYield(0, 0, 'USD')).toBeUndefined();
 	});
 
-	it('returns 0 for a negative price', () => {
-		expect(calculateDividendYield(5, -100, 'USD')).toBe(0);
+	it('returns undefined for a negative price', () => {
+		expect(calculateDividendYield(5, -100, 'USD')).toBeUndefined();
 	});
 
-	it('returns 0 for a negative dividend', () => {
-		expect(calculateDividendYield(-5, 100, 'USD')).toBe(0);
-	});
-
-	it.each([
-		['NaN', Number.NaN],
-		['Infinity', Number.POSITIVE_INFINITY],
-		['-Infinity', Number.NEGATIVE_INFINITY]
-	])('returns 0 for a %s price', (_label, price) => {
-		expect(calculateDividendYield(5, price, 'USD')).toBe(0);
+	it('returns undefined for a negative dividend instead of clamping it', () => {
+		expect(calculateDividendYield(-5, 100, 'USD')).toBeUndefined();
 	});
 
 	it.each([
 		['NaN', Number.NaN],
 		['Infinity', Number.POSITIVE_INFINITY],
 		['-Infinity', Number.NEGATIVE_INFINITY]
-	])('returns 0 for a %s dividend', (_label, dividend) => {
-		expect(calculateDividendYield(dividend, 100, 'USD')).toBe(0);
+	])('returns undefined for a %s price', (_label, price) => {
+		expect(calculateDividendYield(5, price, 'USD')).toBeUndefined();
+	});
+
+	it.each([
+		['NaN', Number.NaN],
+		['Infinity', Number.POSITIVE_INFINITY],
+		['-Infinity', Number.NEGATIVE_INFINITY]
+	])('returns undefined for a %s dividend', (_label, dividend) => {
+		expect(calculateDividendYield(dividend, 100, 'USD')).toBeUndefined();
+	});
+
+	it('returns undefined when the calculated result is not finite', () => {
+		expect(calculateDividendYield(Number.MAX_VALUE, Number.MIN_VALUE, 'USD')).toBeUndefined();
+		expect(calculateDividendYield(Number.MAX_VALUE, 1, 'GBp')).toBeUndefined();
 	});
 
 	it('calculates normally when currency is missing', () => {
