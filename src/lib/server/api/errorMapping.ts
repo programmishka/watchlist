@@ -2,11 +2,13 @@ import { json } from '@sveltejs/kit';
 import { InvalidTotalSavingsError } from '../domain/investmentAllocation';
 import { MarketDataProviderError } from '../market-data/MarketDataProvider';
 import { PersistenceError } from '../persistence/PersistenceError';
+import { MAX_TARGET_PRICES_PER_USER } from '../target-price/TargetPriceService';
 import {
 	InvalidSymbolError as InvalidTargetPriceSymbolError,
-	InvalidTargetPriceError
+	InvalidTargetPriceError,
+	TargetPriceLimitReachedError
 } from '../target-price/TargetPriceServiceErrors';
-import { MAX_STOCKS_PER_WATCHLIST } from '../watchlist/WatchlistService';
+import { MAX_STOCKS_PER_WATCHLIST, MAX_WATCHLISTS_PER_USER } from '../watchlist/WatchlistService';
 import {
 	DuplicateSymbolError,
 	InvalidSymbolError as InvalidWatchlistSymbolError,
@@ -14,6 +16,7 @@ import {
 	NoActiveWatchlistError,
 	SymbolNotFoundError,
 	UnknownStockSymbolError,
+	WatchlistLimitReachedError,
 	WatchlistNotFoundError,
 	WatchlistStockLimitReachedError
 } from '../watchlist/WatchlistServiceErrors';
@@ -171,6 +174,20 @@ export function mapErrorToResponse(error: unknown): Response {
 			409,
 			'WATCHLIST_STOCK_LIMIT_REACHED',
 			`This watchlist can contain up to ${MAX_STOCKS_PER_WATCHLIST.toLocaleString('en-US')} stocks.`
+		);
+	}
+	if (error instanceof WatchlistLimitReachedError) {
+		return errorResponse(
+			409,
+			'WATCHLIST_LIMIT_REACHED',
+			`You can have up to ${MAX_WATCHLISTS_PER_USER.toLocaleString('en-US')} watchlists. Existing watchlists can still be edited or deleted.`
+		);
+	}
+	if (error instanceof TargetPriceLimitReachedError) {
+		return errorResponse(
+			409,
+			'TARGET_PRICE_LIMIT_REACHED',
+			`You can store target prices for up to ${MAX_TARGET_PRICES_PER_USER.toLocaleString('en-US')} stocks, including stocks removed from watchlists. Existing target prices can still be changed.`
 		);
 	}
 	if (error instanceof NoActiveWatchlistError) {

@@ -4,7 +4,8 @@ import { MarketDataProviderError } from '../market-data/MarketDataProvider';
 import { PersistenceError } from '../persistence/PersistenceError';
 import {
 	InvalidSymbolError as InvalidTargetPriceSymbolError,
-	InvalidTargetPriceError
+	InvalidTargetPriceError,
+	TargetPriceLimitReachedError
 } from '../target-price/TargetPriceServiceErrors';
 import {
 	DuplicateSymbolError,
@@ -13,6 +14,7 @@ import {
 	NoActiveWatchlistError,
 	SymbolNotFoundError,
 	UnknownStockSymbolError,
+	WatchlistLimitReachedError,
 	WatchlistNotFoundError,
 	WatchlistStockLimitReachedError
 } from '../watchlist/WatchlistServiceErrors';
@@ -48,6 +50,8 @@ describe('mapErrorToResponse', () => {
 		[new SymbolNotFoundError('AAPL', 'wl-1'), 404, 'SYMBOL_NOT_FOUND'],
 		[new DuplicateSymbolError('AAPL', 'wl-1'), 409, 'DUPLICATE_SYMBOL'],
 		[new WatchlistStockLimitReachedError('wl-1'), 409, 'WATCHLIST_STOCK_LIMIT_REACHED'],
+		[new WatchlistLimitReachedError(), 409, 'WATCHLIST_LIMIT_REACHED'],
+		[new TargetPriceLimitReachedError(), 409, 'TARGET_PRICE_LIMIT_REACHED'],
 		[new NoActiveWatchlistError(), 409, 'NO_ACTIVE_WATCHLIST'],
 		[new UnknownStockSymbolError('DOES-NOT-EXIST'), 422, 'UNKNOWN_STOCK_SYMBOL'],
 		[new MarketDataProviderError('outage'), 503, 'MARKET_DATA_UNAVAILABLE'],
@@ -66,6 +70,32 @@ describe('mapErrorToResponse', () => {
 
 		expect(body.error.message).toContain('1,000');
 		expect(body.error.message.toLowerCase()).toContain('stocks');
+	});
+
+	it('names the Watchlist limit and says existing Watchlists can still be edited or deleted (TASK-061)', async () => {
+		const response = mapErrorToResponse(new WatchlistLimitReachedError());
+		const body = (await response.json()) as ApiErrorResponse;
+
+		expect(body).toEqual({
+			error: {
+				code: 'WATCHLIST_LIMIT_REACHED',
+				message:
+					'You can have up to 50 watchlists. Existing watchlists can still be edited or deleted.'
+			}
+		});
+	});
+
+	it('names the Target Price limit without implying that removing a stock frees a slot (TASK-061)', async () => {
+		const response = mapErrorToResponse(new TargetPriceLimitReachedError());
+		const body = (await response.json()) as ApiErrorResponse;
+
+		expect(body).toEqual({
+			error: {
+				code: 'TARGET_PRICE_LIMIT_REACHED',
+				message:
+					'You can store target prices for up to 5,000 stocks, including stocks removed from watchlists. Existing target prices can still be changed.'
+			}
+		});
 	});
 
 	it('gives a generic public message for an oversized request body, not internal details', async () => {

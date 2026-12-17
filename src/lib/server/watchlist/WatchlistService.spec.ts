@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { WatchlistRepository, WatchlistsDocument } from '../persistence/WatchlistRepository';
 import { MAX_WATCHLIST_NAME_LENGTH } from '../../shared/watchlistName';
-import { MAX_STOCKS_PER_WATCHLIST, WatchlistService } from './WatchlistService';
+import {
+	MAX_STOCKS_PER_WATCHLIST,
+	MAX_WATCHLISTS_PER_USER,
+	WatchlistService
+} from './WatchlistService';
 import {
 	DuplicateSymbolError,
 	InvalidSymbolError,
 	InvalidWatchlistNameError,
 	NoActiveWatchlistError,
 	SymbolNotFoundError,
+	WatchlistLimitReachedError,
 	WatchlistNotFoundError,
 	WatchlistStockLimitReachedError
 } from './WatchlistServiceErrors';
@@ -659,5 +664,149 @@ describe('WatchlistService.removeSymbol legacy exact-match semantics', () => {
 			SymbolNotFoundError
 		);
 		expect((await repository.get('user-1')).watchlists[0].symbols).toEqual(['aapl']);
+	});
+});
+
+/** A document with `count` stored Watchlists (`wl-1` … `wl-<count>`); the first is active and holds AAPL. */
+function storedWatchlists(count: number): WatchlistsDocument {
+	return {
+		activeWatchlistId: 'wl-1',
+		watchlists: Array.from({ length: count }, (_, index) => ({
+			id: `wl-${index + 1}`,
+			name: `List ${index + 1}`,
+			symbols: index === 0 ? ['AAPL'] : []
+		}))
+	};
+}
+
+describe('WatchlistService Watchlist capacity (TASK-061)', () => {
+	it('uses the production limit of 50 Watchlists per user', () => {
+		expect(MAX_WATCHLISTS_PER_USER).toBe(50);
+	});
+
+	it('creates a Watchlist below the limit, reaching exactly the limit', async () => {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER - 1));
+		const service = new WatchlistService(repository, () => 'wl-new');
+
+		const result = await service.createWatchlist('user-1', 'Fiftieth');
+
+		expect(result.document.watchlists).toHaveLength(MAX_WATCHLISTS_PER_USER);
+		expect(result.document.activeWatchlistId).toBe('wl-new');
+		expect(repository.saveCalls).toHaveLength(1);
+	});
+
+	it('rejects the next creation after the limit was reached, without a second write', async () => {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER - 1));
+		const service = new WatchlistService(repository, sequentialIdGenerator('new'));
+
+		await service.createWatchlist('user-1', 'Fiftieth');
+		await expect(service.createWatchlist('user-1', 'Fifty-first')).rejects.toThrow(
+			WatchlistLimitReachedError
+		);
+
+		expect(repository.saveCalls).toHaveLength(1);
+		expect((await service.loadWatchlists('user-1')).watchlists).toHaveLength(50);
+	});
+
+	it('rejects a creation at exactly the limit without a write, an ID or a change of the active Watchlist', async () => {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER));
+		let generatedIds = 0;
+		const service = new WatchlistService(repository, () => `wl-generated-${++generatedIds}`);
+
+		await expect(service.createWatchlist('user-1', 'Another')).rejects.toThrow(
+			WatchlistLimitReachedError
+		);
+
+		expect(generatedIds).toBe(0);
+		expect(repository.saveCalls).toHaveLength(0);
+		expect(await service.loadWatchlists('user-1')).toEqual(storedWatchlists(50));
+	});
+
+	it('rejects a creation for a legacy over-limit document and keeps every stored Watchlist readable', async () => {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER + 3));
+		const service = new WatchlistService(repository);
+
+		await expect(service.createWatchlist('user-1', 'Another')).rejects.toThrow(
+			WatchlistLimitReachedError
+		);
+
+		expect(repository.saveCalls).toHaveLength(0);
+		expect((await service.loadWatchlists('user-1')).watchlists).toHaveLength(53);
+	});
+
+	it('rejects a duplicate name at the limit for capacity, because it would still create a new Watchlist', async () => {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER));
+		const service = new WatchlistService(repository);
+
+		await expect(service.createWatchlist('user-1', 'List 1')).rejects.toThrow(
+			WatchlistLimitReachedError
+		);
+		expect(repository.saveCalls).toHaveLength(0);
+	});
+
+	it('keeps name validation ahead of the capacity check', async () => {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER));
+		const service = new WatchlistService(repository);
+
+		await expect(service.createWatchlist('user-1', '   ')).rejects.toThrow(
+			InvalidWatchlistNameError
+		);
+		await expect(
+			service.createWatchlist('user-1', 'x'.repeat(MAX_WATCHLIST_NAME_LENGTH + 1))
+		).rejects.toThrow(InvalidWatchlistNameError);
+		expect(repository.saveCalls).toHaveLength(0);
+	});
+
+	it.each([
+		['exactly at', MAX_WATCHLISTS_PER_USER],
+		['above', MAX_WATCHLISTS_PER_USER + 3]
+	])(
+		'keeps selection, stock addition, stock removal and deletion working %s the limit',
+		async (_, count) => {
+			const repository = new FakeWatchlistRepository();
+			repository.seed('user-1', storedWatchlists(count));
+			const service = new WatchlistService(repository);
+
+			await service.selectActiveWatchlist('user-1', `wl-${count}`);
+			await service.addSymbol('user-1', `wl-${count}`, 'MSFT');
+			await service.removeSymbol('user-1', 'wl-1', 'AAPL');
+			const afterDelete = await service.deleteActiveWatchlist('user-1');
+
+			expect(afterDelete.watchlists).toHaveLength(count - 1);
+			expect(afterDelete.watchlists[0].symbols).toEqual([]);
+			expect(afterDelete.activeWatchlistId).toBe(`wl-${count - 1}`);
+			expect(repository.saveCalls).toHaveLength(4);
+		}
+	);
+
+	it('admits a new Watchlist again once a deletion brings the count below the limit', async () => {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER));
+		const service = new WatchlistService(repository, () => 'wl-new');
+
+		await service.deleteActiveWatchlist('user-1');
+		const result = await service.createWatchlist('user-1', 'Replacement');
+
+		expect(result.document.watchlists).toHaveLength(MAX_WATCHLISTS_PER_USER);
+	});
+
+	it('applies the limit per authenticated user', async () => {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER));
+		const service = new WatchlistService(repository, () => 'wl-other');
+
+		await expect(service.createWatchlist('user-1', 'Another')).rejects.toThrow(
+			WatchlistLimitReachedError
+		);
+		const result = await service.createWatchlist('user-2', 'First');
+
+		expect(result.document.watchlists).toHaveLength(1);
+		expect((await service.loadWatchlists('user-1')).watchlists).toHaveLength(50);
 	});
 });

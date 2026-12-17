@@ -17,3 +17,15 @@ export class InvalidTargetPriceError extends Error {
 		this.name = 'InvalidTargetPriceError';
 	}
 }
+
+/**
+ * Thrown when saving a Target Price for a symbol without a stored entry while
+ * the user already has `MAX_TARGET_PRICES_PER_USER` or more entries (TASK-061).
+ * Updating an existing entry is never rejected for capacity.
+ */
+export class TargetPriceLimitReachedError extends Error {
+	constructor() {
+		super('The user has reached the maximum number of retained Target Prices.');
+		this.name = 'TargetPriceLimitReachedError';
+	}
+}

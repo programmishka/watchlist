@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiErrorResponse } from '#lib/server/api/ApiError.js';
 import { MAX_JSON_REQUEST_BODY_BYTES } from '#lib/server/api/requestBody.js';
+import { MAX_TARGET_PRICES_PER_USER } from '#lib/server/target-price/TargetPriceService.js';
+import { MAX_WATCHLISTS_PER_USER } from '#lib/server/watchlist/WatchlistService.js';
 import { withEnv } from 'cloudflare:workers';
 import { DELETE as activeDeleteRoute, PUT as activePutRoute } from './watchlists/active/+server';
 import { GET as watchlistGetRoute } from './watchlists/[watchlistId]/+server';
@@ -398,6 +400,178 @@ describe('API route ownership (real +server.ts handlers, fake KV, no network)', 
 		const persisted = await kv.get('user:user-1:watchlists');
 		expect(persisted).not.toBeNull();
 		expect(await kv.get('user:user-2:watchlists')).toBeNull();
+	});
+});
+
+describe('Valuation capacity admission (TASK-061, real +server.ts handlers, fake KV, no network)', () => {
+	const locals = { user: { id: 'user-1' } };
+
+	class CountingKv extends FakeKv {
+		puts = 0;
+		override async put(key: string, value: string): Promise<void> {
+			this.puts++;
+			await super.put(key, value);
+		}
+	}
+
+	function watchlistsDocument(count: number) {
+		return {
+			activeWatchlistId: 'wl-1',
+			watchlists: Array.from({ length: count }, (_, index) => ({
+				id: `wl-${index + 1}`,
+				name: `List ${index + 1}`,
+				symbols: []
+			}))
+		};
+	}
+
+	function targetPricesDocument(count: number) {
+		return Object.fromEntries(Array.from({ length: count }, (_, index) => [`S${index + 1}`, 10]));
+	}
+
+	async function seededKv(key: string, value: unknown): Promise<CountingKv> {
+		const kv = new CountingKv();
+		await kv.put(key, JSON.stringify(value));
+		kv.puts = 0;
+		return kv;
+	}
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it.each([
+		['exactly at', MAX_WATCHLISTS_PER_USER],
+		['above', MAX_WATCHLISTS_PER_USER + 2]
+	])(
+		'POST /api/watchlists %s the limit returns 409 WATCHLIST_LIMIT_REACHED without a write',
+		async (_label, count) => {
+			const kv = await seededKv('user:user-1:watchlists', watchlistsDocument(count));
+			const before = await kv.get('user:user-1:watchlists');
+
+			const response = await watchlistsPost(
+				unauthenticatedEvent({
+					locals,
+					platform: { env: { WATCHLIST_KV: kv } },
+					request: jsonRequest({ name: 'Another' })
+				})
+			);
+
+			await expectApiError(response, 409, 'WATCHLIST_LIMIT_REACHED');
+			expect(kv.puts).toBe(0);
+			expect(await kv.get('user:user-1:watchlists')).toBe(before);
+		}
+	);
+
+	it('POST /api/watchlists keeps name validation (400) ahead of capacity (409)', async () => {
+		const kv = await seededKv(
+			'user:user-1:watchlists',
+			watchlistsDocument(MAX_WATCHLISTS_PER_USER)
+		);
+
+		const response = await watchlistsPost(
+			unauthenticatedEvent({
+				locals,
+				platform: { env: { WATCHLIST_KV: kv } },
+				request: jsonRequest({ name: '   ' })
+			})
+		);
+
+		await expectApiError(response, 400, 'INVALID_WATCHLIST_NAME');
+		expect(kv.puts).toBe(0);
+	});
+
+	it('GET /api/watchlists returns every Watchlist of a legacy over-limit document', async () => {
+		const kv = await seededKv(
+			'user:user-1:watchlists',
+			watchlistsDocument(MAX_WATCHLISTS_PER_USER + 2)
+		);
+
+		const response = await watchlistsGet(
+			unauthenticatedEvent({ locals, platform: { env: { WATCHLIST_KV: kv } } })
+		);
+		const body = (await response.json()) as { watchlists: unknown[] };
+
+		expect(response.status).toBe(200);
+		expect(body.watchlists).toHaveLength(MAX_WATCHLISTS_PER_USER + 2);
+	});
+
+	it('DELETE /api/watchlists/active still deletes at the limit', async () => {
+		const kv = await seededKv(
+			'user:user-1:watchlists',
+			watchlistsDocument(MAX_WATCHLISTS_PER_USER)
+		);
+
+		const response = await activeDelete(
+			unauthenticatedEvent({ locals, platform: { env: { WATCHLIST_KV: kv } } })
+		);
+		const body = (await response.json()) as { watchlists: unknown[] };
+
+		expect(response.status).toBe(200);
+		expect(body.watchlists).toHaveLength(MAX_WATCHLISTS_PER_USER - 1);
+	});
+
+	it('PUT /api/target-prices/[symbol] for a new symbol at the limit returns 409 TARGET_PRICE_LIMIT_REACHED without a write or provider request', async () => {
+		const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network'));
+		const kv = await seededKv(
+			'user:user-1:target-prices',
+			targetPricesDocument(MAX_TARGET_PRICES_PER_USER)
+		);
+		const before = await kv.get('user:user-1:target-prices');
+
+		const response = await targetPricePut(
+			unauthenticatedEvent({
+				locals,
+				params: { symbol: 'AAPL' },
+				platform: { env: { WATCHLIST_KV: kv } },
+				request: jsonRequest({ targetPrice: 100 })
+			})
+		);
+
+		await expectApiError(response, 409, 'TARGET_PRICE_LIMIT_REACHED');
+		expect(kv.puts).toBe(0);
+		expect(await kv.get('user:user-1:target-prices')).toBe(before);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it('PUT /api/target-prices/[symbol] keeps symbol and value validation (400) ahead of capacity (409)', async () => {
+		const kv = await seededKv(
+			'user:user-1:target-prices',
+			targetPricesDocument(MAX_TARGET_PRICES_PER_USER)
+		);
+		const call = (symbol: string, targetPrice: number) =>
+			targetPricePut(
+				unauthenticatedEvent({
+					locals,
+					params: { symbol },
+					platform: { env: { WATCHLIST_KV: kv } },
+					request: jsonRequest({ targetPrice })
+				})
+			);
+
+		await expectApiError(await call('SAP..DE', 100), 400, 'INVALID_SYMBOL');
+		await expectApiError(await call('AAPL', 0), 400, 'INVALID_TARGET_PRICE');
+		expect(kv.puts).toBe(0);
+	});
+
+	it('applies both limits per authenticated user', async () => {
+		const kv = await seededKv(
+			'user:user-1:watchlists',
+			watchlistsDocument(MAX_WATCHLISTS_PER_USER)
+		);
+
+		const response = await watchlistsPost(
+			unauthenticatedEvent({
+				locals: { user: { id: 'user-2' } },
+				platform: { env: { WATCHLIST_KV: kv } },
+				request: jsonRequest({ name: 'First' })
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(JSON.parse((await kv.get('user:user-1:watchlists')) as string).watchlists).toHaveLength(
+			MAX_WATCHLISTS_PER_USER
+		);
 	});
 });
 

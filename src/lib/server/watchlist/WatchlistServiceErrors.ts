@@ -70,3 +70,15 @@ export class WatchlistStockLimitReachedError extends Error {
 		this.name = 'WatchlistStockLimitReachedError';
 	}
 }
+
+/**
+ * Thrown when the user already owns `MAX_WATCHLISTS_PER_USER` or more
+ * Watchlists (TASK-061). Only creation is rejected; existing Watchlists stay
+ * selectable, editable and deletable.
+ */
+export class WatchlistLimitReachedError extends Error {
+	constructor() {
+		super('The user has reached the maximum number of Watchlists.');
+		this.name = 'WatchlistLimitReachedError';
+	}
+}

@@ -10,6 +10,7 @@ import {
 	InvalidWatchlistNameError,
 	NoActiveWatchlistError,
 	SymbolNotFoundError,
+	WatchlistLimitReachedError,
 	WatchlistNotFoundError,
 	WatchlistStockLimitReachedError
 } from './WatchlistServiceErrors';
@@ -25,6 +26,17 @@ export interface CreateWatchlistResult {
  * rendering workload for a single Watchlist.
  */
 export const MAX_STOCKS_PER_WATCHLIST = 1_000;
+
+/**
+ * Maximum number of Watchlists a user may own (TASK-061). Counts every stored
+ * Watchlist in the user's document. A best-effort admission check, not an
+ * atomic quota: KV has no compare-and-swap (ADR-004), so the decision can rest
+ * on a stale read and a concurrent creation can be lost. Each write stores the
+ * snapshot it read plus one Watchlist, so it never exceeds the limit unless the
+ * document already did. Legacy documents above the limit stay readable,
+ * selectable and deletable; only further creation is rejected.
+ */
+export const MAX_WATCHLISTS_PER_USER = 50;
 
 /** Isolated for deterministic testing; defaults to a platform-standard UUID. */
 export type WatchlistIdGenerator = () => string;
@@ -61,6 +73,10 @@ export class WatchlistService {
 		}
 
 		const document = await this.repository.get(userId);
+		if (document.watchlists.length >= MAX_WATCHLISTS_PER_USER) {
+			throw new WatchlistLimitReachedError();
+		}
+
 		const watchlist: Watchlist = {
 			id: this.generateWatchlistId(),
 			name: trimmedName,

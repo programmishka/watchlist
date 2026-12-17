@@ -55,11 +55,11 @@ not persist allocation results.
 
 ### 1.2 Implemented capabilities
 
-- Multiple named Watchlists per user, with a persisted active Watchlist.
+- Multiple named Watchlists per user (up to 50), with a persisted active Watchlist.
 - Adding stocks by symbol, restricted to equities the market-data provider recognizes;
   removing stocks.
 - One Target Price per user and symbol, shared by every Watchlist and kept when a stock is
-  removed.
+  removed (up to 5,000 retained entries per user).
 - A composed Watchlist view with company name, price, trading currency, dividend yield,
   market capitalization in billions of USD, Target Price and Distance to Target.
 - An on-demand Investment Allocation of a whole-Euro savings amount across the active
@@ -210,8 +210,8 @@ classDiagram
       marketCapBillionsUsd
       distanceToTarget
     }
-    User "1" --> "0..*" Watchlist : owns
-    User "1" --> "0..*" TargetPrice : owns
+    User "1" --> "0..50" Watchlist : owns
+    User "1" --> "0..5000" TargetPrice : owns
     Watchlist ..> WatchlistStock : composed per request
     TargetPrice ..> WatchlistStock : joined by symbol
 ```
@@ -225,7 +225,13 @@ classDiagram
   Watchlists. The user's most recently active Watchlist is persisted alongside the list.
 - **Target Price.** Belongs to **user + symbol**, not to a Watchlist. It is expressed in the
   stock's trading currency, may have any number of decimals and has no history: setting it
-  replaces the previous value. There is no delete operation.
+  replaces the previous value. There is no delete operation. A user can retain at most
+  `MAX_TARGET_PRICES_PER_USER = 5,000` entries, counted as stored keys: a price shared by several
+  Watchlists counts once, and a price kept for a removed stock still counts. At the limit, saving
+  a price for a symbol without a stored entry is rejected (`409 TARGET_PRICE_LIMIT_REACHED`) before
+  any write or quote lookup; changing an existing entry stays possible, also above the limit. With
+  no delete operation, a user at the limit cannot free a slot
+  ([§15.4](#154-known-limitations)).
 - **Market data.** External and transient: name, price, currency, trailing annual dividend
   and market capitalization. It is never persisted.
 - **Derived Watchlist stock.** Composed per request from membership, Target Price, market
@@ -240,6 +246,7 @@ classDiagram
 | Deletion | Deletes only the active Watchlist and its memberships; Target Prices are unaffected. The new active Watchlist is the previous one in order, or the new first one if the first was deleted. Deleting the last Watchlist leaves none active. |
 | Stock removal | Removes only that membership; other Watchlists and the Target Price are unaffected. |
 | Capacity | At most `MAX_STOCKS_PER_WATCHLIST = 1,000` stocks. A full Watchlist rejects additions before any provider call; an over-full legacy Watchlist stays readable and its stocks stay removable. |
+| Watchlists per user | At most `MAX_WATCHLISTS_PER_USER = 50`, counting every stored Watchlist. At or above the limit, creation is rejected (`409 WATCHLIST_LIMIT_REACHED`) after name validation and before any write; selection, stock changes and deletion stay possible, and a legacy document above the limit is returned in full. |
 | Order | Symbol order is insertion order. Composition preserves it; sorting in the UI is presentation only. |
 
 ### 5.3 Equity symbol admission
@@ -506,7 +513,7 @@ src/lib/shared/                     client-safe pure modules (symbol grammar, bo
 | --- | --- |
 | `WatchlistService` | Create, select and delete Watchlists; add and remove symbols in the stored document; enforce name, duplicate and capacity rules. |
 | `AddStockToWatchlistService` | Normalize and validate the symbol, check capacity and duplicates, call `resolveSymbol`, then persist through `WatchlistService`. |
-| `TargetPriceService` | Validate symbol and value; read-modify-write the user's Target Price document. |
+| `TargetPriceService` | Validate symbol and value; read-modify-write the user's Target Price document; enforce the retained-entry capacity for new entries. |
 | `WatchlistQueryService` | Read-only composition of one Watchlist: loads both documents in parallel, batches quotes, batches FX rates for the required currencies only, derives values and emits anomaly diagnostics. |
 | `InvestmentAllocationService` | Uses `WatchlistQueryService` and the pure allocation formulas; associates results with symbols. |
 | `ResearchQueryService` | Research reads: batch summaries for a stored Watchlist membership, authoritative detail, one history page. Depends on `ResearchRepository` and, for membership lookup only, `WatchlistRepository`. |
@@ -692,11 +699,16 @@ Errors use one stable shape that does not depend on internal class names:
 | 400 | `INVALID_REQUEST`, `INVALID_WATCHLIST_NAME`, `INVALID_STOCK_SYMBOL` (stock addition and removal), `INVALID_SYMBOL` (Target Price and Research path), `INVALID_TARGET_PRICE`, `INVALID_TOTAL_SAVINGS`, `INVALID_RESEARCH_REVIEW` (with field reasons), `INVALID_CURSOR` |
 | 401 | `UNAUTHENTICATED` |
 | 404 | `WATCHLIST_NOT_FOUND`, `SYMBOL_NOT_FOUND`, `RESEARCH_REVIEW_NOT_FOUND` |
-| 409 | `DUPLICATE_SYMBOL`, `WATCHLIST_STOCK_LIMIT_REACHED`, `NO_ACTIVE_WATCHLIST`, `RESEARCH_CONFLICT` (with the current version), `RESEARCH_REVIEW_NOT_EDITABLE`, `RESEARCH_RETRY_KEY_REUSED`, `RESEARCH_HISTORY_LIMIT_REACHED`, `RESEARCH_SYMBOL_LIMIT_REACHED`, `STORAGE_BUDGET_EXCEEDED` |
+| 409 | `DUPLICATE_SYMBOL`, `WATCHLIST_STOCK_LIMIT_REACHED`, `WATCHLIST_LIMIT_REACHED`, `TARGET_PRICE_LIMIT_REACHED`, `NO_ACTIVE_WATCHLIST`, `RESEARCH_CONFLICT` (with the current version), `RESEARCH_REVIEW_NOT_EDITABLE`, `RESEARCH_RETRY_KEY_REUSED`, `RESEARCH_HISTORY_LIMIT_REACHED`, `RESEARCH_SYMBOL_LIMIT_REACHED`, `STORAGE_BUDGET_EXCEEDED` |
 | 413 | `PAYLOAD_TOO_LARGE` |
 | 422 | `UNKNOWN_STOCK_SYMBOL` (unknown or not an equity) |
 | 500 | `PERSISTENCE_ERROR`, `INTERNAL_ERROR` |
 | 503 | `MARKET_DATA_UNAVAILABLE` |
+
+The capacity codes carry fixed messages that name the limit, which the UI shows unchanged:
+`WATCHLIST_LIMIT_REACHED` says that existing Watchlists can still be edited or deleted, and
+`TARGET_PRICE_LIMIT_REACHED` says that the count includes stocks removed from Watchlists and that
+existing Target Prices can still be changed.
 
 The error body may carry a narrowly typed `details` object, only for Research: field reasons
 (`INVALID_RESEARCH_REVIEW`) or the requesting user's current version (conflicts). The Research codes are
@@ -775,7 +787,17 @@ user:<userId>:target-prices   { "AAPL": 180, "MSFT": 410.5 }
 - A missing value reads as an empty document.
 - Target Prices are independent of Watchlist membership. Removing a stock or deleting a
   Watchlist never deletes a Target Price, so re-adding a stock restores the user's earlier
-  valuation. Unused Target Prices are never cleaned up automatically.
+  valuation. Unused Target Prices are never cleaned up automatically, and they count toward the
+  retained-entry limit ([§5.1](#51-concepts)).
+- Both documents are bounded by count, not by bytes: at most 50 Watchlists (each with at most
+  1,000 symbols) and 5,000 Target Price entries per user. The largest documents the current
+  admission rules can produce (maximum-length names of six-byte JSON escapes, 20-character
+  symbols, Target Prices with the longest 24-character JSON number) serialize to 1,168,475 bytes
+  (about 1.11 MiB) and 240,001 bytes (about 0.23 MiB). Both stay far below the 25 MiB Workers KV
+  value limit ([Cloudflare KV limits](https://developers.cloudflare.com/kv/platform/limits/));
+  `valuationDocumentSize.spec.ts` measures them through the real repositories. Documents written
+  before the current field bounds were not inspected and are not covered by these figures. The
+  limits need no counter and no extra key.
 - Market data, exchange rates and allocation results are never stored.
 - Repositories are the only code that knows about KV. Callers never build keys.
 
@@ -790,7 +812,14 @@ Workers KV is also eventually consistent across locations. This is accepted beca
 - brief propagation delays are acceptable.
 
 The consequence is that two simultaneous writes to the same document, for example from two
-open browser tabs, can lose one of the updates (the last writer wins). This trade-off must be
+open browser tabs, can lose one of the updates (the last writer wins). For the same reason the
+per-user Watchlist and Target Price limits are **best-effort admission checks, not atomic quotas**:
+the decision uses whatever snapshot the read returned. A stale read can reject a creation although
+a deletion elsewhere already freed room, or admit one whose write then overwrites newer changes,
+so that a concurrently admitted Watchlist or Target Price is silently lost. Because every write
+stores the snapshot it read plus at most one new entry, the application never writes a document
+above a limit unless that document was already above it (legacy data). Nothing repairs or
+truncates such a document. This trade-off must be
 revisited before adding collaborative or strongly consistent workflows. It is also the
 reason the Research feature uses transactional storage instead
 ([§8.3](#83-research-storage-and-api-implemented-not-deployed)). See
@@ -1453,7 +1482,9 @@ sequenceDiagram
     participant Y as Yahoo Finance
     B->>W: PUT /api/target-prices/{symbol} {targetPrice}
     W->>T: setTargetPrice (normalize symbol, validate bound)
-    T->>KV: read-modify-write target-prices document
+    T->>KV: get target-prices document
+    T->>T: new entry at the 5,000 limit? (409, no write, no quote)
+    T->>KV: put updated document
     W->>Y: getQuote(symbol)
     alt quote available
         W-->>B: {symbol, targetPrice, distanceToTarget, warnings: []}
@@ -1559,7 +1590,8 @@ it has been read (but before any provider call or write).
 | Field | Watchlist ID (path or body) | ≤ 64 characters (`400 INVALID_REQUEST`); otherwise unknown IDs return `404` | Before repository access |
 | Identity | Authenticated user ID (`sub`) | Not blank, well-formed Unicode, ≤ 493 UTF-8 bytes ([§7.2](#72-authentication-and-user-identity)) | Authentication, request guard and key construction |
 | Resource | Stocks per Watchlist | ≤ 1,000 | After reading the stored document, before the provider call |
-| Resource | Watchlists per user, retained Target Prices | **Not bounded** by the application ([§15.3](#153-scalability)) | — |
+| Resource | Watchlists per user | ≤ 50 (`MAX_WATCHLISTS_PER_USER`); only creation is rejected; best-effort, not atomic ([§8.2](#82-consistency-and-concurrency)) | After name validation and reading the stored document, before any write |
+| Resource | Retained Target Price entries per user | ≤ 5,000 (`MAX_TARGET_PRICES_PER_USER`); only a new entry is rejected, updates stay possible; best-effort, not atomic | After field validation and reading the stored document, before any write or quote lookup |
 | Resource (Research storage) | Reviews per symbol; researched symbols per user; physical size | ≤ 200; ≤ 1,000; ≤ 500,000,000 bytes after a growing mutation (neutral and reducing corrections exempt) | Inside the mutation transaction ([§8.3](#83-research-storage-and-api-implemented-not-deployed)) |
 | Field (Research storage) | Retry key; history page; history cursor; summary batch | 1–64 characters of `[A-Za-z0-9_-]`; 20 default, 25 maximum; ≤ 256 characters; ≤ 1,000 symbols | Before any storage work |
 | Client-only UX | Company-name filter | ≤ 100 characters; never sent to the server | Browser only; not a security control |
@@ -1586,7 +1618,10 @@ parameter. See
 
 ### 12.3 Known security gaps
 
-- **Aggregate per-user data** (number of Watchlists, retained Target Prices) is unbounded.
+- **Aggregate per-user limits are not atomic.** The Watchlist and Target Price limits rely on a KV
+  read-check-write without compare-and-swap. Concurrent or stale requests from the same user can be
+  admitted or rejected on outdated state and can lose each other's updates
+  ([§8.2](#82-consistency-and-concurrency)); they are admission checks, not strict quotas.
 - **Diagnostics contain stock symbols** ([§13.2](#132-diagnostics)). Together with other
   context, such as request metadata recorded by the platform, symbols can indicate a user's
   investment interests.
@@ -1778,11 +1813,16 @@ See [ADR-011](docs/decisions/ADR-011-test-strategy.md) and
 
 The design targets a handful of users. Every request is stateless apart from KV.
 
-- **Bounded:** stocks per Watchlist (1,000), individual field sizes, request bodies, and the
-  work of one composition or allocation, which covers a single Watchlist.
-- **Not bounded:** the number of Watchlists per user and the number of retained Target Prices
-  (they are never cleaned up). Both live in one KV value per user, so their aggregate size is
-  limited only by KV's value size limit. There is therefore no complete per-user storage cap.
+- **Bounded:** stocks per Watchlist (1,000), Watchlists per user (50), retained Target Prices
+  per user (5,000), individual field sizes, request bodies, and the work of one composition or
+  allocation, which covers a single Watchlist. For data written under the current rules this caps
+  the two Valuation documents at about 1.11 MiB and 0.23 MiB ([§8.1](#81-model)).
+- **Limits of the bounds:** the per-user limits are best-effort, not atomic
+  ([§8.2](#82-consistency-and-concurrency)); legacy documents above a limit or written before the
+  field bounds are kept as they are, so no complete per-user storage cap is claimed for existing
+  data. Account-wide service quotas (on the Workers Free plan, 1 GB of KV storage per account and
+  a daily write allowance) are independent of the per-user limits and are not enforced by the
+  application.
 - **Provider load:** one Yahoo batch request per non-empty composed Watchlist, plus at most one
   Frankfurter request when non-USD market caps are present ([§9.3](#93-partial-failure-semantics)).
   Nothing is cached.
@@ -1802,7 +1842,8 @@ the first changes if usage grew.
 | No caching | Each composed load of a non-empty Watchlist calls Yahoo, and Frankfurter when non-USD market caps are present. |
 | No confirmed zero dividend from Yahoo | Yahoo's `trailingAnnualDividendRate` of `0` is treated as unavailable because the provider does not distinguish "no dividend" from "no data"; non-dividend stocks show `—` ([§5.5](#55-dividend-yield)). |
 | Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated; they stay removable because removal matches trimmed symbols exactly. A stored symbol above the 256-byte removal bound, which is not expected but not verified against production data, would be unreachable ([§5.3](#53-equity-symbol-admission)). |
-| Unbounded aggregate user data | Number of Watchlists and retained Target Prices per user ([§15.3](#153-scalability)). |
+| Best-effort per-user limits | The 50-Watchlist and 5,000-Target-Price limits are admission checks over a KV read without compare-and-swap: stale or concurrent requests can be admitted or rejected on outdated state and lose updates ([§8.2](#82-consistency-and-concurrency)). |
+| No way to free a Target Price slot | Target Prices cannot be deleted, and removing a stock keeps its price, so a user at 5,000 retained entries can change existing prices but never add one for another symbol. A delete or clear operation would be a separate product decision ([§5.1](#51-concepts)). |
 | Target Price drafts across a breakpoint | An uncommitted Target Price edit and per-row messages are discarded when Table and Cards swap ([§10.5](#105-responsive-presentation)). |
 | Two symbol error codes | Stock addition reports `INVALID_STOCK_SYMBOL`; the Target Price path reports `INVALID_SYMBOL`. Both apply the same grammar. |
 | Editable Target Price representability | A stored value below about `1e-18` cannot be shown as plain decimal text within the 20-character input; it falls back to exponent notation and is treated as unchanged on blur. No such value is known to exist. |
