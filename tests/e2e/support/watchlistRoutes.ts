@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import type {
 	InvestmentAllocationResponse,
+	TargetPriceClearResponse,
 	TargetPriceMutationResponse,
 	WatchlistsMetadataResponse,
 	WatchlistView
@@ -204,6 +205,31 @@ export async function mockSetTargetPrice(
 		const { targetPrice } = route.request().postDataJSON() as { targetPrice: number };
 		calls.push({ symbol, targetPrice });
 		const { status, body } = toJsonResponse(handler(symbol, targetPrice), 200);
+		await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+	});
+	return { calls };
+}
+
+/**
+ * Mocks `DELETE /api/target-prices/{symbol}` (TASK-068) and records every requested (decoded)
+ * `symbol`. The handler may return a promise, so a test can hold the response deterministically.
+ */
+export async function mockClearTargetPrice(
+	page: Page,
+	handler: (
+		symbol: string
+	) => TargetPriceClearResponse | JsonResponse | Promise<TargetPriceClearResponse | JsonResponse>
+): Promise<RouteCallRecorder> {
+	const calls: string[] = [];
+	await page.route(/\/api\/target-prices\/[^/]+$/, async (route) => {
+		if (route.request().method() !== 'DELETE') {
+			await route.fallback();
+			return;
+		}
+		const url = new URL(route.request().url());
+		const symbol = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+		calls.push(symbol);
+		const { status, body } = toJsonResponse(await handler(symbol), 200);
 		await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 	});
 	return { calls };

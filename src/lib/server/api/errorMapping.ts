@@ -187,7 +187,7 @@ export function mapErrorToResponse(error: unknown): Response {
 		return errorResponse(
 			409,
 			'TARGET_PRICE_LIMIT_REACHED',
-			`You can store target prices for up to ${MAX_TARGET_PRICES_PER_USER.toLocaleString('en-US')} stocks, including stocks removed from watchlists. Existing target prices can still be changed.`
+			`You can store target prices for up to ${MAX_TARGET_PRICES_PER_USER.toLocaleString('en-US')} stocks, including stocks removed from watchlists. Existing target prices can still be changed, or cleared to free up space.`
 		);
 	}
 	if (error instanceof NoActiveWatchlistError) {

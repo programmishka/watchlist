@@ -45,6 +45,15 @@ export interface TargetPriceMutationResponse {
 	warnings: WatchlistWarning[];
 }
 
+/**
+ * Response shape of `DELETE /api/target-prices/{symbol}` (TASK-068): the PUT
+ * shape without `targetPrice` and `distanceToTarget`, both now unavailable.
+ */
+export interface TargetPriceClearResponse {
+	symbol: string;
+	warnings: WatchlistWarning[];
+}
+
 /** Per-symbol entry of `POST /api/watchlists/{watchlistId}/investment-allocation` (TASK-015), reused as-is by TASK-024. */
 export interface StockAllocationResponse {
 	symbol: string;
@@ -154,6 +163,12 @@ export function setTargetPrice(
 			body: JSON.stringify({ targetPrice })
 		}
 	);
+}
+
+export function clearTargetPrice(symbol: string): Promise<TargetPriceClearResponse> {
+	return requestJson<TargetPriceClearResponse>(`/api/target-prices/${encodeURIComponent(symbol)}`, {
+		method: 'DELETE'
+	});
 }
 
 /**

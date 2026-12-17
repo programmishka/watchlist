@@ -93,7 +93,7 @@ describe('mapErrorToResponse', () => {
 			error: {
 				code: 'TARGET_PRICE_LIMIT_REACHED',
 				message:
-					'You can store target prices for up to 5,000 stocks, including stocks removed from watchlists. Existing target prices can still be changed.'
+					'You can store target prices for up to 5,000 stocks, including stocks removed from watchlists. Existing target prices can still be changed, or cleared to free up space.'
 			}
 		});
 	});

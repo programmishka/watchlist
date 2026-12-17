@@ -19,6 +19,7 @@
 		onSort: (column: WatchlistSortColumn) => void;
 		onRemove: (symbol: string) => void;
 		onSaveTargetPrice: (symbol: string, targetPrice: number) => Promise<TargetPriceSaveResult>;
+		onClearTargetPrice: (symbol: string) => Promise<TargetPriceSaveResult>;
 		researchIndicatorFor: (symbol: string) => ResearchIndicatorState;
 		onOpenResearch: (symbol: string) => void;
 	}
@@ -31,6 +32,7 @@
 		onSort,
 		onRemove,
 		onSaveTargetPrice,
+		onClearTargetPrice,
 		researchIndicatorFor,
 		onOpenResearch
 	}: Props = $props();
@@ -79,6 +81,7 @@
 		{onSort}
 		{onRemove}
 		{onSaveTargetPrice}
+		{onClearTargetPrice}
 		{researchIndicatorFor}
 		{onOpenResearch}
 	/>
@@ -91,6 +94,7 @@
 		{onSort}
 		{onRemove}
 		{onSaveTargetPrice}
+		{onClearTargetPrice}
 		{researchIndicatorFor}
 		{onOpenResearch}
 	/>

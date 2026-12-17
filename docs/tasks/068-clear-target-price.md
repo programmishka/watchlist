@@ -1,6 +1,6 @@
 # TASK-068 — Clear Target Price
 
-**Status:** Ready  
+**Status:** Done  
 **Prerequisites:** TASK-061 accepted; current develop includes the applicable security fixes and operational CI gates.  
 **Next:** TASK-055 — Security and Data Integrity Audit.
 
@@ -84,3 +84,105 @@ No Valuation persistence migration, Research changes, allocation formula changes
 Work on a new feature branch based on current develop. The Product Owner performs all staging, commits, pushes, PR merges and deployments. Do not perform remote actions.
 
 Report changed files and responsibilities, actual API contract, deletion and capacity semantics, test results (local versus pending CI), assumptions, deviations and unresolved limitations. Mark Done only for local technical completion; CI verification and Product Owner acceptance remain separate. Stop before TASK-055.
+
+## 12. Completion record
+
+Local technical completion only. GitHub CI, CodeQL and Product Owner acceptance are pending.
+
+**API contract (additive).** `DELETE /api/target-prices/{symbol}` on the existing resource; no
+request body is read, and a body or query carrying a user ID is ignored. Authentication and the
+identity policy are the existing `requireUserId` boundary (`401 UNAUTHENTICATED`). The path symbol
+uses the same canonical rule as `PUT` (trim, uppercase, grammar, 20 characters;
+`400 INVALID_SYMBOL`), validated in `TargetPriceService` before repository access. Success is
+`200 { "symbol": "<canonical>", "warnings": [] }`: the PUT shape with `targetPrice` and
+`distanceToTarget` omitted, because both are now unavailable. The same `200` is returned when no
+entry existed. A KV failure maps through `mapErrorToResponse` to `500 PERSISTENCE_ERROR` and is
+never reported as success; a missing binding fails closed (`500 INTERNAL_ERROR`). No provider is
+called (verified with a rejecting `fetch` spy), so clearing works while quotes are unavailable
+and for symbols in no Watchlist. `PUT` is unchanged; no error code was added. Same-origin: like
+the existing body-less `DELETE` routes, the method is not a CORS-simple request, and no new
+convention was introduced.
+
+**Deletion and capacity semantics.** `TargetPriceService.clearTargetPrice` reads the user's
+document, returns it unchanged without a write when the canonical key is absent, and otherwise
+saves a copy without that key. The repository contract and the KV key layout are unchanged
+(`get`/`save` were sufficient, so no repository operation was added); clearing the last entry stores
+`{}`, the convention of other emptied documents, which reads like a missing value. No capacity check
+applies to clearing, so it works at or above 5,000 entries and for legacy over-limit documents; a
+new entry is admitted only once the stored count is below the limit (tests at 5,000 and 5,001
+entries, service and real route level). KV remains non-transactional: a concurrent save and clear
+can lose either change (last writer wins); carried into TASK-055 in `docs/ROADMAP.md`.
+
+**Frontend.** `TargetPriceCell` (shared by Table and Cards) gained an `onClear` callback, threaded
+through `WatchlistTable`, `WatchlistCards`, `StockPresentation` and `+page.svelte` to the new
+`WatchlistWorkspace.clearTargetPrice` → `clearTargetPriceForActiveStock` (shell) →
+`clearTargetPrice` (API client). Emptying a committed value and committing (Enter or blur) clears;
+whitespace-only text counts as empty, consistent with `parseTargetPriceInput`, which trims.
+Escape restores the committed value and drops the error without a request (this applies to any
+draft, not only an emptied one). An initially empty field, invalid non-empty text and `0` keep
+their previous behaviour. Save and clear share one lifecycle (`submit` in the cell, guarded by
+`saving` and the disabled input; `targetPriceMutationBusy` in the workspace, which disables all
+other controls through `managementBusy`). On success only the confirmed row's Target Price and
+distance become `undefined` and the allocation is discarded; on failure the view and allocation are
+untouched and the cell keeps the empty draft with the server message, so leaving the field again
+retries. While a value is committed, a visually hidden description (`.sr-only`, referenced by
+`aria-describedby`) reads *"To clear the target price, delete the value and press Enter."*; it adds
+no width (the 1120 px layout measurements in `research-layout.spec.ts` still pass). Formatting,
+precision, `maxlength`, labels and busy/error handling are unchanged.
+
+**Tests added or changed.** `TargetPriceService.spec.ts` (clear: one entry, canonicalization,
+absent no-op, repeat, invalid symbols, legacy key, isolation, read/write failure, capacity release
+at the limit and for a legacy over-limit document; and through the real KV repository: stored
+bytes, other users, `{}` document, no write for absent entries, `PersistenceError`, legacy
+over-limit document), `targetPriceRoute.spec.ts` (handler response, idempotence, invalid symbol,
+failure propagation), `routeWiring.spec.ts` (real `DELETE` handler: added to the 401 and
+invalid-identity matrices; response, idempotence, no provider request, symbol in no Watchlist,
+400 cases, client-supplied `userId` ignored, `500 PERSISTENCE_ERROR`, missing binding, capacity
+release at 5,000 and 5,001 entries, unchanged `PUT` validation for `0`/negative),
+`watchlistApi.spec.ts`, `watchlistShell.spec.ts`, `watchlistWorkspace.spec.ts` (authoritative
+result, allocation invalidation only on success, failure preserving state, retry, busy blocking
+of transitions and other mutations, late response scoped to the confirmed symbol, other Watchlist
+loaded from server state), and the fake APIs in `researchWorkspace.spec.ts`. E2E
+(`target-price.spec.ts`, both projects, so Table on desktop and Cards on mobile): Enter and blur
+clears with exact `DELETE` and `PUT` counts and no second mutation after Enter, whitespace-only,
+Escape, initially empty no-op, invalid text and zero, failed clear and retry with the allocation
+kept, allocation discarded and recalculated, pending clear blocking a Watchlist switch and the other
+Watchlist (desktop only, as both tabs must be visible), German-locale formatting after a clear.
+Requests are synchronized by `waitForResponse` and a held route promise, without sleeps,
+timeouts or retries. The former test *"clearing an existing target price sends no request and
+shows validation feedback"* was removed because this task deliberately replaces that behaviour.
+
+**Local verification (executed).** `npx vitest run src/lib/server src/lib/client src/routes`:
+62 files, 1,587 tests passed. Playwright: `target-price.spec.ts` 64 passed, 6 skipped
+(project-specific guards); `responsive-layout`, `research-layout`, `stock-cards`,
+`watchlist-table`, `investment-allocation`, `ui-polish` 134 passed, 82 skipped; `research-drawer`,
+`watchlist-sorting`, `watchlist-filtering`, `research-indicators` 113 passed, 27 skipped.
+`npm run check`, `npm run lint` and `npm run build` passed. No failure occurred. Storage
+integration tests were not run: no integration boundary changed (the KV repository and the
+Research storage are untouched). **Pending in GitHub CI:** the complete unit suite with coverage,
+storage integration, the full E2E suite, build verification, dependency audit and review, CodeQL.
+
+**Documentation.** `ARCHITECTURE.md` (§1.2, §5.1, §6.4, §7.3, §8.1, §8.2, §10.4, §11.3, §12.2,
+§15.4) updated in place; ADR-008 consequence updated; `README.md` feature line; `docs/ROADMAP.md`:
+the TASK-061 Target Price deletion decision recorded as decided and implemented, TASK-068 added
+before TASK-055, its concurrency input carried to TASK-055 and to *Valuation Persistence
+Consistency*, and TASK-061 recorded as accepted, as stated in this specification's prerequisites.
+
+**Assumptions and deviations.** No repository operation was added (existing `get`/`save` suffice;
+§4 asks for one "where necessary"). At the Product Owner's request after the first completion
+report, the `TARGET_PRICE_LIMIT_REACHED` message now ends *"… including stocks removed from
+watchlists. Existing target prices can still be changed, or cleared to free up space."* (code and
+status unchanged; previously *"… Existing target prices can still be changed."*). The task asked for a new feature branch from current
+`develop`; the work was done on the existing branch `feature/068-Clear-Target-Price`, created by
+the Product Owner, whose base is the TASK-061 merge on `develop`.
+
+**Unresolved limitations (Product Owner review).** (1) No retained-price management view or bulk
+deletion: a price kept for a removed stock is clearable in the UI only after re-adding the stock,
+which requires that the symbol still passes equity admission; otherwise only through the API.
+(2) Legacy non-canonical keys (for example lowercase ones stored before TASK-038) cannot be
+addressed, because the path symbol is canonicalized; changing that would change the symbol policy,
+so it was not done. Such a key stays stored and counts toward the limit. A row whose stored symbol
+is itself non-canonical is a related case: clearing from it removes only the canonical entry, if
+one exists, and the row keeps showing its value (the same pre-existing mismatch affects `PUT`).
+Whether any such data exists is unknown; production data was not inspected. (3) KV last-writer-wins
+between concurrent saves and clears (TASK-055).

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	addStock,
 	calculateInvestmentAllocation,
+	clearTargetPrice,
 	createWatchlist,
 	deleteActiveWatchlist,
 	loadWatchlist,
@@ -378,6 +379,42 @@ describe('setTargetPrice', () => {
 			name: 'WatchlistApiError',
 			code: 'INVALID_TARGET_PRICE',
 			status: 400
+		});
+	});
+});
+
+describe('clearTargetPrice (TASK-068)', () => {
+	it('issues a body-less DELETE to /api/target-prices/{symbol} and parses the response', async () => {
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, { symbol: 'SAP.DE', warnings: [] }));
+
+		const result = await clearTargetPrice('SAP.DE');
+
+		expect(fetch).toHaveBeenCalledWith('/api/target-prices/SAP.DE', { method: 'DELETE' });
+		expect(result).toEqual({ symbol: 'SAP.DE', warnings: [] });
+	});
+
+	it('URL-encodes a symbol containing URL-significant characters', async () => {
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, { symbol: 'A/B C', warnings: [] }));
+
+		await clearTargetPrice('A/B C');
+
+		expect(fetch).toHaveBeenCalledWith(`/api/target-prices/${encodeURIComponent('A/B C')}`, {
+			method: 'DELETE'
+		});
+	});
+
+	it('throws a WatchlistApiError with the stable code/message/status on failure', async () => {
+		vi.mocked(fetch).mockResolvedValue(
+			jsonResponse(500, {
+				error: { code: 'PERSISTENCE_ERROR', message: 'The data could not be saved.' }
+			})
+		);
+
+		await expect(clearTargetPrice('AAPL')).rejects.toMatchObject({
+			name: 'WatchlistApiError',
+			code: 'PERSISTENCE_ERROR',
+			message: 'The data could not be saved.',
+			status: 500
 		});
 	});
 });

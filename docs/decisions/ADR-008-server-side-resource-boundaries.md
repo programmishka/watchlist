@@ -57,12 +57,13 @@ forward, not what this API needs.
   KV has no compare-and-swap ([ADR-004](ADR-004-kv-per-user-documents.md)), so a decision can rest
   on a stale read and concurrent updates can be lost. Every write stores the snapshot it read plus
   at most one new entry, so the application never writes a document above a limit unless it already
-  was (legacy data). No counter or extra key exists. Target Prices have no delete operation, so a
-  user at the Target Price limit cannot free a slot (an open product decision).
+  was (legacy data). No counter or extra key exists. Clearing a Target Price
+  (`DELETE /api/target-prices/{symbol}`, TASK-068) removes its entry and frees one slot; it is never
+  limited, so it also works at or above the limit and for legacy over-limit documents.
 - Bodyless requests (`GET`, `DELETE`) read no body, so the 4 KiB limit does not apply to them.
 - Research write endpoints are planned to use their own 8 KiB limit
   ([ADR-016](ADR-016-research-resource-boundaries.md)). All other endpoints stay at 4 KiB.
 
 ## Related
 
-`ARCHITECTURE.md` §12; `docs/security/input-boundary-audit.md`; `docs/tasks/037-*`, `038-*`, `039-*`, `061-*`.
+`ARCHITECTURE.md` §12; `docs/security/input-boundary-audit.md`; `docs/tasks/037-*`, `038-*`, `039-*`, `061-*`, `068-*`.

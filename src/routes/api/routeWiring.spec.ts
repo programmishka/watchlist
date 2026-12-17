@@ -10,7 +10,10 @@ import { DELETE as stockDeleteRoute } from './watchlists/[watchlistId]/stocks/[s
 import { POST as stocksPostRoute } from './watchlists/[watchlistId]/stocks/+server';
 import { GET as watchlistsGetRoute, POST as watchlistsPostRoute } from './watchlists/+server';
 import { POST as investmentAllocationPostRoute } from './watchlists/[watchlistId]/investment-allocation/+server';
-import { PUT as targetPricePutRoute } from './target-prices/[symbol]/+server';
+import {
+	DELETE as targetPriceDeleteRoute,
+	PUT as targetPricePutRoute
+} from './target-prices/[symbol]/+server';
 
 // Adapter-cloudflare 8 provides bindings through `cloudflare:workers`, not `event.platform`
 // (TASK-067). The fixtures keep describing a request's bindings as `platform.env`; each wrapped
@@ -29,6 +32,7 @@ const watchlistsGet = withBindings(watchlistsGetRoute);
 const watchlistsPost = withBindings(watchlistsPostRoute);
 const investmentAllocationPost = withBindings(investmentAllocationPostRoute);
 const targetPricePut = withBindings(targetPricePutRoute);
+const targetPriceDelete = withBindings(targetPriceDeleteRoute);
 
 class FakeKv {
 	private readonly store = new Map<string, string>();
@@ -122,6 +126,10 @@ describe('API route authentication wiring (real +server.ts handlers)', () => {
 						request: jsonRequest({ targetPrice: 100 })
 					})
 				)
+		],
+		[
+			'DELETE /api/target-prices/[symbol]',
+			() => targetPriceDelete(unauthenticatedEvent({ params: { symbol: 'AAPL' } }))
 		],
 		[
 			'POST /api/watchlists/[id]/investment-allocation',
@@ -605,7 +613,8 @@ describe('Invalid authenticated identity (O13, real +server.ts handlers)', () =>
 		['POST /api/watchlists/[id]/stocks', (e) => stocksPost(e)],
 		['DELETE /api/watchlists/[id]/stocks/[symbol]', (e) => stockDelete(e)],
 		['POST /api/watchlists/[id]/investment-allocation', (e) => investmentAllocationPost(e)],
-		['PUT /api/target-prices/[symbol]', (e) => targetPricePut(e)]
+		['PUT /api/target-prices/[symbol]', (e) => targetPricePut(e)],
+		['DELETE /api/target-prices/[symbol]', (e) => targetPriceDelete(e)]
 	];
 
 	for (const [idLabel, id] of INVALID_IDS) {
@@ -770,5 +779,182 @@ describe('Stock removal symbol boundary (O13/TASK-054, real +server.ts handler)'
 
 		expect(response.status).toBe(200);
 		expect(await kv.get('user:user-2:watchlists')).toBe(other);
+	});
+});
+
+describe('DELETE /api/target-prices/[symbol] (TASK-068, real +server.ts handlers, fake KV, no network)', () => {
+	const locals = { user: { id: 'user-1' } };
+	const KEY = 'user:user-1:target-prices';
+
+	class CountingKv extends FakeKv {
+		puts = 0;
+		failPuts = false;
+		override async put(key: string, value: string): Promise<void> {
+			if (this.failPuts) {
+				throw new Error('simulated KV write failure');
+			}
+			this.puts++;
+			await super.put(key, value);
+		}
+	}
+
+	async function seededKv(documents: Record<string, unknown>): Promise<CountingKv> {
+		const kv = new CountingKv();
+		for (const [key, value] of Object.entries(documents)) {
+			await kv.put(key, JSON.stringify(value));
+		}
+		kv.puts = 0;
+		return kv;
+	}
+
+	function targetPricesDocument(count: number) {
+		return Object.fromEntries(Array.from({ length: count }, (_, index) => [`S${index + 1}`, 10]));
+	}
+
+	function clear(symbol: string, kv: unknown, overrides: Record<string, unknown> = {}) {
+		return targetPriceDelete(
+			unauthenticatedEvent({
+				locals,
+				params: { symbol },
+				platform: kv === undefined ? undefined : { env: { WATCHLIST_KV: kv } },
+				request: new Request('https://example.test', { method: 'DELETE' }),
+				...overrides
+			})
+		);
+	}
+
+	function put(symbol: string, targetPrice: number, kv: unknown) {
+		return targetPricePut(
+			unauthenticatedEvent({
+				locals,
+				params: { symbol },
+				platform: { env: { WATCHLIST_KV: kv } },
+				request: jsonRequest({ targetPrice })
+			})
+		);
+	}
+
+	async function storedKeys(kv: FakeKv, key = KEY): Promise<string[]> {
+		return Object.keys(JSON.parse((await kv.get(key)) as string));
+	}
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('removes only the requested entry, returns { symbol, warnings: [] } and makes no provider request', async () => {
+		const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network'));
+		const kv = await seededKv({ [KEY]: { AAPL: 180, MSFT: 410.5 } });
+
+		const response = await clear('aapl', kv);
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ symbol: 'AAPL', warnings: [] });
+		expect(await kv.get(KEY)).toBe('{"MSFT":410.5}');
+		expect(kv.puts).toBe(1);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it('is idempotent: repeating the clear succeeds without another write', async () => {
+		const kv = await seededKv({ [KEY]: { AAPL: 180 } });
+
+		expect((await clear('AAPL', kv)).status).toBe(200);
+		const repeated = await clear('AAPL', kv);
+
+		expect(repeated.status).toBe(200);
+		expect(await repeated.json()).toEqual({ symbol: 'AAPL', warnings: [] });
+		expect(kv.puts).toBe(1);
+		expect(await kv.get(KEY)).toBe('{}');
+	});
+
+	it('clears a price for a symbol that is in no Watchlist', async () => {
+		const kv = await seededKv({
+			[KEY]: { 'SAP.DE': 150 },
+			'user:user-1:watchlists': { watchlists: [] }
+		});
+
+		expect((await clear('SAP.DE', kv)).status).toBe(200);
+		expect(await kv.get(KEY)).toBe('{}');
+	});
+
+	it.each([
+		['syntactically invalid', 'SAP..DE'],
+		['over-length', 'A'.repeat(21)],
+		['whitespace-only', '   ']
+	])('returns 400 INVALID_SYMBOL for a %s symbol without a write', async (_label, symbol) => {
+		const kv = await seededKv({ [KEY]: { AAPL: 180 } });
+
+		await expectApiError(await clear(symbol, kv), 400, 'INVALID_SYMBOL');
+		expect(kv.puts).toBe(0);
+		expect(await kv.get(KEY)).toBe('{"AAPL":180}');
+	});
+
+	it('scopes the clear to the authenticated user, ignoring a client-supplied userId', async () => {
+		const kv = await seededKv({
+			[KEY]: { AAPL: 180 },
+			'user:user-2:target-prices': { AAPL: 250 }
+		});
+
+		const response = await clear('AAPL', kv, {
+			request: new Request('https://example.test/?userId=user-2', {
+				method: 'DELETE',
+				body: JSON.stringify({ userId: 'user-2' })
+			})
+		});
+
+		expect(response.status).toBe(200);
+		expect(await kv.get(KEY)).toBe('{}');
+		expect(await kv.get('user:user-2:target-prices')).toBe('{"AAPL":250}');
+	});
+
+	it('maps a KV write failure to 500 PERSISTENCE_ERROR and keeps the entry', async () => {
+		const kv = await seededKv({ [KEY]: { AAPL: 180 } });
+		kv.failPuts = true;
+
+		await expectApiError(await clear('AAPL', kv), 500, 'PERSISTENCE_ERROR');
+		expect(await kv.get(KEY)).toBe('{"AAPL":180}');
+	});
+
+	it('fails closed with 500 when the KV binding is missing', async () => {
+		await expectApiError(await clear('AAPL', undefined), 500, 'INTERNAL_ERROR');
+	});
+
+	it('releases one slot at the limit: a new entry is rejected before and admitted after the clear', async () => {
+		vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network'));
+		const kv = await seededKv({ [KEY]: targetPricesDocument(MAX_TARGET_PRICES_PER_USER) });
+
+		await expectApiError(await put('AAPL', 100, kv), 409, 'TARGET_PRICE_LIMIT_REACHED');
+		expect((await clear('S1', kv)).status).toBe(200);
+		expect(await storedKeys(kv)).toHaveLength(MAX_TARGET_PRICES_PER_USER - 1);
+
+		// The quote lookup fails (no network), so the save succeeds with a warning.
+		expect((await put('AAPL', 100, kv)).status).toBe(200);
+		const keys = await storedKeys(kv);
+		expect(keys).toHaveLength(MAX_TARGET_PRICES_PER_USER);
+		expect(keys).toContain('AAPL');
+		expect(keys).not.toContain('S1');
+		await expectApiError(await put('MSFT', 100, kv), 409, 'TARGET_PRICE_LIMIT_REACHED');
+	});
+
+	it('clears entries of a legacy over-limit document; a new entry is admitted only below the limit', async () => {
+		vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network'));
+		const kv = await seededKv({ [KEY]: targetPricesDocument(MAX_TARGET_PRICES_PER_USER + 1) });
+
+		expect((await clear('S1', kv)).status).toBe(200);
+		expect(await storedKeys(kv)).toHaveLength(MAX_TARGET_PRICES_PER_USER);
+		await expectApiError(await put('AAPL', 100, kv), 409, 'TARGET_PRICE_LIMIT_REACHED');
+
+		expect((await clear('S2', kv)).status).toBe(200);
+		expect((await put('AAPL', 100, kv)).status).toBe(200);
+		expect(await storedKeys(kv)).toHaveLength(MAX_TARGET_PRICES_PER_USER);
+	});
+
+	it('keeps PUT validation unchanged: zero is INVALID_TARGET_PRICE and never clears', async () => {
+		const kv = await seededKv({ [KEY]: { AAPL: 180 } });
+
+		await expectApiError(await put('AAPL', 0, kv), 400, 'INVALID_TARGET_PRICE');
+		await expectApiError(await put('AAPL', -1, kv), 400, 'INVALID_TARGET_PRICE');
+		expect(kv.puts).toBe(0);
+		expect(await kv.get(KEY)).toBe('{"AAPL":180}');
 	});
 });

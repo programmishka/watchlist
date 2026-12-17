@@ -15,8 +15,8 @@ import {
  * stays possible above the limit. A best-effort admission check, not an atomic
  * quota: KV has no compare-and-swap (ADR-004), so the decision can rest on a
  * stale read and a concurrent save can be lost; each write stores the snapshot
- * it read plus at most one entry. Target Prices have no delete operation, so a
- * slot cannot be freed today.
+ * it read plus at most one entry. Clearing a Target Price (TASK-068) removes
+ * its key and so frees one slot.
  */
 export const MAX_TARGET_PRICES_PER_USER = 5_000;
 
@@ -69,6 +69,30 @@ export class TargetPriceService {
 		}
 
 		const updated: TargetPrices = { ...current, [normalizedSymbol]: targetPrice };
+
+		await this.repository.save(userId, updated);
+		return updated;
+	}
+
+	/**
+	 * Removes the stored entry for the canonical symbol, preserving every other
+	 * entry; nothing (no zero, null or tombstone) replaces it. Clearing an absent
+	 * entry is an idempotent success without a write. No capacity check applies,
+	 * so clearing works at or above `MAX_TARGET_PRICES_PER_USER`, including for
+	 * legacy over-limit documents. Like every Valuation write this is a
+	 * read-modify-write without compare-and-swap (ADR-004): a concurrent save or
+	 * clear can be lost (last writer wins).
+	 */
+	async clearTargetPrice(userId: string, symbol: string): Promise<TargetPrices> {
+		const normalizedSymbol = assertValidSymbol(symbol);
+
+		const current = await this.repository.get(userId);
+		if (!Object.hasOwn(current, normalizedSymbol)) {
+			return current;
+		}
+
+		const updated: TargetPrices = { ...current };
+		delete updated[normalizedSymbol];
 
 		await this.repository.save(userId, updated);
 		return updated;

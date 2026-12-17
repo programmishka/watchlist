@@ -1241,6 +1241,7 @@ describe('independence from Valuation', () => {
 			addStock: vi.fn(),
 			removeStock: vi.fn(),
 			setTargetPrice: vi.fn(),
+			clearTargetPrice: vi.fn(),
 			calculateInvestmentAllocation: vi.fn().mockResolvedValue(allocation)
 		};
 	}
