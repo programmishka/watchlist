@@ -35,6 +35,7 @@ in them point to the [pre-TASK-059 snapshot](architecture/history/architecture-b
 | [`architecture/durable-object-remote-operational-verification.md`](architecture/durable-object-remote-operational-verification.md) | TASK-048b report: CONDITIONAL |
 | [`architecture/frontend-architecture-audit.md`](architecture/frontend-architecture-audit.md) | TASK-041 frontend audit (plan implemented by TASK-042–044) |
 | [`security/input-boundary-audit.md`](security/input-boundary-audit.md) | TASK-037 input-boundary audit (closed by TASK-038/039) |
+| [`architecture/security-and-data-integrity-audit.md`](architecture/security-and-data-integrity-audit.md) | TASK-055 security and data-integrity audit of Valuation and Research: CONDITIONAL, findings, dispositions, evidence ledger |
 | [`spikes/002-yahoo-finance.md`](spikes/002-yahoo-finance.md) | TASK-002 Yahoo Finance and `workerd` compatibility spike |
 | [`development/e2e-reliability-investigation.md`](development/e2e-reliability-investigation.md) | TASK-062 E2E reliability investigation: CONFIRMED CAUSE (mid-test dev-server reloads), run ledger, preview feasibility, retry policy |
 | [`architecture/history/architecture-before-task-059.md`](architecture/history/architecture-before-task-059.md) | Verbatim chronological `ARCHITECTURE.md` before TASK-059 |
