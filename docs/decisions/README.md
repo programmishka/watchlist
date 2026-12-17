@@ -35,7 +35,7 @@ each decision.
 | [ADR-005](ADR-005-provider-abstractions.md) | Application-owned market-data and exchange-rate abstractions | Accepted | Implemented |
 | [ADR-006](ADR-006-server-owned-business-logic.md) | Server-owned business logic with client-safe shared rules | Accepted | Implemented |
 | [ADR-007](ADR-007-equity-only-symbol-admission.md) | Equity-only admission with one canonical symbol grammar | Accepted (supersedes TASK-012 admission) | Implemented |
-| [ADR-008](ADR-008-server-side-resource-boundaries.md) | Explicit server-side input and request-body bounds | Accepted | Implemented |
+| [ADR-008](ADR-008-server-side-resource-boundaries.md) | Explicit server-side input and request-body bounds | Accepted | Implemented (per-user Watchlist and Target Price limits added locally by TASK-061) |
 | [ADR-009](ADR-009-anomaly-only-diagnostics.md) | Anomaly-only structured diagnostics in Workers Logs | Accepted | Implemented |
 | [ADR-010](ADR-010-per-instance-watchlist-workspace.md) | Per-instance reactive `WatchlistWorkspace` | Accepted | Implemented |
 | [ADR-011](ADR-011-test-strategy.md) | Layered test strategy | Accepted | Implemented (Research integration layer added by TASK-049) |

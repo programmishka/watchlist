@@ -190,6 +190,86 @@ test.describe('Watchlist management', () => {
 		await expect(page.getByRole('alert')).toContainText('Unable to create watchlist right now.');
 	});
 
+	test('shows the watchlist limit, keeps state, and still allows deleting and then creating (TASK-061)', async ({
+		page
+	}) => {
+		const limitMessage =
+			'You can have up to 50 watchlists. Existing watchlists can still be edited or deleted.';
+		await mockWatchlistsMetadata(page, {
+			activeWatchlistId: 'wl-2',
+			watchlists: [
+				{ id: 'wl-1', name: 'Main' },
+				{ id: 'wl-2', name: 'Dividend' }
+			]
+		});
+		await mockWatchlistView(page, 'wl-2', {
+			id: 'wl-2',
+			name: 'Dividend',
+			stocks: [SAP_DE_STOCK],
+			warnings: []
+		});
+		await mockWatchlistView(page, 'wl-1', {
+			id: 'wl-1',
+			name: 'Main',
+			stocks: [AAPL_STOCK],
+			warnings: []
+		});
+		let atLimit = true;
+		const createCalls = await mockCreateWatchlist(page, (name) =>
+			atLimit
+				? {
+						status: 409,
+						body: { error: { code: 'WATCHLIST_LIMIT_REACHED', message: limitMessage } }
+					}
+				: {
+						activeWatchlistId: 'wl-3',
+						watchlists: [
+							{ id: 'wl-1', name: 'Main' },
+							{ id: 'wl-3', name }
+						]
+					}
+		);
+		const deleteCalls = await mockDeleteActiveWatchlist(page, {
+			activeWatchlistId: 'wl-1',
+			watchlists: [{ id: 'wl-1', name: 'Main' }]
+		});
+		await mockWatchlistView(page, 'wl-3', { id: 'wl-3', name: 'Tech', stocks: [], warnings: [] });
+
+		await page.goto('/');
+		const input = page.getByLabel('Watchlist name');
+		await input.fill('Tech');
+		const rejected = page.waitForResponse(
+			(response) =>
+				response.url().endsWith('/api/watchlists') &&
+				response.request().method() === 'POST' &&
+				response.status() === 409
+		);
+		await page.getByRole('button', { name: 'Add watchlist' }).click();
+		await rejected;
+
+		await expect(page.getByRole('alert')).toHaveText(`Couldn't create watchlist: ${limitMessage}`);
+		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await expect(page.getByRole('tab', { name: 'Tech' })).toHaveCount(0);
+		await expect(input).toHaveValue('Tech');
+		await expect(page.getByText('SAP SE')).toBeVisible();
+
+		// Deletion stays possible at the limit.
+		page.once('dialog', (dialog) => void dialog.accept());
+		await page.getByRole('button', { name: 'Remove watchlist "Dividend"' }).click();
+		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
+		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
+
+		atLimit = false;
+		await input.fill('Tech');
+		await page.getByRole('button', { name: 'Add watchlist' }).click();
+		await expect.poll(() => createCalls.calls).toEqual(['Tech', 'Tech']);
+		await expect(page.getByRole('tab', { name: 'Tech' })).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByText(limitMessage)).toHaveCount(0);
+	});
+
 	test('keeps the new tab active and shows a content error when the load fails after a successful create', async ({
 		page
 	}) => {

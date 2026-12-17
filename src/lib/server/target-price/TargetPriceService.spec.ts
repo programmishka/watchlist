@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_TARGET_PRICE } from '../../shared/targetPrice';
 import type { TargetPriceRepository, TargetPrices } from '../persistence/TargetPriceRepository';
-import { TargetPriceService } from './TargetPriceService';
-import { InvalidSymbolError, InvalidTargetPriceError } from './TargetPriceServiceErrors';
+import { MAX_TARGET_PRICES_PER_USER, TargetPriceService } from './TargetPriceService';
+import {
+	InvalidSymbolError,
+	InvalidTargetPriceError,
+	TargetPriceLimitReachedError
+} from './TargetPriceServiceErrors';
 
 class FakeTargetPriceRepository implements TargetPriceRepository {
 	private readonly store = new Map<string, TargetPrices>();
@@ -344,5 +348,159 @@ describe('TargetPriceService user isolation', () => {
 
 		expect(await service.getTargetPrice('user-1', 'AAPL')).toBe(210);
 		expect(await service.getTargetPrice('user-2', 'AAPL')).toBe(250);
+	});
+});
+
+/** `count` distinct canonical stored symbols (`S1` … `S<count>`), each with a Target Price. */
+function storedTargetPrices(count: number): TargetPrices {
+	const targetPrices: TargetPrices = {};
+	for (let index = 1; index <= count; index++) {
+		targetPrices[`S${index}`] = index;
+	}
+	return targetPrices;
+}
+
+describe('TargetPriceService retained Target Price capacity (TASK-061)', () => {
+	it('uses the production limit of 5,000 retained entries per user', () => {
+		expect(MAX_TARGET_PRICES_PER_USER).toBe(5_000);
+	});
+
+	it('creates a new entry below the limit, reaching exactly the limit', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER - 1));
+		const service = new TargetPriceService(repository);
+
+		const result = await service.setTargetPrice('user-1', 'AAPL', 200);
+
+		expect(Object.keys(result)).toHaveLength(MAX_TARGET_PRICES_PER_USER);
+		expect(result.AAPL).toBe(200);
+		expect(repository.saveCalls).toHaveLength(1);
+	});
+
+	it('rejects the next new entry after the limit was reached, without a second write', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER - 1));
+		const service = new TargetPriceService(repository);
+
+		await service.setTargetPrice('user-1', 'AAPL', 200);
+		await expect(service.setTargetPrice('user-1', 'MSFT', 400)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+
+		expect(repository.saveCalls).toHaveLength(1);
+		expect(await service.getTargetPrice('user-1', 'MSFT')).toBeUndefined();
+	});
+
+	it('rejects a new entry at exactly the limit without any write and leaves the document unchanged', async () => {
+		const repository = new FakeTargetPriceRepository();
+		const stored = storedTargetPrices(MAX_TARGET_PRICES_PER_USER);
+		repository.seed('user-1', stored);
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+
+		expect(repository.saveCalls).toHaveLength(0);
+		expect(await service.loadTargetPrices('user-1')).toEqual(storedTargetPrices(5_000));
+	});
+
+	it('rejects a new entry for a legacy over-limit document without truncating it', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER + 3));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+
+		expect(repository.saveCalls).toHaveLength(0);
+		expect(Object.keys(await service.loadTargetPrices('user-1'))).toHaveLength(5_003);
+	});
+
+	it.each([
+		['exactly at', MAX_TARGET_PRICES_PER_USER],
+		['above', MAX_TARGET_PRICES_PER_USER + 3]
+	])('updates an existing entry %s the limit, preserving every other entry', async (_, count) => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(count));
+		const service = new TargetPriceService(repository);
+
+		const result = await service.setTargetPrice('user-1', 's1', 123.456);
+
+		expect(result.S1).toBe(123.456);
+		expect(Object.keys(result)).toHaveLength(count);
+		expect(result).toEqual({ ...storedTargetPrices(count), S1: 123.456 });
+		expect(repository.saveCalls).toHaveLength(1);
+	});
+
+	it('allows setting the same value again for an existing entry at the limit', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		const result = await service.setTargetPrice('user-1', 'S7', 7);
+
+		expect(result.S7).toBe(7);
+		expect(repository.saveCalls).toHaveLength(1);
+	});
+
+	it('has no clear or delete operation: a zero or negative value stays an invalid input at the limit', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'S1', 0)).rejects.toThrow(
+			InvalidTargetPriceError
+		);
+		await expect(service.setTargetPrice('user-1', 'S1', -1)).rejects.toThrow(
+			InvalidTargetPriceError
+		);
+		expect(repository.saveCalls).toHaveLength(0);
+		expect((await service.loadTargetPrices('user-1')).S1).toBe(1);
+	});
+
+	it('keeps input validation ahead of the capacity check, before any repository access', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'SAP..DE', 200)).rejects.toThrow(
+			InvalidSymbolError
+		);
+		await expect(service.setTargetPrice('user-1', 'NEW', Number.NaN)).rejects.toThrow(
+			InvalidTargetPriceError
+		);
+		expect(repository.getCalls).toBe(0);
+		expect(repository.saveCalls).toHaveLength(0);
+	});
+
+	it('counts stored entries, including legacy non-canonical keys, without changing symbol identity', async () => {
+		// A legacy lowercase key is a separate stored entry; the canonical `AAPL`
+		// is a new entry and does not update or replace it.
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', {
+			...storedTargetPrices(MAX_TARGET_PRICES_PER_USER - 1),
+			aapl: 150
+		});
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+		expect(repository.saveCalls).toHaveLength(0);
+		expect((await service.loadTargetPrices('user-1')).aapl).toBe(150);
+	});
+
+	it('applies the limit per authenticated user', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+		expect(await service.setTargetPrice('user-2', 'AAPL', 250)).toEqual({ AAPL: 250 });
+		expect(Object.keys(await service.loadTargetPrices('user-1'))).toHaveLength(5_000);
 	});
 });

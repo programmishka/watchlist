@@ -4,8 +4,8 @@ import type { MarketDataProvider, StockMarketData } from '../market-data/MarketD
 import type { TargetPriceRepository, TargetPrices } from '../persistence/TargetPriceRepository';
 import { setTargetPrice } from '../api/targetPriceHandlers';
 import type { TargetPriceMutationResponse } from '../api/targetPriceHandlers';
-import { TargetPriceService } from './TargetPriceService';
-import { InvalidSymbolError } from './TargetPriceServiceErrors';
+import { MAX_TARGET_PRICES_PER_USER, TargetPriceService } from './TargetPriceService';
+import { InvalidSymbolError, TargetPriceLimitReachedError } from './TargetPriceServiceErrors';
 
 class FakeTargetPriceRepository implements TargetPriceRepository {
 	constructor(private readonly documents = new Map<string, TargetPrices>()) {}
@@ -176,5 +176,50 @@ describe('setTargetPrice route handler', () => {
 		// A second write under a different case updates the SAME key rather
 		// than creating a separate "aapl" entry.
 		expect(await repository.get('user-1')).toEqual({ AAPL: 160 });
+	});
+});
+
+describe('setTargetPrice route handler at the retained Target Price limit (TASK-061)', () => {
+	function fullDocument(): Map<string, TargetPrices> {
+		const targetPrices: TargetPrices = {};
+		for (let index = 1; index <= MAX_TARGET_PRICES_PER_USER; index++) {
+			targetPrices[`S${index}`] = index;
+		}
+		targetPrices.AAPL = 90;
+		delete targetPrices.S1;
+		return new Map([['user-1', targetPrices]]);
+	}
+
+	it('rejects a new entry before any provider call and leaves the stored document unchanged', async () => {
+		const documents = fullDocument();
+		const before = JSON.stringify(documents.get('user-1'));
+		const targetPriceService = new TargetPriceService(new FakeTargetPriceRepository(documents));
+		const provider = marketDataProvider({ symbol: 'MSFT', price: 400 });
+
+		await expect(
+			setTargetPrice('user-1', 'MSFT', 380, targetPriceService, provider)
+		).rejects.toThrow(TargetPriceLimitReachedError);
+
+		expect(provider.getQuoteCalls).toEqual([]);
+		expect(JSON.stringify(documents.get('user-1'))).toBe(before);
+	});
+
+	it('updates an existing entry at the limit and returns the refreshed distance unchanged in shape', async () => {
+		const documents = fullDocument();
+		const targetPriceService = new TargetPriceService(new FakeTargetPriceRepository(documents));
+		const provider = marketDataProvider({ symbol: 'AAPL', price: 80 });
+
+		const response = await setTargetPrice('user-1', 'aapl', 100, targetPriceService, provider);
+		const body = (await response.json()) as TargetPriceMutationResponse;
+
+		expect(body).toEqual({
+			symbol: 'AAPL',
+			targetPrice: 100,
+			distanceToTarget: expect.closeTo(-0.2),
+			warnings: []
+		});
+		expect(Object.keys(documents.get('user-1') as TargetPrices)).toHaveLength(
+			MAX_TARGET_PRICES_PER_USER
+		);
 	});
 });

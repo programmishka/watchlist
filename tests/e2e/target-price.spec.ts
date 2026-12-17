@@ -458,3 +458,76 @@ test.describe('Target Price editing', () => {
 		expect(overflows).toBe(false);
 	});
 });
+
+test.describe('Retained Target Price capacity (TASK-061)', () => {
+	const LIMIT_MESSAGE =
+		'You can store target prices for up to 5,000 stocks, including stocks removed from watchlists. Existing target prices can still be changed.';
+
+	test('a rejected new target price shows the limit message and is not committed', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [AAPL_STOCK, SAP_DE_STOCK]);
+		const putCalls = await mockSetTargetPrice(page, () => ({
+			status: 409,
+			body: { error: { code: 'TARGET_PRICE_LIMIT_REACHED', message: LIMIT_MESSAGE } }
+		}));
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for AAPL');
+		await input.fill('180');
+		const rejected = page.waitForResponse(
+			(response) => response.url().endsWith('/api/target-prices/AAPL') && response.status() === 409
+		);
+		await input.blur();
+		await rejected;
+
+		await expect(page.getByRole('alert')).toHaveText(LIMIT_MESSAGE);
+		await expect(input).toHaveAttribute('aria-invalid', 'true');
+		// The draft stays for correction (existing convention), but nothing was merged:
+		// the distance stays unavailable and other rows keep their persisted values.
+		await expect(distanceValue(page, 'AAPL')).toHaveText('—');
+		await expect(page.getByLabel('Target price for SAP.DE')).toHaveValue('150.00');
+
+		// Not treated as committed: leaving the field again retries the same save.
+		const retried = page.waitForResponse(
+			(response) => response.url().endsWith('/api/target-prices/AAPL') && response.status() === 409
+		);
+		await input.focus();
+		await input.blur();
+		await retried;
+		expect(putCalls.calls).toEqual([
+			{ symbol: 'AAPL', targetPrice: 180 },
+			{ symbol: 'AAPL', targetPrice: 180 }
+		]);
+		await expect(distanceValue(page, 'AAPL')).toHaveText('—');
+	});
+
+	test('an existing target price can still be changed when the limit is reached', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [AAPL_STOCK, SAP_DE_STOCK]);
+		const putCalls = await mockSetTargetPrice(page, (symbol, targetPrice) =>
+			symbol === 'SAP.DE'
+				? { symbol, targetPrice, distanceToTarget: 180.5 / targetPrice - 1, warnings: [] }
+				: {
+						status: 409,
+						body: { error: { code: 'TARGET_PRICE_LIMIT_REACHED', message: LIMIT_MESSAGE } }
+					}
+		);
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for SAP.DE');
+		await input.fill('190');
+		const saved = page.waitForResponse(
+			(response) => response.url().endsWith('/api/target-prices/SAP.DE') && response.ok()
+		);
+		await input.blur();
+		await saved;
+
+		await expect(input).toHaveValue('190.00');
+		await expect(input).not.toHaveAttribute('aria-invalid', 'true');
+		await expect(distanceValue(page, 'SAP.DE')).toContainText('5.00%');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		expect(putCalls.calls).toEqual([{ symbol: 'SAP.DE', targetPrice: 190 }]);
+	});
+});
