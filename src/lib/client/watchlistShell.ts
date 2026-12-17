@@ -3,6 +3,7 @@ import { isValidWatchlistName } from '../shared/watchlistName';
 import {
 	addStock,
 	calculateInvestmentAllocation,
+	clearTargetPrice,
 	createWatchlist,
 	deleteActiveWatchlist,
 	loadWatchlist,
@@ -29,6 +30,7 @@ export interface WatchlistShellApi {
 	addStock: typeof addStock;
 	removeStock: typeof removeStock;
 	setTargetPrice: typeof setTargetPrice;
+	clearTargetPrice: typeof clearTargetPrice;
 	calculateInvestmentAllocation: typeof calculateInvestmentAllocation;
 }
 
@@ -41,6 +43,7 @@ export const defaultWatchlistShellApi: WatchlistShellApi = {
 	addStock,
 	removeStock,
 	setTargetPrice,
+	clearTargetPrice,
 	calculateInvestmentAllocation
 };
 
@@ -374,6 +377,41 @@ export async function setTargetPriceForActiveStock(
 		handlers.onSaved({ ...activeView, stocks }, marketDataWarning?.message);
 	} catch (error) {
 		handlers.onSaveFailed(toWatchlistApiError(error));
+	}
+}
+
+export interface ClearTargetPriceHandlers {
+	onClearing: () => void;
+	onCleared: (view: WatchlistView) => void;
+	onClearFailed: (error: WatchlistApiError) => void;
+}
+
+/**
+ * TASK-068: deletes the stored Target Price for one symbol and, on success,
+ * makes only that symbol's `targetPrice` and `distanceToTarget` unavailable
+ * (`undefined`, never `0`) in the given active Watchlist view, preserving
+ * every other stock, field and the stock order. The row is matched by the
+ * server-confirmed `symbol`, as for a save. No follow-up GET is issued, and
+ * a failure leaves the view untouched.
+ */
+export async function clearTargetPriceForActiveStock(
+	api: WatchlistShellApi,
+	activeView: WatchlistView,
+	symbol: string,
+	handlers: ClearTargetPriceHandlers
+): Promise<void> {
+	handlers.onClearing();
+
+	try {
+		const response = await api.clearTargetPrice(symbol);
+		const stocks = activeView.stocks.map((stock) =>
+			stock.symbol === response.symbol
+				? { ...stock, targetPrice: undefined, distanceToTarget: undefined }
+				: stock
+		);
+		handlers.onCleared({ ...activeView, stocks });
+	} catch (error) {
+		handlers.onClearFailed(toWatchlistApiError(error));
 	}
 }
 

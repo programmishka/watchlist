@@ -33,8 +33,8 @@ whole euros, and the remainder stays unallocated. The exact rules are in
 - Multiple Watchlists per user (up to 50), with the last active one remembered.
 - Equity-only stock admission: symbols are normalized (`aapl` → `AAPL`), syntax-checked and accepted
   only if the market-data provider recognizes them as equities (no ETFs, funds, options, …).
-- Target Prices per user and symbol, shared across Watchlists and kept when a stock is removed
-  (up to 5,000 stored Target Prices per user).
+- Target Prices per user and symbol, shared across Watchlists and kept when a stock is removed,
+  until you clear one by emptying its field (up to 5,000 stored Target Prices per user).
 - Current price, trading currency, dividend yield and market capitalization in billions of USD.
   Unavailable values are shown as `—`, including a dividend yield that is missing or that the
   provider reports as zero (it cannot tell "no dividend" from "no data").

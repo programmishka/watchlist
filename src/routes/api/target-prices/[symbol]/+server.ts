@@ -3,7 +3,7 @@ import { requireUserId } from '#lib/server/api/auth.js';
 import { createApplicationServices } from '#lib/server/composition/createApplicationServices.js';
 import { mapErrorToResponse } from '#lib/server/api/errorMapping.js';
 import { parseJsonBody, requireNumberField } from '#lib/server/api/requestBody.js';
-import { setTargetPrice } from '#lib/server/api/targetPriceHandlers.js';
+import { clearTargetPrice, setTargetPrice } from '#lib/server/api/targetPriceHandlers.js';
 import type { RequestHandler } from './$types';
 
 export const PUT: RequestHandler = async ({ locals, params, request }) => {
@@ -19,6 +19,17 @@ export const PUT: RequestHandler = async ({ locals, params, request }) => {
 			targetPriceService,
 			marketDataProvider
 		);
+	} catch (error) {
+		return mapErrorToResponse(error);
+	}
+};
+
+// No request body is read: the path symbol is the whole request (TASK-068).
+export const DELETE: RequestHandler = async ({ locals, params }) => {
+	try {
+		const userId = requireUserId(locals);
+		const { targetPriceService } = createApplicationServices(env);
+		return await clearTargetPrice(userId, params.symbol, targetPriceService);
 	} catch (error) {
 		return mapErrorToResponse(error);
 	}

@@ -357,6 +357,7 @@
 						onSort={workspace.changeSort}
 						onRemove={workspace.removeStock}
 						onSaveTargetPrice={workspace.saveTargetPrice}
+						onClearTargetPrice={workspace.clearTargetPrice}
 						researchIndicatorFor={indicatorFor}
 						onOpenResearch={research.openDrawer}
 					/>

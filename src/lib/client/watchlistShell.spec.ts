@@ -10,6 +10,7 @@ import {
 	addStockToActiveWatchlist,
 	calculateInvestmentAllocationForActiveWatchlist,
 	chooseInitialActiveWatchlistId,
+	clearTargetPriceForActiveStock,
 	createWatchlistAndActivate,
 	deleteActiveWatchlistAndTransition,
 	loadInitialWatchlists,
@@ -44,6 +45,7 @@ function fakeApi(overrides?: Partial<WatchlistShellApi>): WatchlistShellApi {
 		addStock: vi.fn(),
 		removeStock: vi.fn(),
 		setTargetPrice: vi.fn(),
+		clearTargetPrice: vi.fn(),
 		calculateInvestmentAllocation: vi.fn(),
 		...overrides
 	};
@@ -811,5 +813,104 @@ describe('calculateInvestmentAllocationForActiveWatchlist', () => {
 		});
 
 		expect(onCalculationFailed).toHaveBeenCalledWith(error);
+	});
+});
+
+describe('clearTargetPriceForActiveStock (TASK-068)', () => {
+	function activeViewWithStocks(): WatchlistView {
+		return {
+			id: 'wl-1',
+			name: 'Main',
+			warnings: [],
+			stocks: [
+				{ symbol: 'AAPL', price: 198, targetPrice: 180, distanceToTarget: 0.1, dividendYield: 0 },
+				{ symbol: 'SAP.DE', targetPrice: 150, distanceToTarget: 0, dividendYield: 0.03 }
+			]
+		};
+	}
+
+	it("makes only the confirmed symbol's price and distance unavailable, preserving order and other fields", async () => {
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockResolvedValue({ symbol: 'AAPL', warnings: [] })
+		});
+		const activeView = activeViewWithStocks();
+		const calls: string[] = [];
+		let updatedView: WatchlistView | undefined;
+
+		await clearTargetPriceForActiveStock(api, activeView, 'AAPL', {
+			onClearing: () => calls.push('clearing'),
+			onClearFailed: () => calls.push('clearFailed'),
+			onCleared: (view) => {
+				calls.push('cleared');
+				updatedView = view;
+			}
+		});
+
+		expect(api.clearTargetPrice).toHaveBeenCalledWith('AAPL');
+		expect(calls).toEqual(['clearing', 'cleared']);
+		expect(updatedView?.stocks.map((stock) => stock.symbol)).toEqual(['AAPL', 'SAP.DE']);
+		expect(updatedView?.stocks[0]).toEqual({
+			symbol: 'AAPL',
+			price: 198,
+			targetPrice: undefined,
+			distanceToTarget: undefined,
+			dividendYield: 0
+		});
+		// A real zero distance on another row stays a number.
+		expect(updatedView?.stocks[1]).toEqual(activeView.stocks[1]);
+		expect(updatedView?.stocks[1].distanceToTarget).toBe(0);
+		expect(api.loadWatchlist).not.toHaveBeenCalled();
+		expect(api.setTargetPrice).not.toHaveBeenCalled();
+	});
+
+	it('updates no row when the confirmed symbol differs from every row', async () => {
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockResolvedValue({ symbol: 'MSFT', warnings: [] })
+		});
+		const activeView = activeViewWithStocks();
+		let updatedView: WatchlistView | undefined;
+
+		await clearTargetPriceForActiveStock(api, activeView, 'MSFT', {
+			onClearing: () => {},
+			onClearFailed: () => {},
+			onCleared: (view) => {
+				updatedView = view;
+			}
+		});
+
+		expect(updatedView?.stocks).toEqual(activeView.stocks);
+	});
+
+	it('reports a failure and leaves the active view untouched', async () => {
+		const error = new WatchlistApiError('PERSISTENCE_ERROR', 'not saved', 500);
+		const api = fakeApi({ clearTargetPrice: vi.fn().mockRejectedValue(error) });
+		const activeView = activeViewWithStocks();
+		const onClearFailed = vi.fn();
+
+		await clearTargetPriceForActiveStock(api, activeView, 'AAPL', {
+			onClearing: () => {},
+			onClearFailed,
+			onCleared: () => {
+				throw new Error('should not be called');
+			}
+		});
+
+		expect(onClearFailed).toHaveBeenCalledWith(error);
+		expect(activeView).toEqual(activeViewWithStocks());
+	});
+
+	it('maps a non-API error to an UNKNOWN_ERROR WatchlistApiError', async () => {
+		const api = fakeApi({ clearTargetPrice: vi.fn().mockRejectedValue(new TypeError('boom')) });
+		const onClearFailed = vi.fn();
+
+		await clearTargetPriceForActiveStock(api, activeViewWithStocks(), 'AAPL', {
+			onClearing: () => {},
+			onClearFailed,
+			onCleared: () => {}
+		});
+
+		expect(onClearFailed).toHaveBeenCalledWith(
+			expect.objectContaining({ name: 'WatchlistApiError', code: 'UNKNOWN_ERROR' })
+		);
 	});
 });

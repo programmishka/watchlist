@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { MarketDataProviderError } from '../market-data/MarketDataProvider';
 import type { MarketDataProvider, StockMarketData } from '../market-data/MarketDataProvider';
 import type { TargetPriceRepository, TargetPrices } from '../persistence/TargetPriceRepository';
-import { setTargetPrice } from '../api/targetPriceHandlers';
-import type { TargetPriceMutationResponse } from '../api/targetPriceHandlers';
+import { clearTargetPrice, setTargetPrice } from '../api/targetPriceHandlers';
+import type {
+	TargetPriceClearResponse,
+	TargetPriceMutationResponse
+} from '../api/targetPriceHandlers';
 import { MAX_TARGET_PRICES_PER_USER, TargetPriceService } from './TargetPriceService';
 import { InvalidSymbolError, TargetPriceLimitReachedError } from './TargetPriceServiceErrors';
 
@@ -220,6 +223,55 @@ describe('setTargetPrice route handler at the retained Target Price limit (TASK-
 		});
 		expect(Object.keys(documents.get('user-1') as TargetPrices)).toHaveLength(
 			MAX_TARGET_PRICES_PER_USER
+		);
+	});
+});
+
+describe('clearTargetPrice route handler (TASK-068)', () => {
+	it('removes the entry and returns the canonical symbol without targetPrice or distance', async () => {
+		const repository = new FakeTargetPriceRepository(
+			new Map([['user-1', { AAPL: 100, MSFT: 400 }]])
+		);
+		const targetPriceService = new TargetPriceService(repository);
+
+		const response = await clearTargetPrice('user-1', ' aapl ', targetPriceService);
+		const body = (await response.json()) as TargetPriceClearResponse;
+
+		expect(response.status).toBe(200);
+		expect(body).toEqual({ symbol: 'AAPL', warnings: [] });
+		expect(Object.hasOwn(body, 'targetPrice')).toBe(false);
+		expect(Object.hasOwn(body, 'distanceToTarget')).toBe(false);
+		expect(await repository.get('user-1')).toEqual({ MSFT: 400 });
+	});
+
+	it('returns the same success for an absent entry (idempotent)', async () => {
+		const targetPriceService = new TargetPriceService(new FakeTargetPriceRepository());
+
+		const first = await clearTargetPrice('user-1', 'AAPL', targetPriceService);
+		const second = await clearTargetPrice('user-1', 'AAPL', targetPriceService);
+
+		expect(await first.json()).toEqual({ symbol: 'AAPL', warnings: [] });
+		expect(await second.json()).toEqual({ symbol: 'AAPL', warnings: [] });
+	});
+
+	it('rejects an invalid path symbol', async () => {
+		const targetPriceService = new TargetPriceService(new FakeTargetPriceRepository());
+
+		await expect(clearTargetPrice('user-1', 'AAPL!', targetPriceService)).rejects.toThrow(
+			InvalidSymbolError
+		);
+	});
+
+	it('propagates a persistence failure instead of reporting success', async () => {
+		const targetPriceService = new TargetPriceService({
+			get: async () => ({ AAPL: 100 }),
+			save: async () => {
+				throw new Error('simulated KV write failure');
+			}
+		});
+
+		await expect(clearTargetPrice('user-1', 'AAPL', targetPriceService)).rejects.toThrow(
+			'simulated KV write failure'
 		);
 	});
 });

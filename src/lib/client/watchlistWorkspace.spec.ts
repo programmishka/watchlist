@@ -43,6 +43,7 @@ function fakeApi(overrides?: Partial<WatchlistShellApi>): WatchlistShellApi {
 		addStock: vi.fn(),
 		removeStock: vi.fn(),
 		setTargetPrice: vi.fn(),
+		clearTargetPrice: vi.fn(),
 		calculateInvestmentAllocation: vi.fn(),
 		...overrides
 	};
@@ -454,6 +455,166 @@ describe('saveTargetPrice', () => {
 
 		expect(result).toEqual({ ok: false, message: 'bad price' });
 		expect(workspace.investmentAllocation).toBe(priorAllocation);
+	});
+});
+
+describe('clearTargetPrice (TASK-068)', () => {
+	function deferred<T>() {
+		let resolve!: (value: T) => void;
+		let reject!: (reason: unknown) => void;
+		const promise = new Promise<T>((res, rej) => {
+			resolve = res;
+			reject = rej;
+		});
+		return { promise, resolve, reject };
+	}
+
+	function loadedWorkspace(api: WatchlistShellApi): WatchlistWorkspace {
+		const workspace = new WatchlistWorkspace(api);
+		workspace.watchlists = metadata().watchlists;
+		workspace.activeWatchlistId = 'wl-1';
+		workspace.activeViewStatus = 'loaded';
+		workspace.activeView = view('wl-1', {
+			stocks: [
+				{ symbol: 'AAPL', price: 198, targetPrice: 180, distanceToTarget: 0.1 },
+				{ symbol: 'SAP.DE', price: 150, targetPrice: 150, distanceToTarget: 0 }
+			]
+		});
+		workspace.investmentAllocation = allocation();
+		return workspace;
+	}
+
+	it('returns a not-ok result when no watchlist is loaded, without calling the API', async () => {
+		const api = fakeApi();
+		const workspace = new WatchlistWorkspace(api);
+
+		expect(await workspace.clearTargetPrice('AAPL')).toEqual({
+			ok: false,
+			message: 'No active watchlist is loaded.'
+		});
+		expect(api.clearTargetPrice).not.toHaveBeenCalled();
+	});
+
+	it('on success: applies the authoritative result, keeps filter/sort and invalidates the allocation', async () => {
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockResolvedValue({ symbol: 'AAPL', warnings: [] })
+		});
+		const workspace = loadedWorkspace(api);
+		workspace.companyNameFilter = 'a';
+		workspace.sort = { column: 'distanceToTarget', direction: 'desc' };
+
+		const result = await workspace.clearTargetPrice('AAPL');
+
+		expect(result).toEqual({ ok: true });
+		expect(api.clearTargetPrice).toHaveBeenCalledTimes(1);
+		expect(api.setTargetPrice).not.toHaveBeenCalled();
+		expect(workspace.activeView?.stocks[0].targetPrice).toBeUndefined();
+		expect(workspace.activeView?.stocks[0].distanceToTarget).toBeUndefined();
+		expect(workspace.activeView?.stocks[1]).toMatchObject({
+			targetPrice: 150,
+			distanceToTarget: 0
+		});
+		expect(workspace.investmentAllocation).toBeUndefined();
+		expect(workspace.targetPriceMutationBusy).toBe(false);
+		expect(workspace.companyNameFilter).toBe('a');
+		expect(workspace.sort).toEqual({ column: 'distanceToTarget', direction: 'desc' });
+	});
+
+	it('on failure: keeps the committed view and the allocation, and returns the server message', async () => {
+		const error = new WatchlistApiError('PERSISTENCE_ERROR', 'The data could not be saved.', 500);
+		const api = fakeApi({ clearTargetPrice: vi.fn().mockRejectedValue(error) });
+		const workspace = loadedWorkspace(api);
+		const priorView = workspace.activeView;
+		const priorAllocation = workspace.investmentAllocation;
+
+		const result = await workspace.clearTargetPrice('AAPL');
+
+		expect(result).toEqual({ ok: false, message: 'The data could not be saved.' });
+		expect(workspace.activeView).toBe(priorView);
+		expect(workspace.activeView?.stocks[0].targetPrice).toBe(180);
+		expect(workspace.investmentAllocation).toBe(priorAllocation);
+		expect(workspace.targetPriceMutationBusy).toBe(false);
+	});
+
+	it('a retry after a failure issues a new request and then succeeds', async () => {
+		const clearTargetPrice = vi
+			.fn()
+			.mockRejectedValueOnce(new WatchlistApiError('NETWORK_ERROR', 'offline', 0))
+			.mockResolvedValueOnce({ symbol: 'AAPL', warnings: [] });
+		const workspace = loadedWorkspace(fakeApi({ clearTargetPrice }));
+
+		expect((await workspace.clearTargetPrice('AAPL')).ok).toBe(false);
+		expect(await workspace.clearTargetPrice('AAPL')).toEqual({ ok: true });
+
+		expect(clearTargetPrice).toHaveBeenCalledTimes(2);
+		expect(workspace.activeView?.stocks[0].targetPrice).toBeUndefined();
+	});
+
+	it('is busy while pending and blocks Watchlist transitions and other mutations until settled', async () => {
+		const pending = deferred<{ symbol: string; warnings: [] }>();
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockReturnValue(pending.promise),
+			selectActiveWatchlist: vi.fn().mockResolvedValue(metadata({ activeWatchlistId: 'wl-2' })),
+			loadWatchlist: vi.fn().mockResolvedValue(view('wl-2'))
+		});
+		const workspace = loadedWorkspace(api);
+
+		const clearing = workspace.clearTargetPrice('AAPL');
+		expect(workspace.targetPriceMutationBusy).toBe(true);
+		expect(workspace.managementBusy).toBe(true);
+
+		await workspace.selectWatchlist('wl-2');
+		await workspace.removeStock('AAPL');
+		await workspace.calculateAllocation('1000');
+		expect(api.selectActiveWatchlist).not.toHaveBeenCalled();
+		expect(api.removeStock).not.toHaveBeenCalled();
+		expect(api.calculateInvestmentAllocation).not.toHaveBeenCalled();
+
+		pending.resolve({ symbol: 'AAPL', warnings: [] });
+		expect(await clearing).toEqual({ ok: true });
+		expect(workspace.managementBusy).toBe(false);
+		expect(workspace.activeWatchlistId).toBe('wl-1');
+		expect(workspace.activeView?.id).toBe('wl-1');
+	});
+
+	it('a late response updates only the confirmed symbol of the view it was issued for', async () => {
+		const pending = deferred<{ symbol: string; warnings: [] }>();
+		const workspace = loadedWorkspace(
+			fakeApi({ clearTargetPrice: vi.fn().mockReturnValue(pending.promise) })
+		);
+
+		const clearing = workspace.clearTargetPrice('SAP.DE');
+		pending.resolve({ symbol: 'SAP.DE', warnings: [] });
+		await clearing;
+
+		expect(workspace.activeView?.id).toBe('wl-1');
+		expect(workspace.activeView?.stocks[0]).toMatchObject({
+			symbol: 'AAPL',
+			targetPrice: 180,
+			distanceToTarget: 0.1
+		});
+		expect(workspace.activeView?.stocks[1].targetPrice).toBeUndefined();
+		expect(workspace.activeView?.stocks[1].distanceToTarget).toBeUndefined();
+	});
+
+	it('is consistent across Watchlists: another Watchlist loaded later shows the server state, with no extra request', async () => {
+		// The Target Price belongs to user + symbol; the client never caches it per Watchlist.
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockResolvedValue({ symbol: 'AAPL', warnings: [] }),
+			selectActiveWatchlist: vi.fn().mockResolvedValue(metadata({ activeWatchlistId: 'wl-2' })),
+			loadWatchlist: vi
+				.fn()
+				.mockResolvedValue(view('wl-2', { stocks: [{ symbol: 'AAPL', price: 198 }] }))
+		});
+		const workspace = loadedWorkspace(api);
+
+		await workspace.clearTargetPrice('AAPL');
+		await workspace.selectWatchlist('wl-2');
+
+		expect(api.loadWatchlist).toHaveBeenCalledWith('wl-2');
+		expect(workspace.activeView?.stocks[0].targetPrice).toBeUndefined();
+		expect(workspace.activeView?.stocks[0].distanceToTarget).toBeUndefined();
+		expect(api.clearTargetPrice).toHaveBeenCalledTimes(1);
 	});
 });
 

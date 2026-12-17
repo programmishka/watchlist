@@ -59,7 +59,7 @@ not persist allocation results.
 - Adding stocks by symbol, restricted to equities the market-data provider recognizes;
   removing stocks.
 - One Target Price per user and symbol, shared by every Watchlist and kept when a stock is
-  removed (up to 5,000 retained entries per user).
+  removed until the user explicitly clears it (up to 5,000 retained entries per user).
 - A composed Watchlist view with company name, price, trading currency, dividend yield,
   market capitalization in billions of USD, Target Price and Distance to Target.
 - An on-demand Investment Allocation of a whole-Euro savings amount across the active
@@ -225,13 +225,17 @@ classDiagram
   Watchlists. The user's most recently active Watchlist is persisted alongside the list.
 - **Target Price.** Belongs to **user + symbol**, not to a Watchlist. It is expressed in the
   stock's trading currency, may have any number of decimals and has no history: setting it
-  replaces the previous value. There is no delete operation. A user can retain at most
-  `MAX_TARGET_PRICES_PER_USER = 5,000` entries, counted as stored keys: a price shared by several
-  Watchlists counts once, and a price kept for a removed stock still counts. At the limit, saving
-  a price for a symbol without a stored entry is rejected (`409 TARGET_PRICE_LIMIT_REACHED`) before
-  any write or quote lookup; changing an existing entry stays possible, also above the limit. With
-  no delete operation, a user at the limit cannot free a slot
-  ([§15.4](#154-known-limitations)).
+  replaces the previous value. **Clearing** removes the stored entry entirely (no zero, null or
+  tombstone is stored), for every Watchlist that contains the symbol; afterwards the Target Price
+  and its Distance to Target are unavailable (`undefined`, `—`). Clearing an absent entry is an
+  idempotent success without a write. Removing a stock or deleting a Watchlist never clears a
+  price. A user can retain at most `MAX_TARGET_PRICES_PER_USER = 5,000` entries, counted as stored
+  keys: a price shared by several Watchlists counts once, and a price kept for a removed stock
+  still counts. At the limit, saving a price for a symbol without a stored entry is rejected
+  (`409 TARGET_PRICE_LIMIT_REACHED`) before any write or quote lookup; changing an existing entry
+  stays possible, also above the limit. Clearing is never limited and frees one slot; for a legacy
+  document above the limit, a new entry is admitted only once the count is below 5,000 again. Only
+  canonical symbols can be cleared ([§15.4](#154-known-limitations)).
 - **Market data.** External and transient: name, price, currency, trailing annual dividend
   and market capitalization. It is never persisted.
 - **Derived Watchlist stock.** Composed per request from membership, Target Price, market
@@ -513,7 +517,7 @@ src/lib/shared/                     client-safe pure modules (symbol grammar, bo
 | --- | --- |
 | `WatchlistService` | Create, select and delete Watchlists; add and remove symbols in the stored document; enforce name, duplicate and capacity rules. |
 | `AddStockToWatchlistService` | Normalize and validate the symbol, check capacity and duplicates, call `resolveSymbol`, then persist through `WatchlistService`. |
-| `TargetPriceService` | Validate symbol and value; read-modify-write the user's Target Price document; enforce the retained-entry capacity for new entries. |
+| `TargetPriceService` | Validate symbol and value; read-modify-write the user's Target Price document to set or clear one entry; enforce the retained-entry capacity for new entries. |
 | `WatchlistQueryService` | Read-only composition of one Watchlist: loads both documents in parallel, batches quotes, batches FX rates for the required currencies only, derives values and emits anomaly diagnostics. |
 | `InvestmentAllocationService` | Uses `WatchlistQueryService` and the pure allocation formulas; associates results with symbols. |
 | `ResearchQueryService` | Research reads: batch summaries for a stored Watchlist membership, authoritative detail, one history page. Depends on `ResearchRepository` and, for membership lookup only, `WatchlistRepository`. |
@@ -673,6 +677,7 @@ locale formatting happens in the client.
 | `POST /api/watchlists/{id}/stocks` `{ symbol }` | Add a stock | composed Watchlist |
 | `DELETE /api/watchlists/{id}/stocks/{symbol}` | Remove a stock | composed Watchlist |
 | `PUT /api/target-prices/{symbol}` `{ targetPrice }` | Set a Target Price | `{ symbol, targetPrice, distanceToTarget?, warnings[] }` |
+| `DELETE /api/target-prices/{symbol}` | Clear a Target Price | `{ symbol, warnings: [] }` |
 | `POST /api/watchlists/{id}/investment-allocation` `{ totalSavings }` | Calculate an allocation | `{ totalSavings, invested, allocations: [{ symbol, factor, savingsAmount }] }` |
 
 Design choices:
@@ -685,6 +690,12 @@ Design choices:
 - `PUT /api/target-prices/{symbol}` saves first and then tries a quote lookup to return a
   fresh distance. If the lookup fails, the save is **not** rolled back: the response carries
   the saved value, omits the distance and includes a `MARKET_DATA_UNAVAILABLE` warning.
+- `DELETE /api/target-prices/{symbol}` has no request body. It applies the same canonical symbol
+  rule as `PUT` (`400 INVALID_SYMBOL`), removes the entry and returns the PUT shape with
+  `targetPrice` and `distanceToTarget` omitted, both now unavailable; `symbol` is the canonical
+  key, which the client uses to update the row. It makes no provider call, so it succeeds while
+  quotes are unavailable and for a symbol in no Watchlist. An absent entry gives the same `200`
+  without a write. A failed KV write is `500 PERSISTENCE_ERROR`, never a success.
 
 ### 7.4 Errors and warnings
 
@@ -708,7 +719,7 @@ Errors use one stable shape that does not depend on internal class names:
 The capacity codes carry fixed messages that name the limit, which the UI shows unchanged:
 `WATCHLIST_LIMIT_REACHED` says that existing Watchlists can still be edited or deleted, and
 `TARGET_PRICE_LIMIT_REACHED` says that the count includes stocks removed from Watchlists and that
-existing Target Prices can still be changed.
+existing Target Prices can still be changed, or cleared to free up space.
 
 The error body may carry a narrowly typed `details` object, only for Research: field reasons
 (`INVALID_RESEARCH_REVIEW`) or the requesting user's current version (conflicts). The Research codes are
@@ -788,7 +799,9 @@ user:<userId>:target-prices   { "AAPL": 180, "MSFT": 410.5 }
 - Target Prices are independent of Watchlist membership. Removing a stock or deleting a
   Watchlist never deletes a Target Price, so re-adding a stock restores the user's earlier
   valuation. Unused Target Prices are never cleaned up automatically, and they count toward the
-  retained-entry limit ([§5.1](#51-concepts)).
+  retained-entry limit ([§5.1](#51-concepts)). Only an explicit clear removes one: it rewrites the
+  same key without that symbol, keeping every other entry; clearing the last entry stores `{}`,
+  which reads like a missing value. No key is deleted, and no migration, counter or new key exists.
 - Both documents are bounded by count, not by bytes: at most 50 Watchlists (each with at most
   1,000 symbols) and 5,000 Target Price entries per user. The largest documents the current
   admission rules can produce (maximum-length names of six-byte JSON escapes, 20-character
@@ -817,8 +830,10 @@ per-user Watchlist and Target Price limits are **best-effort admission checks, n
 the decision uses whatever snapshot the read returned. A stale read can reject a creation although
 a deletion elsewhere already freed room, or admit one whose write then overwrites newer changes,
 so that a concurrently admitted Watchlist or Target Price is silently lost. Because every write
-stores the snapshot it read plus at most one new entry, the application never writes a document
-above a limit unless that document was already above it (legacy data). Nothing repairs or
+stores the snapshot it read plus at most one new entry (a clear stores it minus one), the
+application never writes a document above a limit unless that document was already above it
+(legacy data). A Target Price save and a clear racing on the same document, for example from two
+tabs, can likewise lose one of the changes; a clear is not atomic. Nothing repairs or
 truncates such a document. This trade-off must be
 revisited before adding collaborative or strongly consistent workflows. It is also the
 reason the Research feature uses transactional storage instead
@@ -1106,17 +1121,25 @@ present only for displayable values, so CSS truncation never hides digits.
 - **Active-Watchlist transition reset.** A *successful* switch, create or delete resets the
   filter, resets the sort to Name ascending and discards any allocation result. This is
   implemented once, in `applyActiveWatchlistTransitionReset()`.
-- **Allocation invalidation.** A successful stock addition, stock removal or Target Price save
-  (including a save that comes back with a market-data warning) discards the displayed
-  allocation, because its inputs have changed. Failed mutations, filtering and sorting do not.
+- **Allocation invalidation.** A successful stock addition, stock removal, Target Price save
+  (including a save that comes back with a market-data warning) or Target Price clear discards the
+  displayed allocation, because its inputs have changed. Failed mutations, filtering and sorting do not.
   Nothing is recalculated automatically; the user presses **Calculate** again.
 - **Serialization.** While any load or mutation is in flight, a single derived
   `managementBusy` flag disables conflicting controls. This avoids out-of-order responses
   without a request queue.
 - **Target Price editing.** Inline `<input type="text" inputmode="decimal">`. It commits on
-  blur, and Enter triggers blur. `.` or `,` is accepted as the decimal separator, but not
-  both. An unchanged or still-empty input sends nothing. Clearing a value does not delete it,
-  because Target Prices cannot be deleted.
+  blur, and Enter triggers blur; Escape restores the committed value without a request. `.` or
+  `,` is accepted as the decimal separator, but not both. An unchanged or still-empty input sends
+  nothing. Emptying a committed value (whitespace-only counts as empty, as in input parsing) and
+  committing it sends `DELETE /api/target-prices/{symbol}`; an empty draft deletes nothing before
+  the commit, and invalid non-empty text, including `0`, stays a validation error. While a value
+  is committed, a visually hidden description tells assistive technology how to clear it. Save and
+  clear share one lifecycle: the cell sends one mutation at a time (Enter followed by blur sends
+  once), and the workspace's busy flag disables every other control until it settles. On success
+  the row's Target Price and distance become unavailable; on failure the committed value, the
+  distance and the allocation stay, the empty draft and the server message remain, and leaving the
+  field again retries.
 - **Total Savings.** Accepts only a non-negative whole-number string. Form submission
   (button or Enter) follows one code path, so one action can never send two requests.
 - **Watchlist deletion** asks for confirmation with a native `window.confirm()` naming the
@@ -1494,6 +1517,11 @@ sequenceDiagram
     B->>B: merge this row only, invalidate allocation
 ```
 
+Clearing (`DELETE /api/target-prices/{symbol}`) follows the same path up to the write: the
+service validates the symbol, reads the document, writes it without the entry (no write if absent)
+and returns `{symbol, warnings: []}`, with no quote lookup and no capacity check. The client makes
+that row's Target Price and distance unavailable and invalidates the allocation.
+
 ### 11.4 Calculating an allocation
 
 ```mermaid
@@ -1591,13 +1619,13 @@ it has been read (but before any provider call or write).
 | Identity | Authenticated user ID (`sub`) | Not blank, well-formed Unicode, ≤ 493 UTF-8 bytes ([§7.2](#72-authentication-and-user-identity)) | Authentication, request guard and key construction |
 | Resource | Stocks per Watchlist | ≤ 1,000 | After reading the stored document, before the provider call |
 | Resource | Watchlists per user | ≤ 50 (`MAX_WATCHLISTS_PER_USER`); only creation is rejected; best-effort, not atomic ([§8.2](#82-consistency-and-concurrency)) | After name validation and reading the stored document, before any write |
-| Resource | Retained Target Price entries per user | ≤ 5,000 (`MAX_TARGET_PRICES_PER_USER`); only a new entry is rejected, updates stay possible; best-effort, not atomic | After field validation and reading the stored document, before any write or quote lookup |
+| Resource | Retained Target Price entries per user | ≤ 5,000 (`MAX_TARGET_PRICES_PER_USER`); only a new entry is rejected, updates and clears stay possible; best-effort, not atomic | After field validation and reading the stored document, before any write or quote lookup |
 | Resource (Research storage) | Reviews per symbol; researched symbols per user; physical size | ≤ 200; ≤ 1,000; ≤ 500,000,000 bytes after a growing mutation (neutral and reducing corrections exempt) | Inside the mutation transaction ([§8.3](#83-research-storage-and-api-implemented-not-deployed)) |
 | Field (Research storage) | Retry key; history page; history cursor; summary batch | 1–64 characters of `[A-Za-z0-9_-]`; 20 default, 25 maximum; ≤ 256 characters; ≤ 1,000 symbols | Before any storage work |
 | Client-only UX | Company-name filter | ≤ 100 characters; never sent to the server | Browser only; not a security control |
 
 Requests without a body (`GET`, `DELETE /api/watchlists/active`,
-`DELETE …/stocks/{symbol}`) do not read a request body at all; the 4 KiB limit does not apply
+`DELETE …/stocks/{symbol}`, `DELETE /api/target-prices/{symbol}`) do not read a request body at all; the 4 KiB limit does not apply
 to them. Path parameters are bounded as listed above, and otherwise only by the platform's
 URL limits.
 
@@ -1843,7 +1871,7 @@ the first changes if usage grew.
 | No confirmed zero dividend from Yahoo | Yahoo's `trailingAnnualDividendRate` of `0` is treated as unavailable because the provider does not distinguish "no dividend" from "no data"; non-dividend stocks show `—` ([§5.5](#55-dividend-yield)). |
 | Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated; they stay removable because removal matches trimmed symbols exactly. A stored symbol above the 256-byte removal bound, which is not expected but not verified against production data, would be unreachable ([§5.3](#53-equity-symbol-admission)). |
 | Best-effort per-user limits | The 50-Watchlist and 5,000-Target-Price limits are admission checks over a KV read without compare-and-swap: stale or concurrent requests can be admitted or rejected on outdated state and lose updates ([§8.2](#82-consistency-and-concurrency)). |
-| No way to free a Target Price slot | Target Prices cannot be deleted, and removing a stock keeps its price, so a user at 5,000 retained entries can change existing prices but never add one for another symbol. A delete or clear operation would be a separate product decision ([§5.1](#51-concepts)). |
+| Clearing retained Target Prices | A price is cleared from its stock's row, or through the API for a symbol in no Watchlist; there is no management view and no bulk deletion, so a price kept for a removed stock is reachable in the UI only after re-adding the stock. A legacy key that is not canonical (for example lowercase, stored before canonicalization) cannot be addressed, because the path symbol is canonicalized: it stays stored and counted. Clearing from a row whose stored symbol is not canonical removes only the canonical entry, if one exists, and leaves that row's value displayed ([§5.1](#51-concepts)). |
 | Target Price drafts across a breakpoint | An uncommitted Target Price edit and per-row messages are discarded when Table and Cards swap ([§10.5](#105-responsive-presentation)). |
 | Two symbol error codes | Stock addition reports `INVALID_STOCK_SYMBOL`; the Target Price path reports `INVALID_SYMBOL`. Both apply the same grammar. |
 | Editable Target Price representability | A stored value below about `1e-18` cannot be shown as plain decimal text within the 20-character input; it falls back to exponent notation and is treated as unchanged on blur. No such value is known to exist. |

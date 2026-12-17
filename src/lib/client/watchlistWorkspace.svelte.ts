@@ -7,6 +7,7 @@ import type {
 import {
 	addStockToActiveWatchlist,
 	calculateInvestmentAllocationForActiveWatchlist,
+	clearTargetPriceForActiveStock,
 	createWatchlistAndActivate,
 	defaultWatchlistShellApi,
 	deleteActiveWatchlistAndTransition,
@@ -337,6 +338,37 @@ export class WatchlistWorkspace {
 					resolve({ ok: true, warningMessage: marketDataWarningMessage });
 				},
 				onSaveFailed: (error) => {
+					this.targetPriceMutationBusy = false;
+					resolve({ ok: false, message: error.message });
+				}
+			});
+		});
+	};
+
+	/**
+	 * TASK-068: the same operation lifecycle as `saveTargetPrice` — the shared
+	 * `targetPriceMutationBusy` flag disables every other management action
+	 * and Target Price input while the request is pending. Only a successful
+	 * clear invalidates the allocation; a failure changes no workspace state.
+	 */
+	clearTargetPrice = (symbol: string): Promise<TargetPriceSaveResult> => {
+		const view = this.activeView;
+		if (!view) {
+			return Promise.resolve({ ok: false, message: 'No active watchlist is loaded.' });
+		}
+
+		return new Promise((resolve) => {
+			clearTargetPriceForActiveStock(this.api, view, symbol, {
+				onClearing: () => {
+					this.targetPriceMutationBusy = true;
+				},
+				onCleared: (updatedView) => {
+					this.activeView = updatedView;
+					this.targetPriceMutationBusy = false;
+					this.investmentAllocation = undefined;
+					resolve({ ok: true });
+				},
+				onClearFailed: (error) => {
 					this.targetPriceMutationBusy = false;
 					resolve({ ok: false, message: error.message });
 				}
