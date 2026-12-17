@@ -1,6 +1,6 @@
 # TASK-055 – Security and Data Integrity Audit
 
-**Status:** Ready  
+**Status:** Done  
 **Type:** Project-wide audit and release-risk assessment  
 **Target release:** 4.0.0
 
@@ -99,3 +99,57 @@ Provide a short release recommendation: READY FOR NEXT REVIEW, CONDITIONAL, or B
 7. Existing documentation remains coherent and concise; no unauthorized changes.
 
 Mark TASK-055 Done only when the audit deliverables are complete; Done means local technical completion, not Product Owner acceptance or release readiness. Report changed files, findings by severity, release blockers, decisions required, checks executed and CI pending. Stop before remediation or TASK-056. The Product Owner decides whether follow-up tasks must precede TASK-056.
+
+## 12. Completion record
+
+Local technical completion only. GitHub CI, CodeQL and Product Owner acceptance are pending, and
+**Done is not release approval**. The audit stopped before any remediation and before TASK-056.
+
+**Deliverable.** [`docs/architecture/security-and-data-integrity-audit.md`](../architecture/security-and-data-integrity-audit.md):
+baseline, route and trust-boundary inventory, prioritized findings with the fields required by §9,
+verified mitigations, Research assessment, disposition of every carry-forward item of §3 to §7, residual
+risks, release implications and the verification ledger.
+
+**Changed files.** `docs/architecture/security-and-data-integrity-audit.md` (new),
+`docs/tasks/055-security-and-data-integrity-audit.md` (status and this record), `docs/ROADMAP.md`
+(TASK-055 status, findings, proposed follow-ups, release gate) and `docs/README.md` (one index row). No
+production code, permanent test, dependency, CI, configuration, schema or API was changed;
+`ARCHITECTURE.md` and the ADRs were not edited, because no statement in them was found to be
+demonstrably wrong.
+
+**Verdict: CONDITIONAL.** Findings by severity: Critical 0, High 0, **Medium 2**, Low 5, Informational 6.
+
+- **SDI-01 (Medium).** `DELETE /api/watchlists/active` deletes the server-side active Watchlist, so a
+  stale page that confirmed "A" can delete "B" (reproduced without any race).
+- **SDI-02 (Medium).** KV lost updates and stale admission reproduced for every same-document pair;
+  `addStock` holds a stale snapshot across the Yahoo call, widening its window; limits are never exceeded.
+- **Low:** SDI-03 legacy non-canonical symbols (save and clear appear successful without effect;
+  prevalence unknown), SDI-04 no security headers or `Cache-Control` on Valuation and error responses
+  (and an overbroad sentence in `research-api.md`), SDI-05 no JWT algorithm allowlist or required `exp`,
+  SDI-06 opt-in per-handler authentication, SDI-07 unmeasured provider and request-rate bounds.
+- **Research:** no defect found in storage, API or client handling.
+
+**Release blockers and decisions required (none decided here).** SDI-01 and SDI-02 need a Product Owner
+correction or explicit risk acceptance before 4.0.0; SDI-03 needs the owner's read-only prevalence check
+first. The Product Owner also decides whether the proposed follow-ups (a narrow explicit-target deletion
+task, an optional add-stock window task, a legacy-symbol task and a small hardening task for
+SDI-04 to SDI-06) precede TASK-056. No risk acceptance was invented.
+
+**Checks executed locally.** `npm audit --audit-level=high` (0 vulnerabilities); targeted unit suites
+(`src/lib/server`, `src/routes`, `src/hooks.server.spec.ts`, `src/research-store`, `src/lib/shared`,
+`scripts`): 57 files, 1,586 tests passed; `npm run test:integration`: 14 files, 95 tests passed;
+`npm run check` (0 errors, 0 warnings), `npm run lint` and `npm run build` passed; a local `wrangler
+deploy --dry-run` bundle and a local `wrangler dev` run of the built Worker without secrets; temporary
+experiments with synthetic data outside the repository (removed). **Not run:** Playwright (no UI or
+contract change), the complete suites, anything remote.
+
+**Pending in GitHub CI and not claimed:** every CI job, CodeQL, and all remote repository and Cloudflare
+settings.
+
+**Deviations and limitations.** No authenticated GitHub or Cloudflare access was available and an
+unauthenticated GitHub API request returned *Not Found*, so remote evidence is marked unverified. No
+secret scanner is installed; a masked pattern scan replaced it. Local Node.js was v26.8.1 against CI's
+24.24.0. Production KV and the deployed Worker were not and must not be inspected, so legacy-data
+prevalence and real KV propagation are unknown. The authenticated built-Worker round trip stays with
+TASK-056.
+
