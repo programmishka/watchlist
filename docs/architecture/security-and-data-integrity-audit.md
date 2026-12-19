@@ -151,6 +151,18 @@ suggestions for the Product Owner to allocate; none is authorized.
 - **Release status:** **Decision.** The roadmap lists *Valuation Persistence Consistency* as not a 4.0.0
   blocker; no explicit Product Owner acceptance of the widened add-stock window was found, so none is
   assumed. Proposed owner: Product Owner decision; optional task for B (proposed TASK-070).
+- **Remediation status (added after the audit; the evidence above is unchanged):** **Alternative B
+  mitigated in [TASK-070](../tasks/070-valuation-concurrency-mitigation.md); not resolved, acceptance
+  pending** GitHub CI and Product Owner acceptance. `addStock` no longer writes the snapshot it read before
+  `resolveSymbol`: after the provider answers it reads the document again, re-resolves the same Watchlist
+  ID and rechecks existence, capacity and duplicates. With deterministic deferred provider responses, C8
+  and the add-stock variants of C3, C4 and C5 failed on the previous code (14 of 22 new tests) and pass
+  now; a target deleted, filled or given the symbol meanwhile is rejected without a write. Cost: one extra
+  KV read per successful addition; provider calls unchanged. **Residual risk (unchanged in kind):** a write
+  committed after the final read, or not yet visible to it under KV eventual consistency, is still lost
+  (a test records this window as a limitation), and C2, C4 to C7, C9 to C11 between mutations without a
+  provider call keep their one-round-trip window. Release status remains **Decision** (accept the residual
+  risk or plan transactional storage, alternative C) before 4.0.0.
 
 ### SDI-03 (Low; Medium if legacy data exists): non-canonical legacy symbols make Target Price save and clear appear successful without effect
 
