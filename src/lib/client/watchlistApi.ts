@@ -130,10 +130,16 @@ export function createWatchlist(name: string): Promise<WatchlistsMetadataRespons
 	});
 }
 
-export function deleteActiveWatchlist(): Promise<WatchlistsMetadataResponse> {
-	return requestJson<WatchlistsMetadataResponse>('/api/watchlists/active', {
-		method: 'DELETE'
-	});
+/**
+ * Calls `DELETE /api/watchlists/{watchlistId}` (TASK-069, SDI-01): the caller
+ * names the Watchlist the user confirmed; the server's active selection never
+ * chooses the target.
+ */
+export function deleteWatchlist(watchlistId: string): Promise<WatchlistsMetadataResponse> {
+	return requestJson<WatchlistsMetadataResponse>(
+		`/api/watchlists/${encodeURIComponent(watchlistId)}`,
+		{ method: 'DELETE' }
+	);
 }
 
 export function addStock(watchlistId: string, symbol: string): Promise<WatchlistView> {

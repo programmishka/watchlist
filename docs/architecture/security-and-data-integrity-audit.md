@@ -104,6 +104,11 @@ suggestions for the Product Owner to allocate; none is authorized.
   document. (a) or (b) change the API contract and need Product Owner approval.
 - **Release status:** **Decision.** Proposed owner: a narrow task (proposed TASK-069), with regression
   tests (stale-tab E2E and service test).
+- **Remediation status (added after the audit; the evidence above is unchanged):** **Implemented in
+  [TASK-069](../tasks/069-explicit-watchlist-deletion-target.md); acceptance pending** GitHub CI and
+  Product Owner acceptance. Option (a) was applied: deletion is `DELETE /api/watchlists/{id}`, the client
+  sends the ID captured at confirmation, and `DELETE /api/watchlists/active` was removed. SDI-02 (KV lost
+  updates) is not addressed by this change and stays open.
 
 ### SDI-02 (Medium for one user with several pages; High for a future multi-user service): KV lost updates and stale admission
 

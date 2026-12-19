@@ -100,12 +100,19 @@
 			return;
 		}
 
+		// TASK-069 (SDI-01): capture the target's immutable ID and name when the
+		// dialog opens; the ID, not the mutable active selection, is what is
+		// deleted after confirmation.
+		const watchlistId = workspace.activeWatchlistId;
+		if (!watchlistId) {
+			return;
+		}
 		const name = workspace.activeWatchlistName ?? 'this watchlist';
 		if (!window.confirm(`Delete watchlist "${name}"?`)) {
 			return;
 		}
 
-		workspace.deleteWatchlist();
+		workspace.deleteWatchlist(watchlistId);
 	}
 </script>
 

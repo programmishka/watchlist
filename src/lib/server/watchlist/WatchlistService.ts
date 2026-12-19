@@ -8,7 +8,6 @@ import {
 	DuplicateSymbolError,
 	InvalidSymbolError,
 	InvalidWatchlistNameError,
-	NoActiveWatchlistError,
 	SymbolNotFoundError,
 	WatchlistLimitReachedError,
 	WatchlistNotFoundError,
@@ -102,25 +101,32 @@ export class WatchlistService {
 		return updatedDocument;
 	}
 
-	async deleteActiveWatchlist(userId: string): Promise<WatchlistsDocument> {
+	/**
+	 * Deletes exactly the Watchlist named by `watchlistId` (TASK-069, SDI-01);
+	 * the stored active selection never chooses the target. A missing or foreign
+	 * ID is `WatchlistNotFoundError` with no write. Deleting the active
+	 * Watchlist selects the previous one in order, or the new first one when the
+	 * first was deleted, and none when it was the last; deleting any other
+	 * Watchlist keeps the stored active selection. Still a whole-document
+	 * read-modify-write without compare-and-swap (ADR-004).
+	 */
+	async deleteWatchlist(userId: string, watchlistId: string): Promise<WatchlistsDocument> {
 		const document = await this.repository.get(userId);
-		const activeIndex =
-			document.activeWatchlistId === undefined
-				? -1
-				: document.watchlists.findIndex((watchlist) => watchlist.id === document.activeWatchlistId);
-
-		if (activeIndex === -1) {
-			throw new NoActiveWatchlistError();
+		const deletedIndex = document.watchlists.findIndex((watchlist) => watchlist.id === watchlistId);
+		if (deletedIndex === -1) {
+			throw new WatchlistNotFoundError(watchlistId);
 		}
 
-		const remaining = document.watchlists.filter((_, index) => index !== activeIndex);
-		let newActiveWatchlistId: string | undefined;
-		if (remaining.length === 0) {
-			newActiveWatchlistId = undefined;
-		} else if (activeIndex === 0) {
-			newActiveWatchlistId = remaining[0].id;
-		} else {
-			newActiveWatchlistId = document.watchlists[activeIndex - 1].id;
+		const remaining = document.watchlists.filter((_, index) => index !== deletedIndex);
+		let newActiveWatchlistId = document.activeWatchlistId;
+		if (watchlistId === document.activeWatchlistId) {
+			if (remaining.length === 0) {
+				newActiveWatchlistId = undefined;
+			} else if (deletedIndex === 0) {
+				newActiveWatchlistId = remaining[0].id;
+			} else {
+				newActiveWatchlistId = document.watchlists[deletedIndex - 1].id;
+			}
 		}
 
 		const updatedDocument: WatchlistsDocument = {

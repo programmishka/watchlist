@@ -12,7 +12,7 @@ import {
 	chooseInitialActiveWatchlistId,
 	clearTargetPriceForActiveStock,
 	createWatchlistAndActivate,
-	deleteActiveWatchlistAndTransition,
+	deleteWatchlistAndTransition,
 	loadInitialWatchlists,
 	removeStockFromActiveWatchlist,
 	setTargetPriceForActiveStock,
@@ -41,7 +41,7 @@ function fakeApi(overrides?: Partial<WatchlistShellApi>): WatchlistShellApi {
 		selectActiveWatchlist: vi.fn(),
 		loadWatchlist: vi.fn(),
 		createWatchlist: vi.fn(),
-		deleteActiveWatchlist: vi.fn(),
+		deleteWatchlist: vi.fn(),
 		addStock: vi.fn(),
 		removeStock: vi.fn(),
 		setTargetPrice: vi.fn(),
@@ -371,7 +371,7 @@ describe('createWatchlistAndActivate', () => {
 	});
 });
 
-describe('deleteActiveWatchlistAndTransition', () => {
+describe('deleteWatchlistAndTransition', () => {
 	function deleteHandlers() {
 		const calls: string[] = [];
 		return {
@@ -388,29 +388,64 @@ describe('deleteActiveWatchlistAndTransition', () => {
 		};
 	}
 
-	it('loads the server-selected replacement watchlist after a successful deletion', async () => {
+	it('deletes the named watchlist and loads the server-selected replacement', async () => {
 		const response = metadata({
 			activeWatchlistId: 'wl-1',
 			watchlists: [{ id: 'wl-1', name: 'Main' }]
 		});
 		const api = fakeApi({
-			deleteActiveWatchlist: vi.fn().mockResolvedValue(response),
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
 			loadWatchlist: vi.fn().mockResolvedValue(view('wl-1'))
 		});
 		const { calls, handlers } = deleteHandlers();
 
-		await deleteActiveWatchlistAndTransition(api, handlers);
+		await deleteWatchlistAndTransition(api, 'wl-2', 'wl-2', handlers);
 
+		expect(api.deleteWatchlist).toHaveBeenCalledExactlyOnceWith('wl-2');
 		expect(api.loadWatchlist).toHaveBeenCalledWith('wl-1');
 		expect(calls).toEqual(['deleting', 'deleted', 'activeLoading', 'activeLoaded']);
 	});
 
-	it('stops without issuing a composed-watchlist GET when the final watchlist is deleted', async () => {
-		const response = metadata({ activeWatchlistId: undefined, watchlists: [] });
-		const api = fakeApi({ deleteActiveWatchlist: vi.fn().mockResolvedValue(response) });
+	it('reports the active selection as changed when the server active differs from the client one', async () => {
+		const response = metadata({
+			activeWatchlistId: 'wl-b',
+			watchlists: [{ id: 'wl-b', name: 'B' }]
+		});
+		const api = fakeApi({
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
+			loadWatchlist: vi.fn().mockResolvedValue(view('wl-b'))
+		});
+		const onDeleted = vi.fn();
+		const { handlers } = deleteHandlers();
+
+		await deleteWatchlistAndTransition(api, 'wl-a', 'wl-a', { ...handlers, onDeleted });
+
+		expect(onDeleted).toHaveBeenCalledWith(response, true);
+		expect(api.loadWatchlist).toHaveBeenCalledWith('wl-b');
+	});
+
+	it('does not reload the composed watchlist when the active selection is unchanged', async () => {
+		const response = metadata({
+			activeWatchlistId: 'wl-b',
+			watchlists: [{ id: 'wl-b', name: 'B' }]
+		});
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockResolvedValue(response) });
+		const onDeleted = vi.fn();
 		const { calls, handlers } = deleteHandlers();
 
-		await deleteActiveWatchlistAndTransition(api, handlers);
+		await deleteWatchlistAndTransition(api, 'wl-a', 'wl-b', { ...handlers, onDeleted });
+
+		expect(onDeleted).toHaveBeenCalledWith(response, false);
+		expect(api.loadWatchlist).not.toHaveBeenCalled();
+		expect(calls).toEqual(['deleting']);
+	});
+
+	it('stops without issuing a composed-watchlist GET when the final watchlist is deleted', async () => {
+		const response = metadata({ activeWatchlistId: undefined, watchlists: [] });
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockResolvedValue(response) });
+		const { calls, handlers } = deleteHandlers();
+
+		await deleteWatchlistAndTransition(api, 'wl-1', 'wl-1', handlers);
 
 		expect(api.loadWatchlist).not.toHaveBeenCalled();
 		expect(calls).toEqual(['deleting', 'deleted', 'noneRemaining']);
@@ -418,13 +453,14 @@ describe('deleteActiveWatchlistAndTransition', () => {
 
 	it('reports a delete failure without changing metadata or issuing a GET', async () => {
 		const error = new WatchlistApiError('INTERNAL_ERROR', 'boom', 500);
-		const api = fakeApi({ deleteActiveWatchlist: vi.fn().mockRejectedValue(error) });
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockRejectedValue(error) });
 		const onDeleteFailed = vi.fn();
+		const onDeleted = vi.fn();
 
-		await deleteActiveWatchlistAndTransition(api, {
+		await deleteWatchlistAndTransition(api, 'wl-1', 'wl-1', {
 			onDeleting: () => {},
 			onDeleteFailed,
-			onDeleted: () => {},
+			onDeleted,
 			onNoWatchlistsRemaining: () => {},
 			onActiveWatchlistLoading: () => {},
 			onActiveWatchlistLoaded: () => {},
@@ -432,6 +468,7 @@ describe('deleteActiveWatchlistAndTransition', () => {
 		});
 
 		expect(onDeleteFailed).toHaveBeenCalledWith(error);
+		expect(onDeleted).not.toHaveBeenCalled();
 		expect(api.loadWatchlist).not.toHaveBeenCalled();
 	});
 
@@ -442,13 +479,13 @@ describe('deleteActiveWatchlistAndTransition', () => {
 			watchlists: [{ id: 'wl-1', name: 'Main' }]
 		});
 		const api = fakeApi({
-			deleteActiveWatchlist: vi.fn().mockResolvedValue(response),
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
 			loadWatchlist: vi.fn().mockRejectedValue(error)
 		});
 		const onDeleted = vi.fn();
 		const onActiveWatchlistError = vi.fn();
 
-		await deleteActiveWatchlistAndTransition(api, {
+		await deleteWatchlistAndTransition(api, 'wl-2', 'wl-2', {
 			onDeleting: () => {},
 			onDeleteFailed: () => {},
 			onDeleted,
@@ -458,7 +495,7 @@ describe('deleteActiveWatchlistAndTransition', () => {
 			onActiveWatchlistError
 		});
 
-		expect(onDeleted).toHaveBeenCalledWith(response);
+		expect(onDeleted).toHaveBeenCalledWith(response, true);
 		expect(onActiveWatchlistError).toHaveBeenCalledWith(error);
 	});
 });

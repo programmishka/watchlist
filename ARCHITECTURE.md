@@ -247,7 +247,7 @@ classDiagram
 | --- | --- |
 | Creation | The name is trimmed and must be 1–50 UTF-16 code units. The new Watchlist becomes active even when others exist. |
 | Active Watchlist | Persisted on every selection; the server is the source of truth for which Watchlist is active. |
-| Deletion | Deletes only the active Watchlist and its memberships; Target Prices are unaffected. The new active Watchlist is the previous one in order, or the new first one if the first was deleted. Deleting the last Watchlist leaves none active. |
+| Deletion | Deletes only the Watchlist **named by the request** (`DELETE /api/watchlists/{id}`) and its memberships; the stored active selection never chooses the target, and an unknown or foreign ID deletes nothing. Target Prices are unaffected. Deleting the active Watchlist selects the previous one in order, or the new first one if the first was deleted, and deleting the last Watchlist leaves none active; deleting any other Watchlist keeps the stored active selection. |
 | Stock removal | Removes only that membership; other Watchlists and the Target Price are unaffected. |
 | Capacity | At most `MAX_STOCKS_PER_WATCHLIST = 1,000` stocks. A full Watchlist rejects additions before any provider call; an over-full legacy Watchlist stays readable and its stocks stay removable. |
 | Watchlists per user | At most `MAX_WATCHLISTS_PER_USER = 50`, counting every stored Watchlist. At or above the limit, creation is rejected (`409 WATCHLIST_LIMIT_REACHED`) after name validation and before any write; selection, stock changes and deletion stay possible, and a legacy document above the limit is returned in full. |
@@ -672,7 +672,7 @@ locale formatting happens in the client.
 | `GET /api/watchlists` | Watchlist metadata | `{ activeWatchlistId?, watchlists: [{ id, name }] }` |
 | `POST /api/watchlists` `{ name }` | Create and activate a Watchlist | metadata |
 | `PUT /api/watchlists/active` `{ watchlistId }` | Select the active Watchlist | metadata |
-| `DELETE /api/watchlists/active` | Delete the active Watchlist | metadata (with the replacement active ID) |
+| `DELETE /api/watchlists/{id}` | Delete the named Watchlist (never the active one implicitly) | metadata (with the resulting active ID) |
 | `GET /api/watchlists/{id}` | Composed Watchlist | `{ id, name, stocks[], warnings[] }` |
 | `POST /api/watchlists/{id}/stocks` `{ symbol }` | Add a stock | composed Watchlist |
 | `DELETE /api/watchlists/{id}/stocks/{symbol}` | Remove a stock | composed Watchlist |
@@ -690,6 +690,14 @@ Design choices:
 - `PUT /api/target-prices/{symbol}` saves first and then tries a quote lookup to return a
   fresh distance. If the lookup fails, the save is **not** rolled back: the response carries
   the saved value, omits the distance and includes a `MARKET_DATA_UNAVAILABLE` warning.
+- `DELETE /api/watchlists/{id}` makes no provider call. The ID is length-bounded like every Watchlist ID
+  (`400 INVALID_REQUEST` above 64 characters, before any persistence access) and resolved only inside the
+  authenticated user's document; an unknown or another user's ID is `404 WATCHLIST_NOT_FOUND` without a
+  write, and the ID is never replaced by the active selection. The former `DELETE /api/watchlists/active`
+  no longer exists: that route answers only `PUT`, so the old request is a `405` and deletes nothing.
+  A failed KV write is `500 PERSISTENCE_ERROR`, never a success. Like every mutation it is a whole-document
+  read-modify-write without compare-and-swap ([§8.2](#82-consistency-and-concurrency)): addressing the
+  target removes the wrong-target defect, not a concurrent-write loss.
 - `DELETE /api/target-prices/{symbol}` has no request body. It applies the same canonical symbol
   rule as `PUT` (`400 INVALID_SYMBOL`), removes the entry and returns the PUT shape with
   `targetPrice` and `distanceToTarget` omitted, both now unavailable; `symbol` is the canonical
@@ -710,7 +718,7 @@ Errors use one stable shape that does not depend on internal class names:
 | 400 | `INVALID_REQUEST`, `INVALID_WATCHLIST_NAME`, `INVALID_STOCK_SYMBOL` (stock addition and removal), `INVALID_SYMBOL` (Target Price and Research path), `INVALID_TARGET_PRICE`, `INVALID_TOTAL_SAVINGS`, `INVALID_RESEARCH_REVIEW` (with field reasons), `INVALID_CURSOR` |
 | 401 | `UNAUTHENTICATED` |
 | 404 | `WATCHLIST_NOT_FOUND`, `SYMBOL_NOT_FOUND`, `RESEARCH_REVIEW_NOT_FOUND` |
-| 409 | `DUPLICATE_SYMBOL`, `WATCHLIST_STOCK_LIMIT_REACHED`, `WATCHLIST_LIMIT_REACHED`, `TARGET_PRICE_LIMIT_REACHED`, `NO_ACTIVE_WATCHLIST`, `RESEARCH_CONFLICT` (with the current version), `RESEARCH_REVIEW_NOT_EDITABLE`, `RESEARCH_RETRY_KEY_REUSED`, `RESEARCH_HISTORY_LIMIT_REACHED`, `RESEARCH_SYMBOL_LIMIT_REACHED`, `STORAGE_BUDGET_EXCEEDED` |
+| 409 | `DUPLICATE_SYMBOL`, `WATCHLIST_STOCK_LIMIT_REACHED`, `WATCHLIST_LIMIT_REACHED`, `TARGET_PRICE_LIMIT_REACHED`, `RESEARCH_CONFLICT` (with the current version), `RESEARCH_REVIEW_NOT_EDITABLE`, `RESEARCH_RETRY_KEY_REUSED`, `RESEARCH_HISTORY_LIMIT_REACHED`, `RESEARCH_SYMBOL_LIMIT_REACHED`, `STORAGE_BUDGET_EXCEEDED` |
 | 413 | `PAYLOAD_TOO_LARGE` |
 | 422 | `UNKNOWN_STOCK_SYMBOL` (unknown or not an equity) |
 | 500 | `PERSISTENCE_ERROR`, `INTERNAL_ERROR` |
@@ -1117,9 +1125,13 @@ present only for displayable values, so CSS truncation never hides digits.
 - **Server-authoritative selection.** Switching Watchlists first persists the selection
   (`PUT /api/watchlists/active`) and loads the composed view only after that succeeds. After
   a create or delete, the client follows the `activeWatchlistId` returned by the server; it
-  never chooses a replacement itself.
-- **Active-Watchlist transition reset.** A *successful* switch, create or delete resets the
-  filter, resets the sort to Name ascending and discards any allocation result. This is
+  never chooses a replacement itself. Deletion names the Watchlist the user confirmed: its ID is
+  captured when the confirmation opens and sent unchanged, not re-read from the mutable active
+  selection.
+- **Active-Watchlist transition reset.** A *successful* switch, create or delete that changes the
+  active Watchlist resets the filter, resets the sort to Name ascending and discards any allocation
+  result; a deletion whose response leaves the active Watchlist unchanged keeps the loaded view and
+  these states. This is
   implemented once, in `applyActiveWatchlistTransitionReset()`.
 - **Allocation invalidation.** A successful stock addition, stock removal, Target Price save
   (including a save that comes back with a market-data warning) or Target Price clear discards the
@@ -1624,7 +1636,7 @@ it has been read (but before any provider call or write).
 | Field (Research storage) | Retry key; history page; history cursor; summary batch | 1–64 characters of `[A-Za-z0-9_-]`; 20 default, 25 maximum; ≤ 256 characters; ≤ 1,000 symbols | Before any storage work |
 | Client-only UX | Company-name filter | ≤ 100 characters; never sent to the server | Browser only; not a security control |
 
-Requests without a body (`GET`, `DELETE /api/watchlists/active`,
+Requests without a body (`GET`, `DELETE /api/watchlists/{id}`,
 `DELETE …/stocks/{symbol}`, `DELETE /api/target-prices/{symbol}`) do not read a request body at all; the 4 KiB limit does not apply
 to them. Path parameters are bounded as listed above, and otherwise only by the platform's
 URL limits.

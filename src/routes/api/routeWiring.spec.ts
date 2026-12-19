@@ -4,8 +4,12 @@ import { MAX_JSON_REQUEST_BODY_BYTES } from '#lib/server/api/requestBody.js';
 import { MAX_TARGET_PRICES_PER_USER } from '#lib/server/target-price/TargetPriceService.js';
 import { MAX_WATCHLISTS_PER_USER } from '#lib/server/watchlist/WatchlistService.js';
 import { withEnv } from 'cloudflare:workers';
-import { DELETE as activeDeleteRoute, PUT as activePutRoute } from './watchlists/active/+server';
-import { GET as watchlistGetRoute } from './watchlists/[watchlistId]/+server';
+import * as activeRouteModule from './watchlists/active/+server';
+import { PUT as activePutRoute } from './watchlists/active/+server';
+import {
+	DELETE as watchlistDeleteRoute,
+	GET as watchlistGetRoute
+} from './watchlists/[watchlistId]/+server';
 import { DELETE as stockDeleteRoute } from './watchlists/[watchlistId]/stocks/[symbol]/+server';
 import { POST as stocksPostRoute } from './watchlists/[watchlistId]/stocks/+server';
 import { GET as watchlistsGetRoute, POST as watchlistsPostRoute } from './watchlists/+server';
@@ -23,7 +27,7 @@ function withBindings<H extends (event: any) => unknown>(handler: H): H {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	return ((event: any) => withEnv(event?.platform?.env ?? {}, () => handler(event))) as H;
 }
-const activeDelete = withBindings(activeDeleteRoute);
+const watchlistDelete = withBindings(watchlistDeleteRoute);
 const activePut = withBindings(activePutRoute);
 const watchlistGet = withBindings(watchlistGetRoute);
 const stockDelete = withBindings(stockDeleteRoute);
@@ -98,7 +102,10 @@ describe('API route authentication wiring (real +server.ts handlers)', () => {
 			'PUT /api/watchlists/active',
 			() => activePut(unauthenticatedEvent({ request: jsonRequest({ watchlistId: 'wl-1' }) }))
 		],
-		['DELETE /api/watchlists/active', () => activeDelete(unauthenticatedEvent())],
+		[
+			'DELETE /api/watchlists/[id]',
+			() => watchlistDelete(unauthenticatedEvent({ params: { watchlistId: 'wl-1' } }))
+		],
 		[
 			'GET /api/watchlists/[id]',
 			() => watchlistGet(unauthenticatedEvent({ params: { watchlistId: 'wl-1' } }))
@@ -326,6 +333,17 @@ describe('Watchlist ID boundary (TASK-038, real +server.ts handlers)', () => {
 				)
 		],
 		[
+			'DELETE /api/watchlists/[id]',
+			() =>
+				watchlistDelete(
+					unauthenticatedEvent({
+						locals: authenticatedLocals,
+						params: { watchlistId: OVER_LIMIT_ID },
+						platform: undefined
+					})
+				)
+		],
+		[
 			'POST /api/watchlists/[id]/stocks',
 			() =>
 				stocksPost(
@@ -504,14 +522,18 @@ describe('Valuation capacity admission (TASK-061, real +server.ts handlers, fake
 		expect(body.watchlists).toHaveLength(MAX_WATCHLISTS_PER_USER + 2);
 	});
 
-	it('DELETE /api/watchlists/active still deletes at the limit', async () => {
+	it('DELETE /api/watchlists/[id] still deletes at the limit', async () => {
 		const kv = await seededKv(
 			'user:user-1:watchlists',
 			watchlistsDocument(MAX_WATCHLISTS_PER_USER)
 		);
 
-		const response = await activeDelete(
-			unauthenticatedEvent({ locals, platform: { env: { WATCHLIST_KV: kv } } })
+		const response = await watchlistDelete(
+			unauthenticatedEvent({
+				locals,
+				params: { watchlistId: 'wl-1' },
+				platform: { env: { WATCHLIST_KV: kv } }
+			})
 		);
 		const body = (await response.json()) as { watchlists: unknown[] };
 
@@ -608,7 +630,7 @@ describe('Invalid authenticated identity (O13, real +server.ts handlers)', () =>
 		['GET /api/watchlists', (e) => watchlistsGet(e)],
 		['POST /api/watchlists', (e) => watchlistsPost(e)],
 		['PUT /api/watchlists/active', (e) => activePut(e)],
-		['DELETE /api/watchlists/active', (e) => activeDelete(e)],
+		['DELETE /api/watchlists/[id]', (e) => watchlistDelete(e)],
 		['GET /api/watchlists/[id]', (e) => watchlistGet(e)],
 		['POST /api/watchlists/[id]/stocks', (e) => stocksPost(e)],
 		['DELETE /api/watchlists/[id]/stocks/[symbol]', (e) => stockDelete(e)],
@@ -779,6 +801,140 @@ describe('Stock removal symbol boundary (O13/TASK-054, real +server.ts handler)'
 
 		expect(response.status).toBe(200);
 		expect(await kv.get('user:user-2:watchlists')).toBe(other);
+	});
+});
+
+describe('DELETE /api/watchlists/[id] (TASK-069, SDI-01, real +server.ts handlers, fake KV, no network)', () => {
+	const KEY = 'user:user-1:watchlists';
+	const PRICES_KEY = 'user:user-1:target-prices';
+
+	class CountingKv extends FakeKv {
+		puts = 0;
+		gets = 0;
+		failPuts = false;
+		override async get(key: string): Promise<string | null> {
+			this.gets++;
+			return super.get(key);
+		}
+		override async put(key: string, value: string): Promise<void> {
+			if (this.failPuts) {
+				throw new Error('simulated KV write failure');
+			}
+			this.puts++;
+			await super.put(key, value);
+		}
+	}
+
+	const document = (activeWatchlistId: string | undefined) => ({
+		activeWatchlistId,
+		watchlists: [
+			{ id: 'a', name: 'A', symbols: ['AAPL'] },
+			{ id: 'b', name: 'B', symbols: ['MSFT'] },
+			{ id: 'c', name: 'C', symbols: [] }
+		]
+	});
+
+	async function seededKv(active: string | undefined = 'b'): Promise<CountingKv> {
+		const kv = new CountingKv();
+		await kv.put(KEY, JSON.stringify(document(active)));
+		await kv.put(PRICES_KEY, JSON.stringify({ AAPL: 150, MSFT: 400 }));
+		await kv.put(
+			'user:user-2:watchlists',
+			JSON.stringify({
+				activeWatchlistId: 'foreign',
+				watchlists: [{ id: 'foreign', name: 'Foreign', symbols: [] }]
+			})
+		);
+		kv.puts = 0;
+		return kv;
+	}
+
+	function remove(watchlistId: string, kv: unknown, userId = 'user-1') {
+		return watchlistDelete(
+			unauthenticatedEvent({
+				locals: { user: { id: userId } },
+				params: { watchlistId },
+				platform: { env: { WATCHLIST_KV: kv } },
+				request: new Request('https://example.test', { method: 'DELETE' })
+			})
+		);
+	}
+
+	it('exposes no DELETE handler on the obsolete /api/watchlists/active route (SvelteKit answers 405)', () => {
+		expect('DELETE' in activeRouteModule).toBe(false);
+		expect(Object.keys(activeRouteModule)).toEqual(['PUT']);
+	});
+
+	it('deletes the addressed Watchlist while another is active on the server (stale-tab scenario)', async () => {
+		const kv = await seededKv('b');
+
+		const response = await remove('a', kv);
+		const body = (await response.json()) as { activeWatchlistId?: string; watchlists: unknown[] };
+
+		expect(response.status).toBe(200);
+		expect(body).toEqual({
+			activeWatchlistId: 'b',
+			watchlists: [
+				{ id: 'b', name: 'B' },
+				{ id: 'c', name: 'C' }
+			]
+		});
+		const stored = JSON.parse((await kv.get(KEY)) as string);
+		expect(stored.activeWatchlistId).toBe('b');
+		expect(stored.watchlists).toEqual([
+			{ id: 'b', name: 'B', symbols: ['MSFT'] },
+			{ id: 'c', name: 'C', symbols: [] }
+		]);
+		expect(kv.puts).toBe(1);
+	});
+
+	it('selects the deterministic successor when the addressed Watchlist is the active one', async () => {
+		const kv = await seededKv('b');
+
+		const body = (await (await remove('b', kv)).json()) as { activeWatchlistId?: string };
+
+		expect(body.activeWatchlistId).toBe('a');
+	});
+
+	it("keeps Target Prices and the other user's document untouched", async () => {
+		const kv = await seededKv('b');
+		const foreignBefore = await kv.get('user:user-2:watchlists');
+
+		await remove('a', kv);
+
+		expect(JSON.parse((await kv.get(PRICES_KEY)) as string)).toEqual({ AAPL: 150, MSFT: 400 });
+		expect(await kv.get('user:user-2:watchlists')).toBe(foreignBefore);
+	});
+
+	it.each([
+		['an unknown ID', 'zzz'],
+		["another user's ID", 'foreign'],
+		['the literal "active"', 'active']
+	])('returns 404 WATCHLIST_NOT_FOUND for %s without a write', async (_label, id) => {
+		const kv = await seededKv('b');
+		const before = await kv.get(KEY);
+
+		await expectApiError(await remove(id, kv), 404, 'WATCHLIST_NOT_FOUND');
+		expect(kv.puts).toBe(0);
+		expect(await kv.get(KEY)).toBe(before);
+	});
+
+	it('returns 400 INVALID_REQUEST for an over-long ID before any KV access', async () => {
+		const kv = await seededKv('b');
+		kv.gets = 0;
+
+		await expectApiError(await remove('a'.repeat(65), kv), 400, 'INVALID_REQUEST');
+		expect(kv.gets).toBe(0);
+		expect(kv.puts).toBe(0);
+	});
+
+	it('returns 500 PERSISTENCE_ERROR, not success, when the write fails', async () => {
+		const kv = await seededKv('b');
+		const before = await kv.get(KEY);
+		kv.failPuts = true;
+
+		await expectApiError(await remove('a', kv), 500, 'PERSISTENCE_ERROR');
+		expect(await kv.get(KEY)).toBe(before);
 	});
 });
 

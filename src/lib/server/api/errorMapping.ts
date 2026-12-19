@@ -13,7 +13,6 @@ import {
 	DuplicateSymbolError,
 	InvalidSymbolError as InvalidWatchlistSymbolError,
 	InvalidWatchlistNameError,
-	NoActiveWatchlistError,
 	SymbolNotFoundError,
 	UnknownStockSymbolError,
 	WatchlistLimitReachedError,
@@ -189,9 +188,6 @@ export function mapErrorToResponse(error: unknown): Response {
 			'TARGET_PRICE_LIMIT_REACHED',
 			`You can store target prices for up to ${MAX_TARGET_PRICES_PER_USER.toLocaleString('en-US')} stocks, including stocks removed from watchlists. Existing target prices can still be changed, or cleared to free up space.`
 		);
-	}
-	if (error instanceof NoActiveWatchlistError) {
-		return errorResponse(409, 'NO_ACTIVE_WATCHLIST', 'There is no active watchlist.');
 	}
 	if (error instanceof UnknownStockSymbolError) {
 		return errorResponse(422, 'UNKNOWN_STOCK_SYMBOL', 'This is not a supported stock symbol.');

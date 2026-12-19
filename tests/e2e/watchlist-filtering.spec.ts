@@ -5,7 +5,7 @@ import { AAPL_STOCK, GAW_L_STOCK, SAP_DE_STOCK, UNKNOWN_STOCK } from './fixtures
 import {
 	mockAddStock,
 	mockCreateWatchlist,
-	mockDeleteActiveWatchlist,
+	mockDeleteWatchlist,
 	mockRemoveStock,
 	mockSelectActiveWatchlist,
 	mockSetTargetPrice,
@@ -223,7 +223,7 @@ test.describe('Watchlist filtering', () => {
 			stocks: [SAP_DE_STOCK],
 			warnings: []
 		});
-		await mockDeleteActiveWatchlist(page, {
+		await mockDeleteWatchlist(page, 'wl-1', {
 			activeWatchlistId: 'wl-2',
 			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
 		});

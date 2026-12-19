@@ -11,7 +11,7 @@ import {
 	mockAddStock,
 	mockCalculateInvestmentAllocation,
 	mockCreateWatchlist,
-	mockDeleteActiveWatchlist,
+	mockDeleteWatchlist,
 	mockRemoveStock,
 	mockSelectActiveWatchlist,
 	mockSetTargetPrice,
@@ -627,7 +627,7 @@ test.describe('Investment allocation', () => {
 			warnings: []
 		});
 		await mockCalculateInvestmentAllocation(page, WATCHLIST_ID, () => DETERMINISTIC_ALLOCATION);
-		await mockDeleteActiveWatchlist(page, {
+		await mockDeleteWatchlist(page, WATCHLIST_ID, {
 			activeWatchlistId: 'wl-2',
 			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
 		});
