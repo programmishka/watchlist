@@ -1,0 +1,77 @@
+# TASK-069 — Explicit Watchlist Deletion Target
+
+**Status:** Ready  
+**Finding:** SDI-01 (Medium, release blocker)  
+**Prerequisite:** TASK-055 audit completed; work from current `develop`.
+
+## 1. Context and objective
+
+The TASK-055 audit reproduced a destructive-operation defect: `DELETE /api/watchlists/active` deletes the server's currently active Watchlist rather than the Watchlist the user confirmed deleting. A stale tab can confirm deletion of A while another tab has selected B; B is then deleted. No concurrent write is required to reproduce this defect.
+
+Make deletion explicitly resource-addressed. Preserve the existing UI and KV architecture. This task resolves SDI-01, not the general KV lost-update finding SDI-02.
+
+## 2. Inspect the existing implementation
+
+Trace the deletion flow from the confirmation dialog through WatchlistWorkspace, client API/shell, route, service and repository. Inspect the current identifier grammar, error mapping, active-selection fallback, last-Watchlist policy, allocation invalidation and Research summary lifecycle. Verify the audit reproduction against the current tree. Reuse existing conventions rather than introducing new abstractions.
+
+## 3. API and server behaviour
+
+- Replace the destructive `DELETE /api/watchlists/active` operation with `DELETE /api/watchlists/{watchlistId}`. Remove the old destructive behaviour entirely; an old client must fail safely, never delete the current active Watchlist implicitly. Preserve unrelated methods on the existing route.
+- Authenticate using the existing identity boundary. Resolve the requested ID exclusively within the authenticated user's document; never accept a client-supplied user identity.
+- Validate the decoded ID using the existing identifier rules and appropriate input bounds before persistence access. If the existing rules are insufficient, report the gap and propose the smallest compatible validation rule.
+- Delete only the explicitly addressed Watchlist. Never fall back to another target when the ID is absent, invalid or unknown.
+- Return the existing appropriate not-found response for missing or foreign IDs, without distinguishing foreign ownership. No write on rejection.
+- When deleting the active Watchlist, preserve the existing deterministic successor-selection and last-Watchlist rules. When deleting a non-active Watchlist, preserve the current server-side active selection.
+- Preserve the existing response shape where possible, including authoritative resulting membership and active selection. Document any necessary contract change.
+- Preserve Target Prices, Research data and all unrelated Watchlists. Do not call market-data providers merely to perform deletion. If the existing response composition requires market data, preserve its established failure semantics and distinguish committed deletion from subsequent refresh failure.
+- Persistence errors must not be reported as successful deletion.
+
+## 4. Client and UI
+
+Capture the immutable Watchlist ID and display name at the point the user confirms the destructive action. Pass that same ID through the entire client workflow; do not re-read a mutable active ID after confirmation or an asynchronous boundary.
+
+Reuse the existing confirmation UI, busy guards and error display. Cancellation sends no request. Prevent duplicate submissions using existing mechanisms. Apply the authoritative server result and reconcile active selection, visible stocks, filter/sort state, allocation and Research summary lifecycle according to existing transition rules. Do not unnecessarily reset state when the active Watchlist has not changed. A stale or failed response must not be treated as successful deletion. Do not introduce a new UI control or a new workspace.
+
+## 5. Regression tests
+
+Add focused tests at the relevant service, route, client/workspace and E2E boundaries:
+
+- Reproduce the audit scenario deterministically: confirm A in a stale client while B is active on the server; delete A only, preserve B and its active selection.
+- Delete the active Watchlist and verify the existing successor-selection behaviour.
+- Delete a non-active Watchlist and verify the active selection remains unchanged.
+- Preserve the existing last-Watchlist policy.
+- Missing, malformed and foreign IDs cannot delete anything; verify no persistence writes and no foreign-data disclosure.
+- Unauthenticated requests fail closed. The obsolete active DELETE route cannot mutate data.
+- Cancellation, duplicate submission, persistence failure and authoritative response reconciliation.
+- Verify exact request method and ID, and preservation of unrelated Watchlists, retained Target Prices and Research data.
+- Preserve existing meaningful assertions; update only tests whose old contract is intentionally superseded. Use deterministic request synchronization, not sleeps or increased retries.
+
+Use synthetic data only. Do not inspect production KV.
+
+## 6. Non-goals
+
+No KV-to-Durable-Object migration, locking framework, general concurrency redesign, new dependencies, new infrastructure scripts, broad API refactoring, Research changes or production migration. SDI-02 remains open for TASK-070. Do not claim atomic deletion or elimination of lost updates: KV still lacks transactional read-modify-write semantics.
+
+## 7. Verification
+
+Follow the CI-backed verification policy in CLAUDE.md. Run targeted unit tests and affected Watchlist management E2E specs on both applicable browser projects, plus `npm run check`, `npm run lint` and `npm run build`. Run targeted integration tests if an affected integration boundary requires them. Delegate full regression, dependency checks and CodeQL to GitHub CI. Keep failOnFlakyTests enabled. Do not repeatedly run successful suites.
+
+## 8. Documentation
+
+Update existing documents in place, concisely: ARCHITECTURE.md, relevant API/development documentation if applicable, the SDI-01 finding in the audit report (preserve original evidence), ROADMAP.md and this task record. Record the old endpoint's removal and the residual KV limitation. No new design document is required. Keep SDI-02 and other audit findings open. Mark SDI-01 implemented with acceptance pending until remote verification and Product Owner acceptance.
+
+## 9. Acceptance criteria
+
+1. The audit's stale-tab scenario can no longer delete the wrong Watchlist.
+2. Every destructive Watchlist request explicitly names its target and is scoped to the authenticated user.
+3. Invalid or missing targets and the obsolete implicit deletion route fail safely.
+4. Active-selection, last-Watchlist and unrelated-data semantics are preserved.
+5. Existing UI remains usable in Table and Card presentations, with correct confirmation and error handling.
+6. Targeted regression tests and static verification pass; full CI and CodeQL are pending until the Product Owner pushes.
+7. Documentation reflects actual behaviour and does not overstate concurrency guarantees.
+
+## 10. Completion and handoff
+
+Report changed files, exact API contract, reproduction and regression evidence, local checks, pending CI checks, deviations and remaining limitations. Mark Done only for local technical completion; Product Owner acceptance is separate. Stop and request a decision if preserving the existing behaviour requires a broader architecture or data migration change.
+
+Do not stage, commit, push, merge, deploy, access production data or modify remote settings. Stop before TASK-070.
