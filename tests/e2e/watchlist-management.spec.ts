@@ -582,7 +582,7 @@ test.describe('Watchlist management', () => {
 
 	test('keeps every tab and shows the error when the confirmed watchlist no longer exists', async ({
 		page
-	}) => {
+	}, testInfo) => {
 		await mockWatchlistsMetadata(page, {
 			activeWatchlistId: 'wl-1',
 			watchlists: [
@@ -608,9 +608,23 @@ test.describe('Watchlist management', () => {
 		await expect.poll(() => deleteCalls.calls).toEqual(['wl-1']);
 		await expect(page.getByRole('alert')).toContainText('The watchlist was not found.');
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
-		await expect(page.getByRole('tab', { name: 'Dividend' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Remove watchlist "Main"' })).toBeEnabled();
 		await expect(page.getByText('AAPL')).toBeVisible();
 		expect(viewCalls.calls).toEqual(['wl-1']);
+
+		// Dividend is still listed. The mobile direct-tab capacity is 1 (TASK-035), so there the
+		// inactive Watchlist is an item of the "Watchlists" overflow disclosure, not a tab.
+		if (testInfo.project.name === 'chromium-mobile') {
+			await expect(page.getByRole('tab')).toHaveCount(1);
+			await page.getByRole('button', { name: 'Watchlists' }).click();
+			await expect(page.getByRole('button', { name: 'Dividend', exact: true })).toBeVisible();
+		} else {
+			await expect(page.getByRole('tab')).toHaveCount(2);
+			await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
+				'aria-selected',
+				'false'
+			);
+		}
 	});
 
 	test('keeps the replacement tab active and shows a content error when the replacement load fails', async ({

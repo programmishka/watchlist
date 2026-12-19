@@ -131,3 +131,25 @@ compare-and-swap (ADR-004): a concurrent write from another page can still be lo
 This task removes the wrong-target defect only; SDI-02 stays open for TASK-070. A stale page that confirms a
 Watchlist already deleted elsewhere receives `404` and shows the error; its tab list is not refreshed until
 the next load.
+
+### Follow-up: mobile E2E regression fix
+
+**Failure.** GitHub CI failed `watchlist-management.spec.ts` › "keeps every tab and shows the error when the
+confirmed watchlist no longer exists" on `chromium-mobile` (including retries) at
+`expect(page.getByRole('tab', { name: 'Dividend' })).toBeVisible()`.
+
+**Cause: test defect, not an application regression.** The mobile navigation has a direct-tab capacity of 1
+(TASK-035): the inactive Watchlist is an item of the "Watchlists" overflow disclosure, a plain button, not a
+`role="tab"`. The assertion assumed the desktop layout. The application kept every Watchlist and the active
+selection after the `404`, as required. The defect was not caught locally because the targeted Playwright run
+used a `-g` title filter that did not match this test, so it never ran; the earlier verification statement
+overstated coverage for this one test.
+
+**Correction.** The test now asserts on both projects that Main stays the selected tab, its delete control is
+enabled, its content is shown and no extra composed-Watchlist GET occurred. Dividend's presence is checked with
+the existing responsive pattern: two tabs with Dividend unselected on desktop; one tab and Dividend as an item
+of the opened "Watchlists" disclosure on mobile. No application change, no skip, no timeout, retry or sleep.
+
+**Verification.** `CI=1 npx playwright test tests/e2e/watchlist-management.spec.ts` (both projects, CI retries
+and `failOnFlakyTests`): 40 passed, 2 skipped by existing project-specific skips, none flaky. `npm run check`,
+`npm run lint` and `npm run build` passed. Full regression remains pending in GitHub CI.
