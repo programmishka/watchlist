@@ -1,6 +1,6 @@
 # TASK-070 — Valuation Concurrency Mitigation
 
-**Status:** Ready  
+**Status:** Done  
 **Finding:** SDI-02 (TASK-055), Medium  
 **Prerequisite:** TASK-069 accepted after successful PR and post-merge CI.  
 **Suggested branch:** `fix/070-valuation-concurrency-mitigation`
@@ -82,3 +82,85 @@ Explicitly distinguish changes observed by the final read from writes occurring 
 ## 9. Completion and boundaries
 
 Mark Done only for local technical completion if the implementation criteria are satisfied. Report pending CI and acceptance explicitly. Do not access production data, deploy, modify remote settings, stage, commit, push, merge, stash or otherwise change Git state. Stop before TASK-071 or TASK-072. TASK-071 remains conditional on the legacy-symbol assessment.
+
+## 10. Completion record
+
+**State:** local technical completion only. GitHub CI and Product Owner acceptance are pending; SDI-02 is
+mitigated, not resolved, and its residual risk is not accepted.
+
+**Mutation inventory (current code, before the change).** Every Valuation mutation is one whole-document
+`get` → validate → `save` through the repository; the route validates input and identity first.
+
+| Mutation | Between read and write | Response |
+| --- | --- | --- |
+| Create Watchlist | name check before the read; limit check; no other await | the written document |
+| Select active | existence check; no other await | the written document |
+| Delete Watchlist (TASK-069) | target by path ID; successor rule; no other await | the written document |
+| **Add stock** | admission checks, then **`resolveSymbol` (Yahoo)**, then a write of the pre-provider snapshot at the pre-provider index | composed by a fresh read by path ID after the write |
+| Remove stock | route-bounded symbol; existence and membership; no other await | composed after the write |
+| Save Target Price | symbol, value, then limit check; no other await. The **quote lookup runs after the write**, a failure only adds a warning | from the written document plus the quote |
+| Clear Target Price | absent entry is a success without a write; no other await | `{ symbol, warnings: [] }` |
+
+Only add-stock had an avoidable wait; the other windows are one KV read-and-write round trip, which this
+task does not change. No mutation resolved its target from the active selection; add-stock reused its
+pre-await index on the stale document (no redirect, but a stale write). The Target Price quote already
+follows persistence, so no change applies there and its partial-success semantics are unchanged.
+
+**Change.** `WatchlistService.prepareAddSymbol` now only admits (same checks and errors, no write, no
+snapshot returned). `commitAddSymbol(userId, watchlistId, symbol)` reads the document again, re-resolves the
+same ID through the shared private `admitSymbolAddition` check (existence `404 WATCHLIST_NOT_FOUND`, capacity
+`409 WATCHLIST_STOCK_LIMIT_REACHED`, duplicate `409 DUPLICATE_SYMBOL`) and writes the addition into that
+snapshot with nothing awaited in between. `AddStockToWatchlistService` carries only the ID across the
+provider call. `WatchlistService.addSymbol` keeps one read and one write. The `PreparedSymbolAddition` type
+was removed (no other user). Routes, DTOs, error mapping, client code, keys and documents are unchanged.
+
+**Experiment (deterministic, synthetic data).** `src/lib/server/watchlist/addStockConcurrency.spec.ts`
+(22 tests) holds `resolveSymbol` on a deferred promise and commits a concurrent mutation through a second
+`WatchlistService` on the same repository, whose fake copies values like the KV JSON round trip. No sleeps or
+timers. Against the **original** code 14 tests failed and 8 passed (rejection paths and the limitation test,
+whose behaviour must not change): the created Watchlist was lost (audit C8) and the selection reverted to
+`wl-a`; a concurrent stock add to the same or another Watchlist was lost; a removal was undone (C4); a
+deleted other Watchlist and a **deleted target** were resurrected (C5), the latter acknowledged as a success;
+a concurrently added duplicate and a concurrently filled Watchlist were acknowledged with a write; a failed
+final read could not occur (one read). With the **change**, all 22 pass: covered are other-Watchlist create,
+add and delete; same-Watchlist add and removal; a changed selection (not redirected, not reverted); a moved
+target index; a deleted target (`404`, no write, not recreated); a duplicate (`409`, no write); capacity
+filled to 1,000 during the wait (`409`, no write); a legacy over-limit Watchlist (1,005 stocks) kept
+untruncated while its removal stays effective; user isolation; provider failure and unknown symbol (no final
+read, no write); final-read and write failures (`PersistenceError`, stored document unchanged); and the stale
+selection through the `addStock` route handler (response is the addressed Watchlist, stored selection stays
+as changed). Existing Target Price behaviour is unaffected (separate document, unchanged code; its specs pass).
+
+**KV and provider cost.** A successful addition: before one admission read and one write, now **two reads
+and one write** in the service (plus the unchanged two reads of the composed response: 4 reads and 1 write
+per request instead of 3 and 1). Invalid symbol: 0 reads; missing target or duplicate at admission: 1 read;
+provider failure or unknown symbol: 1 read, no write, as before. `resolveSymbol` is called exactly once, and
+the composition's `getQuotes` call is unchanged.
+
+**Remaining limitation (recorded, not a guarantee).** The final test injects a create between the final
+read and the write: both writes are acknowledged and the created Watchlist is lost. That window, writes the
+final read does not observe because of KV eventual consistency across locations (not reproducible locally;
+real KV can only be worse), and every concurrent pair of the other mutations keep the last-writer-wins
+behaviour of ADR-004. The composed response is still read after the write and may reflect a later write or
+a stale replica, as before. The Product Owner must decide before 4.0.0 whether to accept this residual
+risk; a transactional persistence assessment is proposed (not approved) in `docs/ROADMAP.md`.
+
+**Changed files.** Source: `src/lib/server/watchlist/WatchlistService.ts`,
+`src/lib/server/watchlist/AddStockToWatchlistService.ts`. Tests: new
+`src/lib/server/watchlist/addStockConcurrency.spec.ts`; no existing test changed. Documentation:
+`ARCHITECTURE.md` (§6.4 service table, §8.2 mutation windows and limitations, §11.2 sequence), the SDI-02
+entry of `docs/architecture/security-and-data-integrity-audit.md` (remediation status appended; evidence
+unchanged), `docs/ROADMAP.md` (TASK-070 row, open decision, release gate 4, deferred idea) and this record.
+
+**Local verification.** `npx vitest run src/lib/server/watchlist src/lib/server/api/watchlistHandlers.spec.ts
+src/lib/server/api/errorMapping.spec.ts`: 9 files, 240 tests passed. `npx vitest run
+src/routes/api/routeWiring.spec.ts src/lib/server/target-price`: 3 files, 196 tests passed. `npm run check`
+(0 errors, 0 warnings), `npm run lint` and `npm run build` passed. Not run: Playwright (no client code, request,
+response or error code changed; the client already sends the Watchlist ID and renders the response for it)
+and storage integration tests (no repository or storage contract changed).
+
+**Pending in GitHub CI.** Complete unit (with coverage), storage-integration and browser suites, build
+verification, dependency audit and review, CodeQL and the `CI Gate`.
+
+**Deviations.** None from the scope. The work is on branch `feature/070-Valuation-Concurrency-Mitigation`
+(created by the Product Owner) rather than the suggested `fix/070-valuation-concurrency-mitigation`.

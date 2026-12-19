@@ -516,7 +516,7 @@ src/lib/shared/                     client-safe pure modules (symbol grammar, bo
 | Service | Responsibility |
 | --- | --- |
 | `WatchlistService` | Create, select and delete Watchlists; add and remove symbols in the stored document; enforce name, duplicate and capacity rules. |
-| `AddStockToWatchlistService` | Normalize and validate the symbol, check capacity and duplicates, call `resolveSymbol`, then persist through `WatchlistService`. |
+| `AddStockToWatchlistService` | Normalize and validate the symbol, check capacity and duplicates, call `resolveSymbol`, then persist through `WatchlistService`, which reads the document again and rechecks before writing ([§8.2](#82-consistency-and-concurrency)). |
 | `TargetPriceService` | Validate symbol and value; read-modify-write the user's Target Price document to set or clear one entry; enforce the retained-entry capacity for new entries. |
 | `WatchlistQueryService` | Read-only composition of one Watchlist: loads both documents in parallel, batches quotes, batches FX rates for the required currencies only, derives values and emits anomaly diagnostics. |
 | `InvestmentAllocationService` | Uses `WatchlistQueryService` and the pure allocation formulas; associates results with symbols. |
@@ -842,7 +842,26 @@ stores the snapshot it read plus at most one new entry (a clear stores it minus 
 application never writes a document above a limit unless that document was already above it
 (legacy data). A Target Price save and a clear racing on the same document, for example from two
 tabs, can likewise lose one of the changes; a clear is not atomic. Nothing repairs or
-truncates such a document. This trade-off must be
+truncates such a document.
+
+**Mutation windows.** No Valuation mutation awaits a provider between its read and its write except
+stock addition, which must confirm the symbol with `resolveSymbol` first. Its earlier read only
+admits the request (no provider call for a missing target, a full Watchlist or a duplicate). After the
+provider answers, `WatchlistService.commitAddSymbol` reads the document again, resolves the **same
+Watchlist ID** (never the active selection), rechecks existence, capacity and duplicates, and writes
+the addition into that newer snapshot with nothing asynchronous in between. A change that this final
+read observes is therefore kept: another Watchlist, the active selection, a concurrent stock change in
+the same Watchlist or a deletion. A target deleted meanwhile is `404 WATCHLIST_NOT_FOUND`, a symbol
+added meanwhile `409 DUPLICATE_SYMBOL` and a Watchlist filled meanwhile
+`409 WATCHLIST_STOCK_LIMIT_REACHED`, each without a write. A successful addition costs one extra KV
+read (two reads and one write before the composed response); rejections keep their earlier cost.
+The Target Price save writes before its quote lookup, and the other mutations make no provider call,
+so their window is one KV read-and-write round trip.
+
+This is a **mitigation, not a compare-and-swap**. A write committed between the final read and the
+write, or one the read does not yet observe because KV propagates eventually across locations, is
+still lost; the same holds for every other mutation. No mutation is atomic and lost updates are not
+eliminated. This trade-off must be
 revisited before adding collaborative or strongly consistent workflows. It is also the
 reason the Research feature uses transactional storage instead
 ([§8.3](#83-research-storage-and-api-implemented-not-deployed)). See
@@ -1499,6 +1518,8 @@ sequenceDiagram
     alt not an equity or unknown
         A-->>W: 422 UNKNOWN_STOCK_SYMBOL
     else equity confirmed
+        A->>KV: get watchlists document again (latest available)
+        A->>A: same ID: exists? capacity? duplicate? (404 / 409, no write)
         A->>KV: put updated document
         W->>W: compose updated Watchlist (as in 11.1)
         W-->>B: composed Watchlist

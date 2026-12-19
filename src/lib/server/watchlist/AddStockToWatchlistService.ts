@@ -32,8 +32,14 @@ import type { WatchlistService } from './WatchlistService';
  * intentionally supersedes the previous provider-before-missing-Watchlist and
  * provider-before-duplicate ordering (see `WatchlistService.spec.ts`/
  * `AddStockToWatchlistService.spec.ts` for the updated ordering assertions).
- * `commitAddSymbol()` reuses the document `prepareAddSymbol()` already loaded,
- * so this still performs exactly one repository read and one write.
+ *
+ * TASK-070 (SDI-02): the snapshot read before the provider call is no longer
+ * written back. Only the Watchlist ID is carried across the await;
+ * `commitAddSymbol()` reads the latest available document, re-resolves that
+ * ID (never the active selection) and rechecks every precondition, so a
+ * change committed during the provider wait is preserved. A successful
+ * addition costs two repository reads and one write; every rejection keeps its
+ * previous cost. Not atomic: see `WatchlistService.commitAddSymbol()`.
  */
 export class AddStockToWatchlistService {
 	constructor(
@@ -47,17 +53,13 @@ export class AddStockToWatchlistService {
 			throw new InvalidSymbolError(symbol);
 		}
 
-		const prepared = await this.watchlistService.prepareAddSymbol(
-			userId,
-			watchlistId,
-			parsed.symbol
-		);
+		await this.watchlistService.prepareAddSymbol(userId, watchlistId, parsed.symbol);
 
 		const resolved = await this.marketDataProvider.resolveSymbol(parsed.symbol);
 		if (!resolved) {
 			throw new UnknownStockSymbolError(parsed.symbol);
 		}
 
-		return this.watchlistService.commitAddSymbol(userId, prepared, parsed.symbol);
+		return this.watchlistService.commitAddSymbol(userId, watchlistId, parsed.symbol);
 	}
 }
