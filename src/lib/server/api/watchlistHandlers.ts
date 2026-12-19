@@ -30,11 +30,12 @@ export async function selectActiveWatchlist(
 	return json(toWatchlistsMetadataResponse(document));
 }
 
-export async function deleteActiveWatchlist(
+export async function deleteWatchlist(
 	userId: string,
+	watchlistId: string,
 	watchlistService: WatchlistService
 ): Promise<Response> {
-	const document = await watchlistService.deleteActiveWatchlist(userId);
+	const document = await watchlistService.deleteWatchlist(userId, watchlistId);
 	return json(toWatchlistsMetadataResponse(document));
 }
 

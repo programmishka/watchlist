@@ -1,6 +1,6 @@
 # TASK-069 — Explicit Watchlist Deletion Target
 
-**Status:** Ready  
+**Status:** Done (local technical completion; GitHub CI and Product Owner acceptance pending)  
 **Finding:** SDI-01 (Medium, release blocker)  
 **Prerequisite:** TASK-055 audit completed; work from current `develop`.
 
@@ -75,3 +75,59 @@ Update existing documents in place, concisely: ARCHITECTURE.md, relevant API/dev
 Report changed files, exact API contract, reproduction and regression evidence, local checks, pending CI checks, deviations and remaining limitations. Mark Done only for local technical completion; Product Owner acceptance is separate. Stop and request a decision if preserving the existing behaviour requires a broader architecture or data migration change.
 
 Do not stage, commit, push, merge, deploy, access production data or modify remote settings. Stop before TASK-070.
+
+## 11. Completion record
+
+**Reproduction (current tree, before the change).** `WatchlistService.deleteActiveWatchlist` read the stored
+`activeWatchlistId` and the client sent no ID, so confirming A in a stale page while B was active deleted B
+(audit evidence C14). The new service, route and workspace tests reproduce that scenario deterministically
+against the new contract: A is deleted, B and its active selection survive.
+
+**API contract.**
+
+- `DELETE /api/watchlists/{watchlistId}`, no body, authenticated user only. Response `200` with the unchanged
+  metadata shape `{ activeWatchlistId?, watchlists: [{ id, name }] }` (authoritative membership and active
+  selection after the deletion).
+- Target: the path ID only, resolved inside the authenticated user's document. Deleting the active Watchlist
+  keeps the successor rule (previous in order, new first if the first was deleted, none if the last); deleting
+  another Watchlist keeps the stored active selection. Target Prices and Research data are untouched; no
+  provider call.
+- Errors: `401 UNAUTHENTICATED`; `400 INVALID_REQUEST` for an ID above the existing 64-character bound (before
+  any persistence access); `404 WATCHLIST_NOT_FOUND` for an unknown or another user's ID, with no write and no
+  distinction between the two; `500 PERSISTENCE_ERROR` when the write fails.
+- Removed: `DELETE /api/watchlists/active` (the route keeps only `PUT`; SvelteKit answers the old request with
+  `405` and nothing is deleted). With it the now-unreachable `NO_ACTIVE_WATCHLIST` error and
+  `NoActiveWatchlistError` were removed. The existing identifier rule (length bound) was sufficient; an empty ID
+  cannot reach the route.
+
+**Client.** `deleteWatchlist(watchlistId)` in `watchlistApi.ts`; `deleteWatchlistAndTransition` in
+`watchlistShell.ts`; `WatchlistWorkspace.deleteWatchlist(watchlistId)`. `+page.svelte` captures the active ID and
+name when the confirmation opens and passes that ID on. The composed view is reloaded, and filter, sort and
+allocation reset, only when the resulting active Watchlist differs from the one shown. Existing busy guards
+prevent duplicate submissions; cancelling sends nothing; a failed or `404` response sets `deleteError` and
+changes no state.
+
+**Changed files.** Source: `WatchlistService.ts`, `watchlistHandlers.ts`, `routes/api/watchlists/[watchlistId]/+server.ts`,
+`routes/api/watchlists/active/+server.ts`, `WatchlistServiceErrors.ts`, `errorMapping.ts`, `ApiError.ts`,
+`watchlistApi.ts`, `watchlistShell.ts`, `watchlistWorkspace.svelte.ts`, `routes/+page.svelte`. Tests: the
+matching `*.spec.ts` files (service, handlers, route wiring, API client, shell, workspace, error mapping,
+Research workspace fake), `tests/e2e/support/watchlistRoutes.ts` (`mockDeleteWatchlist` replaces
+`mockDeleteActiveWatchlist`) and the E2E specs that delete a Watchlist (management, tabs, filtering, sorting,
+investment allocation). Documentation: `ARCHITECTURE.md` (§5.2, §7.3, §7.4, §10.4, §12), the SDI-01 entry of the
+audit report (remediation status appended; evidence unchanged) and `docs/ROADMAP.md`.
+
+**Local verification.** Unit and route tests for `src/lib/server`, `src/lib/client` and `src/routes` (62 files,
+1,618 tests) passed; `npm run check` (0 errors, 0 warnings), `npm run lint` and `npm run build` passed.
+Playwright, both projects (`chromium-desktop`, `chromium-mobile`): the deletion-related tests of the five
+affected specs (36 selected: 34 passed, 2 skipped by the specs themselves). New E2E tests: stale-tab request
+names the confirmed ID, duplicate-submission guard sends one request, `404` keeps all tabs. Integration tests
+were not run: no persistence adapter or storage contract changed.
+
+**Pending in GitHub CI.** Complete unit, storage-integration and browser suites, build verification,
+dependency audit and review, CodeQL and the `CI Gate`.
+
+**Remaining limitations.** Deletion is still a whole-document read-modify-write on KV without
+compare-and-swap (ADR-004): a concurrent write from another page can still be lost or overwrite a deletion.
+This task removes the wrong-target defect only; SDI-02 stays open for TASK-070. A stale page that confirms a
+Watchlist already deleted elsewhere receives `404` and shows the error; its tab list is not refreshed until
+the next load.

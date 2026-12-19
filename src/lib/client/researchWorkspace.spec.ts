@@ -1237,7 +1237,7 @@ describe('independence from Valuation', () => {
 			selectActiveWatchlist: vi.fn(),
 			loadWatchlist: vi.fn().mockResolvedValue(view),
 			createWatchlist: vi.fn(),
-			deleteActiveWatchlist: vi.fn(),
+			deleteWatchlist: vi.fn(),
 			addStock: vi.fn(),
 			removeStock: vi.fn(),
 			setTargetPrice: vi.fn(),

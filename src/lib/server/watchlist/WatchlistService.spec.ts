@@ -10,7 +10,6 @@ import {
 	DuplicateSymbolError,
 	InvalidSymbolError,
 	InvalidWatchlistNameError,
-	NoActiveWatchlistError,
 	SymbolNotFoundError,
 	WatchlistLimitReachedError,
 	WatchlistNotFoundError,
@@ -218,8 +217,21 @@ describe('WatchlistService.selectActiveWatchlist', () => {
 	});
 });
 
-describe('WatchlistService.deleteActiveWatchlist', () => {
-	it('leaves the empty state when deleting the only Watchlist', async () => {
+describe('WatchlistService.deleteWatchlist', () => {
+	function seedThree(activeWatchlistId: string | undefined) {
+		const repository = new FakeWatchlistRepository();
+		repository.seed('user-1', {
+			activeWatchlistId,
+			watchlists: [
+				{ id: 'a', name: 'A', symbols: ['AAPL'] },
+				{ id: 'b', name: 'B', symbols: ['MSFT'] },
+				{ id: 'c', name: 'C', symbols: ['SAP.DE'] }
+			]
+		});
+		return { repository, service: new WatchlistService(repository) };
+	}
+
+	it('leaves the empty state when deleting the only (active) Watchlist', async () => {
 		const repository = new FakeWatchlistRepository();
 		repository.seed('user-1', {
 			activeWatchlistId: 'wl-1',
@@ -227,101 +239,128 @@ describe('WatchlistService.deleteActiveWatchlist', () => {
 		});
 		const service = new WatchlistService(repository);
 
-		const result = await service.deleteActiveWatchlist('user-1');
+		const result = await service.deleteWatchlist('user-1', 'wl-1');
 
 		expect(result).toEqual({ activeWatchlistId: undefined, watchlists: [] });
 	});
 
-	it('selects the new first Watchlist when the first is deleted', async () => {
-		const repository = new FakeWatchlistRepository();
-		repository.seed('user-1', {
-			activeWatchlistId: 'a',
-			watchlists: [
-				{ id: 'a', name: 'A', symbols: [] },
-				{ id: 'b', name: 'B', symbols: [] },
-				{ id: 'c', name: 'C', symbols: [] }
-			]
-		});
-		const service = new WatchlistService(repository);
+	it('selects the new first Watchlist when the active first one is deleted', async () => {
+		const { service } = seedThree('a');
 
-		const result = await service.deleteActiveWatchlist('user-1');
+		const result = await service.deleteWatchlist('user-1', 'a');
 
 		expect(result.activeWatchlistId).toBe('b');
 		expect(result.watchlists.map((w) => w.id)).toEqual(['b', 'c']);
 	});
 
-	it('selects the previous Watchlist when a middle one is deleted', async () => {
-		const repository = new FakeWatchlistRepository();
-		repository.seed('user-1', {
-			activeWatchlistId: 'b',
-			watchlists: [
-				{ id: 'a', name: 'A', symbols: [] },
-				{ id: 'b', name: 'B', symbols: [] },
-				{ id: 'c', name: 'C', symbols: [] }
-			]
-		});
-		const service = new WatchlistService(repository);
+	it('selects the previous Watchlist when an active middle one is deleted', async () => {
+		const { service } = seedThree('b');
 
-		const result = await service.deleteActiveWatchlist('user-1');
+		const result = await service.deleteWatchlist('user-1', 'b');
 
 		expect(result.activeWatchlistId).toBe('a');
 		expect(result.watchlists.map((w) => w.id)).toEqual(['a', 'c']);
 	});
 
-	it('selects the previous Watchlist when the last one is deleted', async () => {
-		const repository = new FakeWatchlistRepository();
-		repository.seed('user-1', {
-			activeWatchlistId: 'c',
-			watchlists: [
-				{ id: 'a', name: 'A', symbols: [] },
-				{ id: 'b', name: 'B', symbols: [] },
-				{ id: 'c', name: 'C', symbols: [] }
-			]
-		});
-		const service = new WatchlistService(repository);
+	it('selects the previous Watchlist when the active last one is deleted', async () => {
+		const { service } = seedThree('c');
 
-		const result = await service.deleteActiveWatchlist('user-1');
+		const result = await service.deleteWatchlist('user-1', 'c');
 
 		expect(result.activeWatchlistId).toBe('b');
 		expect(result.watchlists.map((w) => w.id)).toEqual(['a', 'b']);
 	});
 
-	it('preserves the relative order of remaining Watchlists', async () => {
-		const repository = new FakeWatchlistRepository();
-		repository.seed('user-1', {
-			activeWatchlistId: 'b',
-			watchlists: [
-				{ id: 'a', name: 'A', symbols: [] },
-				{ id: 'b', name: 'B', symbols: [] },
-				{ id: 'c', name: 'C', symbols: [] },
-				{ id: 'd', name: 'D', symbols: [] }
-			]
-		});
-		const service = new WatchlistService(repository);
+	it.each(['a', 'c'])(
+		'deletes only the named non-active Watchlist %s and keeps the stored active selection',
+		async (target) => {
+			const { repository, service } = seedThree('b');
 
-		const result = await service.deleteActiveWatchlist('user-1');
+			const result = await service.deleteWatchlist('user-1', target);
 
-		expect(result.watchlists.map((w) => w.id)).toEqual(['a', 'c', 'd']);
+			expect(result.activeWatchlistId).toBe('b');
+			expect(result.watchlists.map((w) => w.id)).toEqual(
+				['a', 'b', 'c'].filter((id) => id !== target)
+			);
+			expect(repository.saveCalls).toHaveLength(1);
+		}
+	);
+
+	it('reproduces the SDI-01 stale-tab scenario: confirming A while B is active deletes A, not B', async () => {
+		const { service } = seedThree('b');
+
+		const result = await service.deleteWatchlist('user-1', 'a');
+
+		expect(result.watchlists.map((w) => w.id)).toEqual(['b', 'c']);
+		expect(result.activeWatchlistId).toBe('b');
+		expect(result.watchlists.find((w) => w.id === 'b')?.symbols).toEqual(['MSFT']);
 	});
 
-	it('fails explicitly without saving when there is no active Watchlist but others exist', async () => {
+	it('preserves the relative order and contents of the remaining Watchlists', async () => {
+		const { service } = seedThree('b');
+
+		const result = await service.deleteWatchlist('user-1', 'b');
+
+		expect(result.watchlists).toEqual([
+			{ id: 'a', name: 'A', symbols: ['AAPL'] },
+			{ id: 'c', name: 'C', symbols: ['SAP.DE'] }
+		]);
+	});
+
+	it('deletes a named Watchlist even when no Watchlist is active, leaving none active', async () => {
+		const { service } = seedThree(undefined);
+
+		const result = await service.deleteWatchlist('user-1', 'b');
+
+		expect(result.activeWatchlistId).toBeUndefined();
+		expect(result.watchlists.map((w) => w.id)).toEqual(['a', 'c']);
+	});
+
+	it.each(['unknown', '', ' a', 'A', 'active'])(
+		'rejects the missing ID %j as not found without saving and never falls back to the active Watchlist',
+		async (id) => {
+			const { repository, service } = seedThree('b');
+
+			await expect(service.deleteWatchlist('user-1', id)).rejects.toThrow(WatchlistNotFoundError);
+			expect(repository.saveCalls).toHaveLength(0);
+		}
+	);
+
+	it("does not reveal or touch another user's Watchlist", async () => {
+		const { repository, service } = seedThree('b');
+		repository.seed('user-2', {
+			activeWatchlistId: 'foreign',
+			watchlists: [{ id: 'foreign', name: 'Foreign', symbols: [] }]
+		});
+
+		await expect(service.deleteWatchlist('user-1', 'foreign')).rejects.toThrow(
+			WatchlistNotFoundError
+		);
+		expect(repository.saveCalls).toHaveLength(0);
+		expect((await repository.get('user-2')).watchlists).toHaveLength(1);
+	});
+
+	it('fails without saving for a user with no Watchlists', async () => {
+		const repository = new FakeWatchlistRepository();
+		const service = new WatchlistService(repository);
+
+		await expect(service.deleteWatchlist('user-1', 'a')).rejects.toThrow(WatchlistNotFoundError);
+		expect(repository.saveCalls).toHaveLength(0);
+	});
+
+	it('propagates a persistence failure instead of reporting a deletion', async () => {
+		const failure = new Error('kv unavailable');
 		const repository = new FakeWatchlistRepository();
 		repository.seed('user-1', {
-			activeWatchlistId: undefined,
+			activeWatchlistId: 'a',
 			watchlists: [{ id: 'a', name: 'A', symbols: [] }]
 		});
+		repository.save = async () => {
+			throw failure;
+		};
 		const service = new WatchlistService(repository);
 
-		await expect(service.deleteActiveWatchlist('user-1')).rejects.toThrow(NoActiveWatchlistError);
-		expect(repository.saveCalls).toHaveLength(0);
-	});
-
-	it('fails explicitly without saving for a user with no Watchlists', async () => {
-		const repository = new FakeWatchlistRepository();
-		const service = new WatchlistService(repository);
-
-		await expect(service.deleteActiveWatchlist('user-1')).rejects.toThrow(NoActiveWatchlistError);
-		expect(repository.saveCalls).toHaveLength(0);
+		await expect(service.deleteWatchlist('user-1', 'a')).rejects.toBe(failure);
 	});
 
 	it('requires no TargetPriceRepository dependency (verified by the constructor signature)', async () => {
@@ -334,7 +373,7 @@ describe('WatchlistService.deleteActiveWatchlist', () => {
 		// there is no third parameter through which a TargetPriceRepository could be supplied.
 		const service = new WatchlistService(repository);
 
-		await expect(service.deleteActiveWatchlist('user-1')).resolves.toEqual({
+		await expect(service.deleteWatchlist('user-1', 'a')).resolves.toEqual({
 			activeWatchlistId: undefined,
 			watchlists: []
 		});
@@ -776,7 +815,7 @@ describe('WatchlistService Watchlist capacity (TASK-061)', () => {
 			await service.selectActiveWatchlist('user-1', `wl-${count}`);
 			await service.addSymbol('user-1', `wl-${count}`, 'MSFT');
 			await service.removeSymbol('user-1', 'wl-1', 'AAPL');
-			const afterDelete = await service.deleteActiveWatchlist('user-1');
+			const afterDelete = await service.deleteWatchlist('user-1', `wl-${count}`);
 
 			expect(afterDelete.watchlists).toHaveLength(count - 1);
 			expect(afterDelete.watchlists[0].symbols).toEqual([]);
@@ -790,7 +829,7 @@ describe('WatchlistService Watchlist capacity (TASK-061)', () => {
 		repository.seed('user-1', storedWatchlists(MAX_WATCHLISTS_PER_USER));
 		const service = new WatchlistService(repository, () => 'wl-new');
 
-		await service.deleteActiveWatchlist('user-1');
+		await service.deleteWatchlist('user-1', `wl-${MAX_WATCHLISTS_PER_USER}`);
 		const result = await service.createWatchlist('user-1', 'Replacement');
 
 		expect(result.document.watchlists).toHaveLength(MAX_WATCHLISTS_PER_USER);

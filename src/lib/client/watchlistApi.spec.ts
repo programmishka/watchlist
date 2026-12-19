@@ -4,7 +4,7 @@ import {
 	calculateInvestmentAllocation,
 	clearTargetPrice,
 	createWatchlist,
-	deleteActiveWatchlist,
+	deleteWatchlist,
 	loadWatchlist,
 	loadWatchlists,
 	removeStock,
@@ -164,26 +164,46 @@ describe('createWatchlist', () => {
 	});
 });
 
-describe('deleteActiveWatchlist', () => {
-	it('issues a DELETE to /api/watchlists/active with no body', async () => {
+describe('deleteWatchlist', () => {
+	it('issues a DELETE to /api/watchlists/{watchlistId} with the exact ID and no body', async () => {
 		vi.mocked(fetch).mockResolvedValue(
 			jsonResponse(200, { activeWatchlistId: 'wl-1', watchlists: [{ id: 'wl-1', name: 'Main' }] })
 		);
 
-		const result = await deleteActiveWatchlist();
+		const result = await deleteWatchlist('wl-2');
 
-		expect(fetch).toHaveBeenCalledWith('/api/watchlists/active', { method: 'DELETE' });
+		expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/watchlists/wl-2', { method: 'DELETE' });
 		expect(result.watchlists).toEqual([{ id: 'wl-1', name: 'Main' }]);
 	});
 
-	it('throws a WatchlistApiError when there is no active watchlist to delete', async () => {
+	it('never targets the obsolete /api/watchlists/active endpoint', async () => {
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, { watchlists: [] }));
+
+		await deleteWatchlist('wl-1');
+
+		expect(vi.mocked(fetch).mock.calls[0][0]).not.toBe('/api/watchlists/active');
+	});
+
+	it('percent-encodes the ID so it stays a single path segment', async () => {
+		vi.mocked(fetch).mockResolvedValue(jsonResponse(200, { watchlists: [] }));
+
+		await deleteWatchlist('a/b?c');
+
+		expect(fetch).toHaveBeenCalledWith('/api/watchlists/a%2Fb%3Fc', { method: 'DELETE' });
+	});
+
+	it('throws a WatchlistApiError for an unknown watchlist', async () => {
 		vi.mocked(fetch).mockResolvedValue(
-			jsonResponse(409, {
-				error: { code: 'NO_ACTIVE_WATCHLIST', message: 'There is no active watchlist.' }
+			jsonResponse(404, {
+				error: { code: 'WATCHLIST_NOT_FOUND', message: 'The watchlist was not found.' }
 			})
 		);
 
-		await expect(deleteActiveWatchlist()).rejects.toBeInstanceOf(WatchlistApiError);
+		await expect(deleteWatchlist('gone')).rejects.toMatchObject({
+			name: 'WatchlistApiError',
+			code: 'WATCHLIST_NOT_FOUND',
+			status: 404
+		});
 	});
 });
 

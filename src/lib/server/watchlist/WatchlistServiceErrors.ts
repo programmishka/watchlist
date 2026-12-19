@@ -12,13 +12,6 @@ export class WatchlistNotFoundError extends Error {
 	}
 }
 
-export class NoActiveWatchlistError extends Error {
-	constructor() {
-		super('There is no active Watchlist to delete');
-		this.name = 'NoActiveWatchlistError';
-	}
-}
-
 /**
  * Covers both empty/whitespace-only input and, since TASK-029, symbols that
  * fail the stock-symbol syntax grammar (see `#lib/shared/stockSymbol.ts`).

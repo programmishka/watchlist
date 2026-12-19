@@ -5,7 +5,7 @@ import {
 	calculateInvestmentAllocation,
 	clearTargetPrice,
 	createWatchlist,
-	deleteActiveWatchlist,
+	deleteWatchlist,
 	loadWatchlist,
 	loadWatchlists,
 	removeStock,
@@ -26,7 +26,7 @@ export interface WatchlistShellApi {
 	selectActiveWatchlist: typeof selectActiveWatchlist;
 	loadWatchlist: typeof loadWatchlist;
 	createWatchlist: typeof createWatchlist;
-	deleteActiveWatchlist: typeof deleteActiveWatchlist;
+	deleteWatchlist: typeof deleteWatchlist;
 	addStock: typeof addStock;
 	removeStock: typeof removeStock;
 	setTargetPrice: typeof setTargetPrice;
@@ -39,7 +39,7 @@ export const defaultWatchlistShellApi: WatchlistShellApi = {
 	selectActiveWatchlist,
 	loadWatchlist,
 	createWatchlist,
-	deleteActiveWatchlist,
+	deleteWatchlist,
 	addStock,
 	removeStock,
 	setTargetPrice,
@@ -206,10 +206,11 @@ export async function createWatchlistAndActivate(
 	}
 }
 
-export interface DeleteActiveWatchlistHandlers {
+export interface DeleteWatchlistHandlers {
 	onDeleting: () => void;
 	onDeleteFailed: (error: WatchlistApiError) => void;
-	onDeleted: (response: WatchlistsMetadataResponse) => void;
+	/** `activeChanged` is false when the server's resulting active Watchlist is the one the client already showed. */
+	onDeleted: (response: WatchlistsMetadataResponse, activeChanged: boolean) => void;
 	onNoWatchlistsRemaining: () => void;
 	onActiveWatchlistLoading: () => void;
 	onActiveWatchlistLoaded: (view: WatchlistView) => void;
@@ -217,40 +218,46 @@ export interface DeleteActiveWatchlistHandlers {
 }
 
 /**
- * Implements TASK-019 §22-28: deletes the server-side active Watchlist and
- * follows the returned metadata rather than reproducing the backend's
- * replacement-selection rule. When no Watchlist remains, it stops without
- * issuing a composed-Watchlist GET.
+ * Implements TASK-019 §22-28 as amended by TASK-069 (SDI-01): deletes exactly
+ * the Watchlist the user confirmed (`watchlistId`, captured at confirmation
+ * and never re-read) and follows the returned metadata rather than
+ * reproducing the backend's replacement-selection rule. The composed view is
+ * reloaded only when the resulting active Watchlist differs from
+ * `currentActiveWatchlistId`; when no Watchlist remains it stops without a
+ * composed-Watchlist GET.
  */
-export async function deleteActiveWatchlistAndTransition(
+export async function deleteWatchlistAndTransition(
 	api: WatchlistShellApi,
-	handlers: DeleteActiveWatchlistHandlers
+	watchlistId: string,
+	currentActiveWatchlistId: string | undefined,
+	handlers: DeleteWatchlistHandlers
 ): Promise<void> {
 	handlers.onDeleting();
 
 	let response: WatchlistsMetadataResponse;
 	try {
-		response = await api.deleteActiveWatchlist();
+		response = await api.deleteWatchlist(watchlistId);
 	} catch (error) {
 		handlers.onDeleteFailed(toWatchlistApiError(error));
 		return;
 	}
 
-	handlers.onDeleted(response);
+	const resultingActiveWatchlistId = response.activeWatchlistId;
+	const activeChanged = resultingActiveWatchlistId !== currentActiveWatchlistId;
+	handlers.onDeleted(response, activeChanged);
 
 	if (response.watchlists.length === 0) {
 		handlers.onNoWatchlistsRemaining();
 		return;
 	}
 
-	const activeWatchlistId = response.activeWatchlistId;
-	if (!activeWatchlistId) {
+	if (!resultingActiveWatchlistId || !activeChanged) {
 		return;
 	}
 
 	handlers.onActiveWatchlistLoading();
 	try {
-		const view = await api.loadWatchlist(activeWatchlistId);
+		const view = await api.loadWatchlist(resultingActiveWatchlistId);
 		handlers.onActiveWatchlistLoaded(view);
 	} catch (error) {
 		handlers.onActiveWatchlistError(toWatchlistApiError(error));

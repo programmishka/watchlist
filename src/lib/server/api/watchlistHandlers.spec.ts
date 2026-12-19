@@ -24,7 +24,7 @@ import { WatchlistService } from '../watchlist/WatchlistService';
 import {
 	addStock,
 	createWatchlist,
-	deleteActiveWatchlist,
+	deleteWatchlist,
 	getComposedWatchlist,
 	listWatchlists,
 	removeStock,
@@ -249,14 +249,14 @@ describe('selectActiveWatchlist', () => {
 	});
 });
 
-describe('deleteActiveWatchlist', () => {
-	it('deletes the active watchlist and returns the updated metadata', async () => {
-		const { watchlistService } = buildServices({
+describe('deleteWatchlist', () => {
+	function twoWatchlists(activeWatchlistId: string) {
+		return buildServices({
 			watchlists: new Map([
 				[
 					'user-1',
 					{
-						activeWatchlistId: 'a',
+						activeWatchlistId,
 						watchlists: [
 							{ id: 'a', name: 'A', symbols: [] },
 							{ id: 'b', name: 'B', symbols: [] }
@@ -265,9 +265,23 @@ describe('deleteActiveWatchlist', () => {
 				]
 			])
 		});
+	}
+
+	it('deletes the active watchlist and returns the updated metadata with the successor', async () => {
+		const { watchlistService } = twoWatchlists('a');
 
 		const body = (await (
-			await deleteActiveWatchlist('user-1', watchlistService)
+			await deleteWatchlist('user-1', 'a', watchlistService)
+		).json()) as WatchlistsMetadataResponse;
+
+		expect(body).toEqual({ activeWatchlistId: 'b', watchlists: [{ id: 'b', name: 'B' }] });
+	});
+
+	it('deletes only the named watchlist and keeps the active selection (stale-tab scenario)', async () => {
+		const { watchlistService } = twoWatchlists('b');
+
+		const body = (await (
+			await deleteWatchlist('user-1', 'a', watchlistService)
 		).json()) as WatchlistsMetadataResponse;
 
 		expect(body).toEqual({ activeWatchlistId: 'b', watchlists: [{ id: 'b', name: 'B' }] });
@@ -279,10 +293,18 @@ describe('deleteActiveWatchlist', () => {
 		});
 
 		const body = (await (
-			await deleteActiveWatchlist('user-1', watchlistService)
+			await deleteWatchlist('user-1', 'wl-1', watchlistService)
 		).json()) as WatchlistsMetadataResponse;
 
 		expect(body).toEqual({ watchlists: [] });
+	});
+
+	it('rejects an unknown watchlist with WatchlistNotFoundError', async () => {
+		const { watchlistService } = twoWatchlists('a');
+
+		await expect(deleteWatchlist('user-1', 'missing-id', watchlistService)).rejects.toThrow(
+			WatchlistNotFoundError
+		);
 	});
 });
 

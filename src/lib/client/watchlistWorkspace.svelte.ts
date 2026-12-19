@@ -10,7 +10,7 @@ import {
 	clearTargetPriceForActiveStock,
 	createWatchlistAndActivate,
 	defaultWatchlistShellApi,
-	deleteActiveWatchlistAndTransition,
+	deleteWatchlistAndTransition,
 	INVALID_STOCK_SYMBOL_MESSAGE,
 	loadInitialWatchlists,
 	removeStockFromActiveWatchlist,
@@ -238,12 +238,17 @@ export class WatchlistWorkspace {
 		});
 	};
 
-	deleteWatchlist = (): Promise<void> => {
+	/**
+	 * TASK-069 (SDI-01): `watchlistId` is the Watchlist the user confirmed
+	 * deleting, captured by the caller at confirmation; it is passed through
+	 * unchanged and never replaced by the mutable `activeWatchlistId`.
+	 */
+	deleteWatchlist = (watchlistId: string): Promise<void> => {
 		if (this.watchlists.length === 0 || this.managementBusy) {
 			return Promise.resolve();
 		}
 
-		return deleteActiveWatchlistAndTransition(this.api, {
+		return deleteWatchlistAndTransition(this.api, watchlistId, this.activeWatchlistId, {
 			onDeleting: () => {
 				this.deleteStatus = 'deleting';
 				this.deleteError = undefined;
@@ -252,11 +257,13 @@ export class WatchlistWorkspace {
 				this.deleteStatus = 'idle';
 				this.deleteError = error;
 			},
-			onDeleted: (response) => {
+			onDeleted: (response, activeChanged) => {
 				this.watchlists = response.watchlists;
-				this.activeWatchlistId = response.activeWatchlistId;
 				this.deleteStatus = 'idle';
-				this.applyActiveWatchlistTransitionReset();
+				if (activeChanged) {
+					this.activeWatchlistId = response.activeWatchlistId;
+					this.applyActiveWatchlistTransitionReset();
+				}
 			},
 			onNoWatchlistsRemaining: () => {
 				this.activeView = undefined;

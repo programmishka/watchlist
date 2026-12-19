@@ -592,7 +592,7 @@ test.describe('Responsive watchlist navigation', () => {
 		});
 
 		let resolveDelete: (() => void) | undefined;
-		await page.route('**/api/watchlists/active', async (route) => {
+		await page.route('**/api/watchlists/wl-1', async (route) => {
 			if (route.request().method() !== 'DELETE') {
 				await route.fallback();
 				return;

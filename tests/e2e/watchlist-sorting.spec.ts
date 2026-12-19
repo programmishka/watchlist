@@ -5,7 +5,7 @@ import { ZERO_YIELD_STOCK } from './fixtures/stocks';
 import {
 	mockAddStock,
 	mockCreateWatchlist,
-	mockDeleteActiveWatchlist,
+	mockDeleteWatchlist,
 	mockRemoveStock,
 	mockSelectActiveWatchlist,
 	mockSetTargetPrice,
@@ -418,7 +418,7 @@ test.describe('Watchlist table sorting', () => {
 			stocks: [GAW_L, SAP_DE],
 			warnings: []
 		});
-		await mockDeleteActiveWatchlist(page, {
+		await mockDeleteWatchlist(page, 'wl-1', {
 			activeWatchlistId: 'wl-2',
 			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
 		});
