@@ -185,6 +185,21 @@ suggestions for the Product Owner to allocate; none is authorized.
   retained slots; never a silent merge). **Release status:** **Decision**, after the owner's own
   read-only check for non-canonical keys. If none exist, **Defer** and keep the documented limitation.
   Proposed owner: TASK-057 assessment or a narrow task (proposed TASK-071).
+- **Assessment note (added by [TASK-071](../tasks/071-legacy-symbol-compatibility.md) Phase A; the evidence above
+  is unchanged):** the finding is **reproduced with synthetic data and qualified**: save and clear report success
+  without changing the intended row or key only when a non-canonical Watchlist symbol or price key exists; with
+  canonical data the behaviour is correct. Invalid-grammar keys fail visibly (`400`), no operation merges or discards
+  a key, and user isolation held. Additional: `AAPL` can be added next to a stored `aapl`, and a stored untrimmed
+  symbol cannot be removed. Prevalence remains **unknown**; the Product Owner's read-only inventory procedure and the
+  three options are in the task record. **Not resolved**; release decision still open.
+- **Inventory and decision (TASK-071 closure; the evidence above is unchanged):** the Product Owner's read-only
+  inventory of the exported production KV documents of **their own account only** found 3 Watchlists, 88 unique
+  symbols, 388 stored Target Prices (300 retained outside current Watchlists, which is by design), and no lowercase
+  symbols or keys, no leading or trailing whitespace, no suspicious formats and no normalization collisions. The
+  Product Owner selected **Option 1 (no change)** for the inspected data. This does not show that other users hold no
+  non-canonical data and does not fix the behaviour: SDI-03 **remains a documented legacy-data limitation**, not
+  resolved. The residual-risk acceptance is recorded separately, on explicit Product Owner confirmation, and is not
+  recorded yet.
 
 ### SDI-04 (Low): no security response headers; Valuation and error responses lack `Cache-Control`
 
