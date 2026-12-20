@@ -1817,9 +1817,11 @@ Limitations:
   application beyond the length bound.
 - Stock symbols are logged. In combination with other context (for example timing, or request
   metadata such as URLs that Cloudflare records at the platform level, outside this
-  allowlist), they can indicate the investment interests of a user. The exact content of
-  platform-level request logs is determined by Cloudflare and was not reviewed for this
-  document.
+  allowlist), they can indicate the investment interests of a user. Platform invocation logs are
+  outside the allowlist: Cloudflare documents that they record the request URL and path, request
+  headers (with heuristic redaction of authentication, token and cookie headers) and client IP
+  addresses, but no bodies; this was not inspected on the account
+  ([diagnostics](docs/operations/diagnostics.md#what-the-platform-logs-by-itself)).
 - Retention and access to Workers Logs are governed by the Cloudflare account and plan.
 
 Operational procedures (dashboard, `wrangler tail`, tracing a reported symbol) are in
@@ -1968,7 +1970,9 @@ The design targets a handful of users. Every request is stateless apart from KV.
   application.
 - **Provider load:** one Yahoo batch request per non-empty composed Watchlist, plus at most one
   Frankfurter request when non-USD market caps are present ([§9.3](#93-partial-failure-semantics)).
-  Nothing is cached.
+  Nothing is cached, and no provider request has a retry or a timeout. The batch is not chunked: all
+  symbols go into one request URL (about 9 KB for 1,000 typical symbols, about 23 KB at the
+  20-character maximum, measured locally); whether Yahoo accepts that size is unverified (SDI-07).
 
 The practical limits are provider rate limits (Yahoo is unofficial, Frankfurter is public),
 KV's write and consistency characteristics, and the daily request quota of the Workers Free
@@ -1980,7 +1984,7 @@ the first changes if usage grew.
 | Limitation | Notes |
 | --- | --- |
 | Last-writer-wins KV updates | Concurrent writes to one document can lose an update ([§8.2](#82-consistency-and-concurrency)). |
-| No KV backup or point-in-time recovery | Recovery relies on Cloudflare's own durability. |
+| No KV backup or point-in-time recovery | Recovery relies on Cloudflare's own durability. A manual, operator-run per-user export and restore with Wrangler exists ([recovery runbook](docs/operations/recovery.md)); it is not atomic across the two documents and nothing runs it automatically. |
 | Unofficial market data | Yahoo may change or rate-limit without notice; there is no fallback provider. |
 | No caching | Each composed load of a non-empty Watchlist calls Yahoo, and Frankfurter when non-USD market caps are present. |
 | No confirmed zero dividend from Yahoo | Yahoo's `trailingAnnualDividendRate` of `0` is treated as unavailable because the provider does not distinguish "no dividend" from "no data"; non-dividend stocks show `—` ([§5.5](#55-dividend-yield)). |
@@ -1998,7 +2002,7 @@ the first changes if usage grew.
 | Research status loads per Watchlist view | Summaries are requested for the shown Watchlist only; a stock added in another browser tab appears after the next membership change or reload. Beyond 1,000 stocks (legacy documents) a stock is *Research not loaded*. |
 | Local jurisdiction | `workerd` cannot emulate Durable Object jurisdictions, so local runs use the default namespace; EU placement is a documented platform guarantee, not something the tests prove. |
 | Research budget exception | Storage-neutral and reducing corrections are admitted above the budget, and physical size does not shrink with logical content, so no hard physical ceiling is claimed for them ([ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md)). |
-| Manual recovery step | After a point-in-time restore the storage generation must be renewed by an operator before access reopens. No code does this automatically and the procedure is not written yet (TASK-056). |
+| No executable Research recovery | After a point-in-time restore the storage generation must be renewed before access reopens ([ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md)). The restore API runs only inside the object, `renewGeneration` is unreachable by design and no maintenance gate exists, so the deployed code can neither restore an object nor renew its generation. The target procedure and the open decision are in the [recovery runbook](docs/operations/recovery.md#research-blocked). |
 
 ---
 
@@ -2049,7 +2053,9 @@ filtering and sorting, and the responsive Research Table and Cards, described in
 drawer with explicit change handling, described in
 [§10.6](#106-research-workspace-indicators-and-detail-drawer) (*Review history*).
 
-**Not implemented:** everything operational (recovery procedure, monitoring, private-exposure checks).
+**Not implemented:** an executable Research recovery (see [§15.4](#154-known-limitations)). The operational
+procedures (deployment checklist with the private-exposure check, diagnostics, backup and recovery) are
+written in [docs/operations/](docs/operations/deployment.md) but have not been run against Cloudflare.
 The accepted target design is in
 [docs/architecture/research-target-architecture.md](docs/architecture/research-target-architecture.md);
 its realized parts are described here and in the ADRs, and it must not be read as deployed. The

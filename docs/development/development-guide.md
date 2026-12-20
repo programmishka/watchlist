@@ -77,13 +77,28 @@ npm run preview:valuation → built app only
   directives, so a change to `src/app.html`, to inline styles or to the CSP should be loaded under
   `npm run preview` with the browser console checked for CSP violations
   ([ARCHITECTURE.md §12.3](../../ARCHITECTURE.md#123-authentication-boundary-and-http-response-policy)).
-- **Authenticated local runs** of the built Worker are possible only with temporary test setup:
-  synthetic signed JWTs plus a temporary JWKS mock that a local-only configuration points
-  `ACCESS_TEAM_DOMAIN` to. The repository contains no script for this; any such setup must stay
-  local, use synthetic keys and be removed afterwards. It is never a production mechanism:
-  production verifies tokens only against the Cloudflare Access JWKS named by its Secrets. The
-  verifier itself is covered by unit tests that sign real JWTs against a local JWKS. Real Access
-  behaviour (login, allowlist) can only be observed after deployment.
+- **Authenticated local runs** of the built Worker are possible only with temporary test setup.
+  There is deliberately no repository script; the procedure below was used by TASK-072 (KV reads and
+  writes, Research append, replay, conflict and user isolation through the production verifier):
+  1. Generate a throwaway RS256 key pair in memory or a `/tmp` directory (never in the repository)
+     and serve its public JWK set at `http://127.0.0.1:<port>/cdn-cgi/access/certs` from a small
+     local HTTP server.
+  2. Start the storage Worker as `npm run preview` does
+     (`npx wrangler dev -c src/research-store/wrangler.jsonc --port 8801 --persist-to <tmp>`), then
+     the built app with local-only values:
+     `npx wrangler dev .svelte-kit/cloudflare/_worker.js --port 4173 --persist-to <tmp>
+     --var ACCESS_TEAM_DOMAIN:http://127.0.0.1:<port> --var ACCESS_AUD:<synthetic-aud>
+     --var RESEARCH_STORE_JURISDICTION:LOCAL_DEVELOPMENT_ONLY_DEFAULT_NAMESPACE`.
+  3. Sign synthetic tokens (issuer = that URL, audience = the synthetic AUD, a future `exp`, a
+     synthetic `sub`) and send them as `Cf-Access-Jwt-Assertion`; mutations also need a same-origin
+     `Origin` header.
+  4. Stop both processes and delete the key material and the temporary state directories.
+
+  Use synthetic identities only, never commit keys, tokens or local values, and never point a
+  deployed Worker at such a JWKS. It is never a production mechanism: production verifies tokens only
+  against the Cloudflare Access JWKS named by its Secrets. The verifier itself is covered by unit
+  tests that sign real JWTs against a local JWKS. Real Access behaviour (login, allowlist, session
+  expiry, key rotation) can only be observed after deployment.
 
 ### The supervised two-Worker workflow (`scripts/dev.mjs`)
 
@@ -109,9 +124,9 @@ wait for the app the same way.
   is absent from every committed deployment configuration (a unit test enforces this). Deployed
   Workers require the committed value `eu` and otherwise fail closed.
 
-Nothing in the repository calls the Research store yet: there are no Research routes (TASK-050). To
-exercise it manually, add a temporary route that calls `createResearchRepository`, use a synthetic
-user only, and remove the route afterwards. Do not add a permanent test route.
+The Research REST API ([`research-api.md`](research-api.md)) reaches the store in both modes. Do not
+add a permanent test or administrative route for manual experiments; use the API with a synthetic
+user.
 
 ## Generated Cloudflare types
 

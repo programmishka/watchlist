@@ -577,9 +577,14 @@ component structure **Proposed**:
 | Recovery | Operator-only, per-object point-in-time restore: record the undo bookmark, inform the affected user, never restore in bulk and never from a client request. Optionally a read-only per-user export as an independent backup. |
 | Production deployment | Always a human-controlled action. |
 
-The operational runbook (deployment ordering, compatibility and migration procedure, recovery and
-generation renewal, monitoring, billing and dashboard checks, private-exposure checks) is the
-scope of **TASK-056** and does not exist yet.
+The operational runbook was written by **TASK-056** (Phase A): deployment ordering, compatibility,
+migration and rollback, and the private-exposure check are in the
+[deployment guide](../operations/deployment.md), monitoring in the
+[diagnostics guide](../operations/diagnostics.md), recovery in the
+[backup and recovery runbook](../operations/recovery.md). The Recovery row above is **not executable**:
+the point-in-time-recovery API is callable only from code inside the object, and no deployed code
+performs a restore or the generation renewal (blocker R1, awaiting a Product Owner decision).
+Billing, dashboard and exposure checks are proposed for TASK-056 Phase B and are unexecuted.
 
 ---
 

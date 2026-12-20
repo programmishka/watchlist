@@ -93,7 +93,7 @@ treated as approved. Items decided by TASK-049 moved to the register above and t
 | --- | --- |
 | Keyed-hash Durable Object names as an **alternative** to the baseline `idFromName(userId)` (needs a secret, rotation and identity-migration plan). TASK-049 did not pursue it | Only if a future task pursues it |
 | Research **Overview** design and its own measured Table/Card breakpoint; history presentation (implemented by TASK-052 and TASK-053; both accepted by the Product Owner). (`ResearchWorkspace` structure, request generations, generation-aware cache invalidation and the drawer were implemented by TASK-051 following its Product-Owner-authored `Ready` specification; see [ARCHITECTURE.md §10.6](../../ARCHITECTURE.md#106-research-workspace-indicators-and-detail-drawer).) | TASK-052, TASK-053 |
-| Recovery quiescence, generation renewal procedure, monitoring and private-exposure checks | TASK-056 |
+| Recovery quiescence, generation renewal procedure, monitoring and private-exposure checks. TASK-056 Phase A wrote the runbooks and found **R1**: no deployed mechanism can restore an object or renew its generation; options (an in-Worker, configuration-driven maintenance path, recommended for evaluation; a guarded RPC method, not recommended; or no Research point-in-time recovery for 4.0.0) await a Product Owner decision ([record](../tasks/056-operational-readiness-and-recovery.md#research-recovery-blocker-r1)) | TASK-056; implementation, if chosen, in a separate task |
 
 **Decided by TASK-049** (recorded in the ADRs, with the PO-authored `Ready` specification as the
 authorization source): the revision model, edit and create preconditions, retry-key format and replay
