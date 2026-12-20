@@ -46,8 +46,8 @@ RESEARCH_STORE_HOLD            off                                         (Work
 - The storage Worker's two Secrets drive the Research recovery gate
   ([ADR-017](../decisions/ADR-017-research-recovery-gate.md)) and are declared the same way
   (`secrets.required`). If either is missing or malformed at runtime, **every Research object is
-  closed** (Valuation is unaffected). The epoch only ever moves forward; change it, the hold or the
-  temporary recovery plan only as described in [backup and recovery](recovery.md#research). Its
+  closed** (Valuation is unaffected). Provisioning, preservation and the never-revert rule:
+  [Research storage deployment requirements](#research-storage-deployment-requirements). Its
   `RESEARCH_STORE` binding is its own class; it has no variables.
 
 The Access application itself (email allowlist, One-Time PIN) is configured in the Cloudflare Zero
@@ -121,11 +121,12 @@ decide in a separate step whether to roll back ([Rollback](#rollback)).
    disabled, no routes, no custom domains. An unauthenticated `curl -s
    https://watchlist-research-store.<account-subdomain>.workers.dev/` returns the platform error
    (`error code: 1042`, identical to a nonexistent Worker), not a response from the Worker. **Stop**
-   (and treat as exposure) if anything else answers.
+   (and treat as exposure) if anything else answers. In the same Settings page, *Runtime variables and
+   secrets* lists both recovery Secrets and no Cron Trigger is configured.
 9. Application smoke test ([below](#post-deployment-smoke-test)), including the Research steps.
 10. Workers Logs of both Workers for 10–15 minutes ([diagnostics](diagnostics.md)): no
-    `research_store_failure`, no `research_persistence_failure`, no repeated
-    `Cloudflare Access authentication is not configured`.
+    `research_store_failure` (in particular none with a recovery-gate category), no
+    `research_persistence_failure`, no repeated `Cloudflare Access authentication is not configured`.
 11. Record the new version IDs of both Workers, the commit and the result.
 
 ### Partial failure
@@ -213,21 +214,43 @@ unless the Access policy changes. Steps 6 and 7 have never been run.
 
 ## Research storage deployment
 
-- **Two Workers.** `watchlist-research-store` (hand-written, `src/research-store/`) owns the
-  SQLite-backed Durable Object class and its `new_sqlite_classes` migration `v1`. The application
-  `watchlist` binds to it by `script_name` and carries no migration. Binding to a not-yet-deployed
-  script has not been verified, which is why the storage Worker always goes first.
-- **Jurisdiction.** The application fails closed unless `RESEARCH_STORE_JURISDICTION` is exactly
-  `eu`. The visibly named local-only value (`LOCAL_DEVELOPMENT_ONLY_DEFAULT_NAMESPACE`) is compiled
-  into the application as a comparison constant and must never be set on a deployed Worker; no
-  committed configuration contains it (tested). Changing the jurisdiction later addresses different,
-  empty objects.
-- **Private by configuration.** The storage Worker declares `workers_dev: false`, `preview_urls: false`
-  and no routes or custom domains, and its default `fetch` handler answers every request with `404`
-  (tested on local `workerd`). **Actual exposure is verified only by checklist step 8** after a
-  deployment.
-- **Recovery** is an operator-only, per-object procedure driven by the storage Worker's Secrets and a
-  temporary Cron Trigger; it is implemented but not yet demonstrated on Cloudflare
-  ([backup and recovery](recovery.md#research)). The committed `triggers.crons: []` makes **every
-  deployment remove** that Cron Trigger, and no deployment or rollback of the storage Worker may happen
-  during a recovery.
+`watchlist-research-store` (hand-written, `src/research-store/`) owns the SQLite-backed Durable
+Object class and its `new_sqlite_classes` migration `v1`. The application `watchlist` binds to it by
+`script_name` and carries no migration. Binding to a not-yet-deployed script has not been verified,
+which is why the storage Worker always goes first.
+
+### Research storage deployment requirements
+
+These are **release gates** for every deployment path: the manual checklist above, the candidate
+environment of TASK-056 Phase B, automated deployment (TASK-065) and the 4.0.0 release (TASK-058).
+None has been verified on Cloudflare yet.
+
+1. **Initial provisioning.** The storage Worker's first deployment supplies
+   `RESEARCH_STORE_RECOVERY_EPOCH` and `RESEARCH_STORE_HOLD=off` with `--secrets-file` (checklist
+   steps 4 and 7). It is a manual Product Owner action; no pipeline or script provisions them.
+2. **Secrets preserved.** Later deployments supply no recovery Secret; `wrangler deploy` keeps the
+   existing ones, and `secrets.required` rejects a deployment if one is missing
+   ([Deploy](#deploy)). Restore a missing Secret by hand; never by re-running provisioning.
+3. **Epoch never changed automatically.** Only an operator changes the epoch, only forward, and only
+   for a recovery ([backup and recovery](recovery.md#research)). No deployment, pipeline, rollback or
+   configuration import may set, regenerate, reuse or revert it: each change renews every user's
+   generation, and an older value closes Research.
+4. **Freeze during a recovery.** No deployment or rollback of the storage Worker, manual or automated,
+   from the hold to the deletion of the plan ([Rollback](#rollback),
+   [mandatory safeguards](recovery.md#mandatory-safeguards)). Automated deployment must therefore be
+   pausable.
+5. **Private storage Worker.** `workers_dev: false`, `preview_urls: false`, no routes or custom domains,
+   and a `fetch` handler that answers `404` (tested on local `workerd`); actual exposure is verified by
+   checklist step 8 after every deployment.
+6. **No permanent Cron Triggers.** The committed `triggers.crons: []` removes any Cron Trigger on every
+   deployment; a trigger exists only temporarily during a recovery. Checklist step 8 confirms none
+   remains.
+7. **EU jurisdiction.** The application fails closed unless the committed `RESEARCH_STORE_JURISDICTION`
+   is exactly `eu`; no deployment path may override it. The local-only value
+   (`LOCAL_DEVELOPMENT_ONLY_DEFAULT_NAMESPACE`) is compiled in as a comparison constant, must never be
+   set on a deployed Worker and appears in no committed configuration (tested). Changing the
+   jurisdiction later addresses different, empty objects. The objects' actual EU placement is
+   unverified (TASK-056 Phase B).
+8. **Research available afterwards.** Smoke-test step 6 passes and the logs show no
+   `research_store_failure` with a gate category (`global_hold`, `configuration_invalid`,
+   `epoch_reverted`, `recovery_closed`; checklist step 10).
