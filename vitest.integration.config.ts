@@ -71,6 +71,11 @@ export default defineConfig({
 									modules: true,
 									scriptPath: bundledStore,
 									compatibilityDate,
+									// Synthetic, test-only recovery configuration (ADR-017).
+									bindings: {
+										RESEARCH_STORE_RECOVERY_EPOCH: 'E-20260101T0000Z',
+										RESEARCH_STORE_HOLD: 'off'
+									},
 									durableObjects: {
 										RESEARCH_STORE: { className: 'ResearchStore', useSQLite: true }
 									}

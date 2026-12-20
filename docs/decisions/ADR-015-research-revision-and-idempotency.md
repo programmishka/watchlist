@@ -5,6 +5,8 @@
   specification of TASK-049 ([§6 revision identity](../tasks/049-transactional-research-persistence.md),
   §7 idempotency), whose delivery explicitly authorizes "the design decisions explicitly stated" in it.
   That specification is the recorded authorization source; no other approval is inferred.
+- **Refined by:** [ADR-017](ADR-017-research-recovery-gate.md) (how the recovery procedure renews the
+  generation; the revision model is unchanged)
 - **Origin:** TASK-047 follow-up (Revision 2, §R8), TASK-048a carry-forward, TASK-048b point-in-time
   recovery findings, TASK-049
 - **Implementation:** Implemented in the storage layer by TASK-049 (`src/research-store/`) and tested
@@ -93,6 +95,11 @@ storage, deliberately not a method of the Durable Object class and therefore not
 HTTP; no public recovery or administrative operation exists. The operator procedure and the
 maintenance gate belong to TASK-056. There is no exactly-once guarantee across an administrative
 restore: after renewal a client that reuses an old key makes a new create.
+
+> **Refined by [ADR-017](ADR-017-research-recovery-gate.md)** (2026-12-20): the maintenance gate is a
+> configuration-driven recovery gate inside the storage object. It renews the generation when, and
+> only when, the operator changes the recovery epoch, atomically and before anything is served; the
+> renewal primitive stays unreachable over RPC and HTTP.
 
 History cursors embed the generation, the symbol and the symbol's state revision, so an old-generation
 cursor is rejected (`GENERATION_MISMATCH`) and a same-generation change returns `HISTORY_CHANGED`

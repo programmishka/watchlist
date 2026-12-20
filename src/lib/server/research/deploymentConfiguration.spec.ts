@@ -32,15 +32,7 @@ describe('storage Worker configuration is private', () => {
 	it('has no public surface in configuration', () => {
 		expect(store.workers_dev).toBe(false);
 		expect(store.preview_urls).toBe(false);
-		for (const key of [
-			'routes',
-			'route',
-			'triggers',
-			'custom_domains',
-			'zone_id',
-			'site',
-			'assets'
-		]) {
+		for (const key of ['routes', 'route', 'custom_domains', 'zone_id', 'site', 'assets']) {
 			expect(store, key).not.toHaveProperty(key);
 		}
 	});
@@ -57,6 +49,19 @@ describe('storage Worker configuration is private', () => {
 		expect(worker).toContain('status: 404');
 		// The default handler takes no arguments and exposes nothing.
 		expect(worker).toMatch(/fetch\(\): Response/);
+	});
+
+	it('declares the mandatory recovery Secrets by name only and no permanent schedule (ADR-017)', () => {
+		expect(store.secrets).toEqual({
+			required: ['RESEARCH_STORE_RECOVERY_EPOCH', 'RESEARCH_STORE_HOLD']
+		});
+		expect(store).not.toHaveProperty('vars');
+		// An empty list makes every deployment remove a temporary recovery Cron Trigger.
+		expect(store.triggers).toEqual({ crons: [] });
+		const worker = read('src/research-store/worker.ts');
+		expect(worker).toMatch(
+			/async scheduled\(_controller, env\): Promise<void> \{\s*await wakeRecoveryTarget\(env\);\s*\}/
+		);
 	});
 
 	it('shares the compatibility date with the application', () => {

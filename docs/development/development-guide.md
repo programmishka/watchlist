@@ -77,13 +77,28 @@ npm run preview:valuation → built app only
   directives, so a change to `src/app.html`, to inline styles or to the CSP should be loaded under
   `npm run preview` with the browser console checked for CSP violations
   ([ARCHITECTURE.md §12.3](../../ARCHITECTURE.md#123-authentication-boundary-and-http-response-policy)).
-- **Authenticated local runs** of the built Worker are possible only with temporary test setup:
-  synthetic signed JWTs plus a temporary JWKS mock that a local-only configuration points
-  `ACCESS_TEAM_DOMAIN` to. The repository contains no script for this; any such setup must stay
-  local, use synthetic keys and be removed afterwards. It is never a production mechanism:
-  production verifies tokens only against the Cloudflare Access JWKS named by its Secrets. The
-  verifier itself is covered by unit tests that sign real JWTs against a local JWKS. Real Access
-  behaviour (login, allowlist) can only be observed after deployment.
+- **Authenticated local runs** of the built Worker are possible only with temporary test setup.
+  There is deliberately no repository script; the procedure below was used by TASK-072 (KV reads and
+  writes, Research append, replay, conflict and user isolation through the production verifier):
+  1. Generate a throwaway RS256 key pair in memory or a `/tmp` directory (never in the repository)
+     and serve its public JWK set at `http://127.0.0.1:<port>/cdn-cgi/access/certs` from a small
+     local HTTP server.
+  2. Start the storage Worker as `npm run preview` does
+     (`npx wrangler dev -c src/research-store/wrangler.jsonc --port 8801 --persist-to <tmp>`), then
+     the built app with local-only values:
+     `npx wrangler dev .svelte-kit/cloudflare/_worker.js --port 4173 --persist-to <tmp>
+     --var ACCESS_TEAM_DOMAIN:http://127.0.0.1:<port> --var ACCESS_AUD:<synthetic-aud>
+     --var RESEARCH_STORE_JURISDICTION:LOCAL_DEVELOPMENT_ONLY_DEFAULT_NAMESPACE`.
+  3. Sign synthetic tokens (issuer = that URL, audience = the synthetic AUD, a future `exp`, a
+     synthetic `sub`) and send them as `Cf-Access-Jwt-Assertion`; mutations also need a same-origin
+     `Origin` header.
+  4. Stop both processes and delete the key material and the temporary state directories.
+
+  Use synthetic identities only, never commit keys, tokens or local values, and never point a
+  deployed Worker at such a JWKS. It is never a production mechanism: production verifies tokens only
+  against the Cloudflare Access JWKS named by its Secrets. The verifier itself is covered by unit
+  tests that sign real JWTs against a local JWKS. Real Access behaviour (login, allowlist, session
+  expiry, key rotation) can only be observed after deployment.
 
 ### The supervised two-Worker workflow (`scripts/dev.mjs`)
 
@@ -100,6 +115,12 @@ wait for the app the same way.
   (macOS and Linux).
 - **State:** the storage Worker persists under `.wrangler/research-store-state`. Local Valuation KV
   data in `.wrangler/state` is not touched. Do not delete either directory casually.
+- **Recovery Secrets locally:** the storage Worker's required `RESEARCH_STORE_RECOVERY_EPOCH` and
+  `RESEARCH_STORE_HOLD` ([ADR-017](../decisions/ADR-017-research-recovery-gate.md)) are passed as
+  synthetic values (`E-20000101T0000Z`, `off`) in the environment of its `wrangler dev`, which Wrangler
+  binds as Secrets. A standalone `wrangler dev -c src/research-store/wrangler.jsonc` without them
+  starts, but every Research object stays closed (`configuration_invalid`). The local storage Worker
+  has no point-in-time recovery, so a recovery plan cannot be exercised there.
 - **Verification hook:** `node scripts/dev.mjs dev --run "<command>"` runs a command once both are
   ready (it receives `DEV_BASE_URL`), tears everything down and exits with the command's status.
 - **Jurisdiction locally:** `workerd` cannot emulate Durable Object jurisdictions. `npm run dev`
@@ -109,9 +130,9 @@ wait for the app the same way.
   is absent from every committed deployment configuration (a unit test enforces this). Deployed
   Workers require the committed value `eu` and otherwise fail closed.
 
-Nothing in the repository calls the Research store yet: there are no Research routes (TASK-050). To
-exercise it manually, add a temporary route that calls `createResearchRepository`, use a synthetic
-user only, and remove the route afterwards. Do not add a permanent test route.
+The Research REST API ([`research-api.md`](research-api.md)) reaches the store in both modes. Do not
+add a permanent test or administrative route for manual experiments; use the API with a synthetic
+user.
 
 ## Generated Cloudflare types
 
@@ -167,7 +188,13 @@ its Node runtime. A fake `sql` object would prove nothing about atomicity, so no
   the storage budget, rollback, pagination, isolation, the recovery simulation, the adapter, and
   SQL cost measurements. `tests/integration/worker.ts` is a test-only entry that exports the
   production class plus a subclass with tunable limits, so exact capacity and budget boundaries are
-  tested with tiny limits.
+  tested with tiny limits, and `RecoverableResearchStore` for the recovery gate
+  (`recovery-gate.test.ts`, ADR-017): per-object recovery configuration and a **simulated**
+  point-in-time recovery (arming and restarts are recorded; the test replaces every table itself),
+  because `workerd` implements neither PITR nor jurisdictions. The project's `wrangler.jsonc` sets a
+  synthetic epoch and `RESEARCH_STORE_HOLD: off`; the cross-script bundle gets the same bindings. Calls
+  refused by a closed gate make `workerd` print `uncaught exception` lines; they are expected and do not
+  fail the run.
 - The `storage` project also covers the **HTTP-to-storage boundary** (`tests/integration/research-api.test.ts`): the real
   `+server.ts` Research handlers, application services and repository adapter run against the real Durable Object.
   `#lib` resolves through `package.json` `imports`; the project aliases a test-only `$app/env` stub (`dev: true`, because

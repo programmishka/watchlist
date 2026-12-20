@@ -431,6 +431,12 @@ generations, cursors and retry identities can neither mutate nor match the renew
 procedure and the maintenance gate belong to **TASK-056**. Recovery remains an operator-only,
 per-object procedure, and no recovery endpoint may be added to the product.
 
+> **Realized locally (TASK-073, [ADR-017](../decisions/ADR-017-research-recovery-gate.md)):** the
+> maintenance gate is a configuration-driven recovery gate inside the storage object, described in
+> [`ARCHITECTURE.md` §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed).
+> Renewal is performed by that gate when the operator changes the recovery epoch. It is not deployed
+> and not yet demonstrated on Cloudflare (TASK-056 Phase B).
+
 ---
 
 ## 8. Capacity, storage budget and pagination
@@ -577,9 +583,14 @@ component structure **Proposed**:
 | Recovery | Operator-only, per-object point-in-time restore: record the undo bookmark, inform the affected user, never restore in bulk and never from a client request. Optionally a read-only per-user export as an independent backup. |
 | Production deployment | Always a human-controlled action. |
 
-The operational runbook (deployment ordering, compatibility and migration procedure, recovery and
-generation renewal, monitoring, billing and dashboard checks, private-exposure checks) is the
-scope of **TASK-056** and does not exist yet.
+The operational runbook was written by **TASK-056** (Phase A): deployment ordering, compatibility,
+migration and rollback, and the private-exposure check are in the
+[deployment guide](../operations/deployment.md), monitoring in the
+[diagnostics guide](../operations/diagnostics.md), recovery in the
+[backup and recovery runbook](../operations/recovery.md). The Recovery row above is **not executable**:
+the point-in-time-recovery API is callable only from code inside the object, and no deployed code
+performs a restore or the generation renewal (blocker R1, awaiting a Product Owner decision).
+Billing, dashboard and exposure checks are proposed for TASK-056 Phase B and are unexecuted.
 
 ---
 

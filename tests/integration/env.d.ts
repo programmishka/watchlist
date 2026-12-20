@@ -4,5 +4,6 @@
 declare namespace Cloudflare {
 	interface Env {
 		TUNABLE_RESEARCH_STORE: DurableObjectNamespace<import('./worker').TunableResearchStore>;
+		RECOVERABLE_RESEARCH_STORE: DurableObjectNamespace<import('./worker').RecoverableResearchStore>;
 	}
 }

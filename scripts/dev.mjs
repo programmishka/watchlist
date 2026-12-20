@@ -23,10 +23,19 @@ export const APP_PORTS = Object.freeze({ dev: 5173, preview: 4173 });
 export const READY_TIMEOUT_MS = 90_000;
 /** Visibly named, local-only value; never present in committed deployment configuration. */
 export const LOCAL_ONLY_DEFAULT_NAMESPACE = 'LOCAL_DEVELOPMENT_ONLY_DEFAULT_NAMESPACE';
+/**
+ * Local values for the storage Worker's mandatory recovery Secrets (ADR-017): a fixed,
+ * synthetic epoch and no hold. Wrangler reads declared Secrets from the environment of
+ * `wrangler dev`. Deployed values are set only with `wrangler secret put`.
+ */
+export const LOCAL_RECOVERY_SECRETS = Object.freeze({
+	RESEARCH_STORE_RECOVERY_EPOCH: 'E-20000101T0000Z',
+	RESEARCH_STORE_HOLD: 'off'
+});
 
 /**
  * @param {'dev' | 'preview'} mode
- * @returns {{ name: string, command: string, args: string[], port: number }[]} in start order
+ * @returns {{ name: string, command: string, args: string[], env?: Readonly<Record<string, string>>, port: number }[]} in start order
  */
 export function planLocalProcesses(mode) {
 	const store = {
@@ -44,6 +53,7 @@ export function planLocalProcesses(mode) {
 			'--persist-to',
 			'.wrangler/research-store-state'
 		],
+		env: LOCAL_RECOVERY_SECRETS,
 		port: STORE_PORT
 	};
 	if (mode === 'dev') {
@@ -141,8 +151,12 @@ async function main() {
 		process.on(signal, () => shutdown(130));
 	}
 
-	function start({ name, command, args }) {
-		const child = spawn(command, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+	function start({ name, command, args, env }) {
+		const child = spawn(command, args, {
+			stdio: ['ignore', 'inherit', 'inherit'],
+			detached: true,
+			env: { ...process.env, ...env }
+		});
 		children.set(name, child);
 		ownedGroups.add(child.pid);
 		child.on('exit', (code, signal) => {

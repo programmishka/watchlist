@@ -15,17 +15,18 @@ export function newGeneration(): string {
 /**
  * Internal generation-renewal primitive (ADR-015). After a point-in-time
  * restore, revisions and the stored generation are rewound together; the
- * recovery procedure (TASK-056) must renew the generation **before** reads and
- * writes are reopened, so every pre-restore generation, revision expectation,
- * cursor and retry identity fails as stale instead of matching by accident.
+ * generation must be renewed **before** reads and writes are reopened, so every
+ * pre-restore generation, revision expectation, cursor and retry identity
+ * fails as stale instead of matching by accident.
  *
  * This is deliberately a plain function over storage and **not** a method of
  * the Durable Object class: class methods are reachable through RPC, and no
- * recovery or administrative operation may be exposed publicly. Nothing calls
- * it automatically; the operator procedure and a safe maintenance gate belong
- * to TASK-056. The new generation is guaranteed to differ from the current
- * one. Retry identities of earlier generations stay in their rows but are
- * inert, because every retry lookup is scoped by the current generation.
+ * recovery or administrative operation may be exposed publicly. Its only
+ * production caller is the recovery gate (ADR-017), which renews when the
+ * operator changes the recovery epoch. The new generation is guaranteed to
+ * differ from the current one. Retry identities of earlier generations stay
+ * in their rows but are inert, because every retry lookup is scoped by the
+ * current generation.
  */
 export function renewGeneration(
 	storage: StoreStorage,
