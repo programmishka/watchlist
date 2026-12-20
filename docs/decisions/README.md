@@ -42,8 +42,9 @@ each decision.
 | [ADR-012](ADR-012-research-domain-model.md) | Research domain: identity and fiscal checkpoint scheduling | Accepted | Pure domain implemented; used by the storage layer and the Research API; no UI |
 | [ADR-013](ADR-013-research-durable-object-storage.md) | Research storage: SQLite-backed Durable Object per user, separate Worker | Accepted | Implemented locally (TASK-049); reachable through the Research API (TASK-050); not deployed |
 | [ADR-014](ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted | Factory and configuration implemented locally (TASK-049); remote behaviour unverified |
-| [ADR-015](ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (decided in the PO-authored TASK-049 specification) | Implemented in the storage layer (TASK-049) and transported by the REST API (TASK-050); recovery procedure pending (TASK-056) |
+| [ADR-015](ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (decided in the PO-authored TASK-049 specification) | Implemented in the storage layer (TASK-049) and transported by the REST API (TASK-050); recovery renewal implemented locally by the ADR-017 gate (TASK-073), not demonstrated remotely |
 | [ADR-016](ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted | Limits in the pure domain; capacity and budget enforced in the storage layer (TASK-049); 8 KiB request limit implemented (TASK-050) |
+| [ADR-017](ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object (refines ADR-015's recovery) | Accepted (TASK-073 D1, D2, D3a, D3b, D5, 2026-12-20) | Implemented locally with a simulated restore (TASK-073 Phase B); not deployed; remote demonstration pending (TASK-056 Phase B); R1 open |
 
 ## Research decision register
 
@@ -93,7 +94,7 @@ treated as approved. Items decided by TASK-049 moved to the register above and t
 | --- | --- |
 | Keyed-hash Durable Object names as an **alternative** to the baseline `idFromName(userId)` (needs a secret, rotation and identity-migration plan). TASK-049 did not pursue it | Only if a future task pursues it |
 | Research **Overview** design and its own measured Table/Card breakpoint; history presentation (implemented by TASK-052 and TASK-053; both accepted by the Product Owner). (`ResearchWorkspace` structure, request generations, generation-aware cache invalidation and the drawer were implemented by TASK-051 following its Product-Owner-authored `Ready` specification; see [ARCHITECTURE.md §10.6](../../ARCHITECTURE.md#106-research-workspace-indicators-and-detail-drawer).) | TASK-052, TASK-053 |
-| Recovery quiescence, generation renewal procedure, monitoring and private-exposure checks. TASK-056 Phase A wrote the runbooks and found **R1**: no deployed mechanism can restore an object or renew its generation; options (an in-Worker, configuration-driven maintenance path, recommended for evaluation; a guarded RPC method, not recommended; or no Research point-in-time recovery for 4.0.0) await a Product Owner decision ([record](../tasks/056-operational-readiness-and-recovery.md#research-recovery-blocker-r1)) | TASK-056; implementation, if chosen, in a separate task |
+| Monitoring and private-exposure checks, and the remote demonstration of the Research recovery gate (R1 stays open until it succeeds). The recovery mechanism itself was decided: see TASK-073 below | TASK-056 Phase B |
 
 **Decided by TASK-049** (recorded in the ADRs, with the PO-authored `Ready` specification as the
 authorization source): the revision model, edit and create preconditions, retry-key format and replay
@@ -103,6 +104,13 @@ storage-budget enforcement by the actual post-mutation `databaseSize` check with
 `STORAGE_BUDGET_EXCEEDED` outcome ([ADR-016](ADR-016-research-resource-boundaries.md)); the keyset
 cursor format (generation, symbol, symbol state revision, last ordering key) with the
 `HISTORY_CHANGED` outcome. Their HTTP exposure was implemented by TASK-050 ([API contract](../development/research-api.md)).
+
+**Decided for TASK-073** (Product Owner, 2026-12-20, Phase B authorization; [record](../tasks/073-research-recovery-operations.md#14-phase-b-record-2026-12-20)):
+D1 adopt the configuration-driven recovery gate; D2 its configuration values, `scheduled` handler,
+recovery markers and [ADR-017](ADR-017-research-recovery-gate.md); D3a the recovery epoch as a Worker
+Secret; D3b the independent global hold, required for every recovery; D5 local Phase B implementation
+and verification only (each remote experiment needs its own approval). **D4** (bookmark logging) is
+**deferred** until time-based bookmarks have been verified remotely.
 
 ### Executed operational approvals (historical)
 

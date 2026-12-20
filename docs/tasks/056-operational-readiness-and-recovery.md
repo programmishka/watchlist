@@ -255,7 +255,7 @@ cursor is generation-scoped, so renewal makes all pre-restore expectations inert
    forensic copy, without any restore path.
 
 **Proposed minimal correction:** decide between option 1 and option 3 before 4.0.0. Option 2 is not
-recommended. Runbook (target procedure, blocked parts marked): [backup and recovery](../operations/recovery.md#research-blocked).
+recommended. Runbook (target procedure, blocked parts marked): [backup and recovery](../operations/recovery.md#research).
 RPO and RTO: **unknown**.
 
 ### Valuation backup and restore

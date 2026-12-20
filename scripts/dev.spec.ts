@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { APP_PORTS, LOCAL_ONLY_DEFAULT_NAMESPACE, planLocalProcesses, STORE_PORT } from './dev.mjs';
+import {
+	APP_PORTS,
+	LOCAL_ONLY_DEFAULT_NAMESPACE,
+	LOCAL_RECOVERY_SECRETS,
+	planLocalProcesses,
+	STORE_PORT
+} from './dev.mjs';
 
 describe('local process plan', () => {
 	it.each(['dev', 'preview'] as const)(
@@ -28,6 +34,19 @@ describe('local process plan', () => {
 			LOCAL_ONLY_DEFAULT_NAMESPACE
 		);
 	});
+
+	it.each(['dev', 'preview'] as const)(
+		'gives the local storage Worker an open recovery configuration (%s)',
+		(mode) => {
+			const [store, app] = planLocalProcesses(mode);
+			expect(store.env).toEqual({
+				RESEARCH_STORE_RECOVERY_EPOCH: 'E-20000101T0000Z',
+				RESEARCH_STORE_HOLD: 'off'
+			});
+			expect(store.env).toBe(LOCAL_RECOVERY_SECRETS);
+			expect(app.env).toBeUndefined();
+		}
+	);
 
 	it('never deploys or talks to a remote account', () => {
 		for (const mode of ['dev', 'preview'] as const) {

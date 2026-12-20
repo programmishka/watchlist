@@ -8,8 +8,19 @@
 	"durable_objects": {
 		"bindings": [
 			{ "name": "RESEARCH_STORE", "class_name": "ResearchStore" },
-			{ "name": "TUNABLE_RESEARCH_STORE", "class_name": "TunableResearchStore" }
+			{ "name": "TUNABLE_RESEARCH_STORE", "class_name": "TunableResearchStore" },
+			{ "name": "RECOVERABLE_RESEARCH_STORE", "class_name": "RecoverableResearchStore" }
 		]
 	},
-	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ResearchStore", "TunableResearchStore"] }]
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": ["ResearchStore", "TunableResearchStore", "RecoverableResearchStore"]
+		}
+	],
+	// Synthetic, test-only recovery configuration (ADR-017): a fixed epoch and no hold.
+	"vars": {
+		"RESEARCH_STORE_RECOVERY_EPOCH": "E-20260101T0000Z",
+		"RESEARCH_STORE_HOLD": "off"
+	}
 }

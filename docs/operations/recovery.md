@@ -6,7 +6,7 @@ differently:
 | Data | Store | Native backup | Native restore | State of this runbook |
 | --- | --- | --- | --- | --- |
 | Watchlists and Target Prices (Valuation) | Workers KV, two JSON values per user ([ARCHITECTURE.md §8.1](../../ARCHITECTURE.md#81-model)) | Wrangler `kv key get` / `kv bulk get` | Wrangler `kv key put --path` | **Validated locally with synthetic data** (TASK-056); never run against production |
-| Research reviews | One SQLite-backed Durable Object per user in the private Worker `watchlist-research-store` ([ARCHITECTURE.md §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)) | Documented `cf durable-objects export` (untested) | Point-in-time recovery API, **callable only from code inside the object** | **Blocked:** the deployed code cannot restore an object or renew its generation (see [Research](#research-blocked)) |
+| Research reviews | One SQLite-backed Durable Object per user in the private Worker `watchlist-research-store` ([ARCHITECTURE.md §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)) | Documented `cf durable-objects export` (untested) | Point-in-time recovery API, **callable only from code inside the object** | **Implemented locally, not demonstrated on Cloudflare** (recovery gate, [Research](#research)); no production restore until R1 is resolved |
 
 Rules that apply to every procedure here:
 
@@ -26,7 +26,8 @@ Rules that apply to every procedure here:
 
 1. **Identify.** What is wrong (lost, corrupted or unexpected data), for which user, since when,
    which store. Use Workers Logs ([diagnostics](diagnostics.md)): `PERSISTENCE_ERROR` responses,
-   `research_persistence_failure`, `research_store_failure` (`corrupt_data`, `unsupported_schema`).
+   `research_persistence_failure`, `research_store_failure` (`corrupt_data`, `unsupported_schema`,
+   or a closed recovery gate such as `configuration_invalid`).
    A corrupt KV document answers `500 PERSISTENCE_ERROR` for that user only and is never repaired
    automatically.
 2. **Decide whether to restore at all.** A restore discards every change after the restore point.
@@ -172,71 +173,105 @@ second user).
 
 ---
 
-## Research (blocked)
+## Research
 
-### Why it is blocked
+> **State.** The recovery gate ([ADR-017](../decisions/ADR-017-research-recovery-gate.md)) is
+> **implemented and verified locally with a simulated restore** (TASK-073 Phase B). It is **not
+> deployed**, and Cloudflare's restore, restart and time lookup have **not** been demonstrated with it
+> (R1 stays open; TASK-056 Phase B). **Do not attempt a production Research restore** until the
+> candidate-environment demonstration has passed.
 
-The two operations a Research recovery needs both run **only inside** the user's Durable Object:
+### How it works
 
-1. **Point-in-time restore.** Cloudflare's PITR API (`ctx.storage.getCurrentBookmark()`,
-   `getBookmarkForTime()`, `onNextSessionRestoreBookmark()`, followed by `ctx.abort()`) is available
-   only to the object's own code. Cloudflare documents no dashboard, Wrangler or REST restore for
-   Durable Object SQLite (D1 Time Travel is a different product and does not apply).
-2. **Generation renewal** ([ADR-015](../decisions/ADR-015-research-revision-and-idempotency.md#recovery)).
-   `renewGeneration` (`src/research-store/generation.ts`) is a plain internal function. By design it
-   is not an RPC method and no HTTP route reaches it, and nothing calls it.
+Cloudflare's point-in-time recovery for Durable Object SQLite runs only inside the object
+(`getCurrentBookmark`, `getBookmarkForTime`, `onNextSessionRestoreBookmark`, then `ctx.abort()`); there
+is no dashboard, Wrangler or REST restore. The storage Worker therefore evaluates a gate at **every
+object start**, driven only by three storage-Worker Secrets. Each Secret change deploys a new version,
+which restarts the objects; a temporary Cron Trigger (or the user's own request) starts the target. No
+RPC method, HTTP route or extra Worker exists for this.
 
-The deployed storage Worker exposes exactly the five data operations
-([ARCHITECTURE.md §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)).
-**No supported mechanism exists to restore an object, renew its generation, or close a single
-object for maintenance without deploying new code.** A restore without renewal is unsafe: revisions
-move backwards and are reused, so a stale client edit could overwrite different content (reproduced
-by `tests/integration/recovery.test.ts`).
+| Secret | Normal value | During a recovery |
+| --- | --- | --- |
+| `RESEARCH_STORE_HOLD` | `off` | `on`: **all** Research closed (Valuation unaffected) |
+| `RESEARCH_STORE_RECOVERY_EPOCH` | the last epoch, for example `E-20261220T1345Z` | bumped once to a new, later value |
+| `RESEARCH_STORE_RECOVERY_PLAN` | absent | `{"plan":"<label>","target":"<sub>","phase":"…"}` |
 
-Until a correction is approved and implemented, **do not attempt a production Research restore**.
-Additional unresolved inputs: time-based bookmarks failed with "This database has no history" in the
-TASK-048b experiment; undo-restore and the documented 30-day window were never tested; no bookmark
-of a production object is recorded anywhere.
+Missing or malformed values close every Research object and write nothing. A restored database always
+carries an older epoch, so its first start renews the generation **before** anything is served, even if
+the plan was deleted by accident; the hold keeps it closed until the operator reopens it. Outcomes are
+logged as `research_store_recovery` ([diagnostics](diagnostics.md#health-signals-and-troubleshooting)).
 
-### Proposed correction (not approved; needs a separate Product Owner decision)
+**Global effects.** While the hold is `on`, every user sees *Research unavailable*. Each epoch bump
+renews **every** user's generation at that object's next start: every Research client reloads once, and
+a save whose outcome is unknown at that moment must be checked by the user. Acknowledged data is
+unaffected. The first deployment of the gate has the same one-time effect.
 
-The options and the recommendation are in the
-[TASK-056 record](../tasks/056-operational-readiness-and-recovery.md#research-recovery-blocker-r1). In
-short: either add a narrowly scoped, configuration-driven maintenance path inside the storage Worker
-(no RPC method, no HTTP route) that can quiesce one object, arm a restore and renew the generation
-once, or explicitly accept that Research has no point-in-time recovery for 4.0.0.
+### Mandatory safeguards
 
-### Procedure once a mechanism exists (target; not executable today)
+1. One recovery at a time, from the checklist; the plan, the epoch values and the case record are kept
+   in the secure working location, never in the repository, chat or tickets.
+2. **Freeze storage-Worker deployments and rollbacks** from step 3 to step 11. A rollback to a version
+   without the gate, or a reverted epoch, would skip the renewal in the restored object (other objects
+   then close with `epoch_reverted`). Whether a rollback restores earlier Secret values is undocumented.
+3. **Never reuse or revert an epoch value**; use the current UTC time, later than every earlier value.
+4. Release the hold **only after `completed`** (or `cancelled`) was logged for the plan; releasing it
+   earlier opens a restored object without validation.
+5. Delete the plan last. A missing expected outcome means: stop and investigate, hold still `on`.
 
-1. **Identify** the user and the object (`jurisdiction("eu").idFromName(sub)`), the incident time
-   and the last known-good point. Record the decision as above.
-2. **Quiesce that object**: every RPC to it fails, so the user sees *Research unavailable*
-   (`500 PERSISTENCE_ERROR`) while Valuation keeps working; other objects are unaffected.
-3. **Export** the object's database as a forensic copy, if approved
-   (`cf durable-objects export`, untested; the file is private data, handled like a KV backup).
-4. **Select the restore point**: a bookmark (preferred) or a time-based bookmark (unverified).
-   Record the **undo bookmark** returned by arming the restore.
-5. **Restore and restart** the object (arm the bookmark, `ctx.abort()`).
-6. **Renew the generation** before any read or write is admitted. Renewal happens inside the
-   restored database, after the restore, so it cannot be rolled back by it.
-7. **Verify** before reopening: schema version readable, `store_state` present, summary counters and
-   review counts consistent (the integrity checks of `src/research-store/integrity.ts` describe what
-   to compare), the generation differs from every pre-restore value, and other users' objects are
-   unchanged.
-8. **Reopen** the object.
+### Procedure (not yet demonstrated on Cloudflare)
 
-What clients experience afterwards (implemented, verified locally): every response carries the new
-generation, so the Research client discards cached summaries, details, history and pending retry
-intents and reloads (bounded to three automatic reloads). A pre-restore edit, append precondition or
-history cursor is refused (`RESEARCH_CONFLICT`), never matched against reused revision numbers. A
-review acknowledged after the restore point is **gone**: its retry key is forgotten, the client's
-frozen retry is refused because of the old generation, and the user must re-enter it after reloading.
+Every Secret is written from a protected file through standard input, never as a command-line argument:
+`npx wrangler secret put <NAME> -c src/research-store/wrangler.jsonc < <file>`. Each step is a separate
+approved action and waits for its logged outcome.
 
-**Undo.** Arming the recorded undo bookmark (with the same quiesce, restart, renew and verify steps)
-returns the object to its pre-restore state. Undo was never tested.
+1. **Identify and approve**: the user (internal label; the Access `sub` goes only into the plan), the
+   incident time, the restore time (within the last 30 days) and the expected loss (everything after the
+   restore point).
+2. **Export** the object as a forensic copy, if approved (`cf durable-objects export`, untested; the file
+   is private data, handled like a KV backup).
+3. **Hold on** (`RESEARCH_STORE_HOLD` = `on`). Add a temporary Cron Trigger `* * * * *` to
+   `watchlist-research-store` (dashboard → the Worker → Settings → Triggers).
+4. **Quiesce**: plan with `"phase":"quiesce"`. Expect `quiesced` with the quiesce bookmark, the epoch
+   and aggregate counts (`revision`, `symbols`, `reviews`); confirm they fit the intended user.
+   `target_empty` means a wrong identity: nothing was written; fix the plan.
+5. **Bump the epoch** to a new, later value. Expect `generation_renewed` from objects as they start.
+6. **Restore**: plan with `"phase":"restore"` and `"restoreAt":"<UTC time>"` (or `"restoreBookmark"`).
+   Expect `restore_armed` with the target and **undo** bookmarks (record both); the object restarts.
+   Refusals: `epoch_not_bumped`, `restore_point_not_before_quiesce`, `restore_point_out_of_range`,
+   `restore_point_unavailable`, `arm_failed` (nothing armed).
+7. **Wait for `restored`** with `problems: 0` and the expected counts. A repeated start logs `restored`
+   again without restoring or renewing twice.
+8. **Open**: plan with `"phase":"open"`. Expect `completed`. `validation_failed` keeps the object closed
+   and repairs nothing (investigate, or undo).
+9. **Hold off.** Every user is served again.
+10. **Verify** as the user (or ask them): restored reviews present, a stale tab is refused and reloads.
+    Inform the user which reviews they must re-enter.
+11. **Delete the plan Secret and the Cron Trigger.** The next ordinary deployment also removes any cron
+    (`triggers.crons: []`).
 
-**Objectives.** Recovery point and recovery time objectives are **unknown**: nothing was measured, no
-bookmark of production objects is recorded, and time-based bookmark lookup is unverified.
+**Accidental removal of the plan** at any point leaves Research closed by the hold. Restore the plan
+with the **same label** and the current phase: after a restore, `"phase":"restore"` recognizes the
+restored state (`restored`) and continues. An object with a recovery marker but no matching plan logs
+`marker_without_plan` and stays closed even after the hold is released.
+
+**Cancel** (`"phase":"cancel"`) reopens a quiesced object that was not restored (`cancelled`). Once a
+restore is armed it cannot be cancelled: the next start applies it, and `cancel` is then refused
+(`cancel_refused`, closed); continue with `restore` and `open`. A finished plan label cannot run again
+(`plan_already_finished`); use a new label.
+
+**Undo.** A new plan (new label) restoring to the recorded undo bookmark with `"restoreBookmark"`,
+through the same steps. Undo was never tested.
+
+What clients experience afterwards (verified locally): every response carries the new generation, so
+the Research client discards cached summaries, details, history and pending retry intents and reloads
+(bounded to three automatic reloads). A pre-restore edit, append precondition or history cursor is
+refused (`RESEARCH_CONFLICT`), never matched against reused revision numbers. A review acknowledged
+after the restore point is **gone**: its retry key is forgotten, the client's frozen retry is refused
+because of the old generation, and the user must re-enter it after reloading.
+
+**Objectives.** Recovery point and recovery time objectives are **unknown**: nothing was measured
+remotely, time-based bookmark lookup failed in TASK-048b and is unverified since, and no bookmark of a
+production object is recorded (bookmark logging, D4, is deferred until that check).
 
 **Never** delete the storage Worker, its Durable Object class or an object to "reset" data, restore
 in bulk, restore from a client request or add a recovery endpoint to the application.

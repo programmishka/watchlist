@@ -894,7 +894,7 @@ There is no point-in-time recovery or backup for KV data in this application.
 > ([§10.6](#106-research-workspace-indicators-and-detail-drawer)), as do the Overview and the read-only review
 > history. **Nothing is deployed**. Watchlists and Target Prices stay in KV and are untouched. This section describes the code; the decisions and their
 > rationale are [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md) to
-> [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md).
+> [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md).
 
 ```mermaid
 flowchart LR
@@ -913,8 +913,9 @@ flowchart LR
     dobj --> shared
 ```
 
-**Storage Worker** (`src/research-store/`). `worker.ts` exports the `ResearchStore` class and a default
-`fetch` handler that answers every request with an empty `404`. Configuration declares
+**Storage Worker** (`src/research-store/`). `worker.ts` exports the `ResearchStore` class, a default
+`fetch` handler that answers every request with an empty `404`, and a `scheduled` handler used only to
+wake a recovery target (below; no schedule is configured, `triggers.crons: []`). Configuration declares
 `workers_dev: false`, `preview_urls: false`, no routes and no custom domains; tests verify this
 configuration, but whether a *deployed* Worker is actually unreachable is not verified. The class
 exposes exactly five RPC methods (`getSummaries`, `getDetail`, `getHistory`, `appendReview`,
@@ -923,8 +924,9 @@ method is reachable by any bound Worker. Modules: `ResearchStore.ts` (RPC method
 mapping), `prepare.ts` (strict validation of untrusted input and the intent hash), `mutations.ts` and
 `reads.ts` (transactions and consistent reads), `reviewRows.ts` (row mapping and SQL), `schema.ts`
 (tables and migrations), `sqlRunner.ts`, `requestHash.ts`, `cursor.ts`, `logicalSize.ts`, `limits.ts`,
-`generation.ts` (internal renewal primitive) and `integrity.ts` (a consistency checker for tests;
-neither is an RPC method).
+`generation.ts` (internal renewal primitive), `integrity.ts` (a consistency checker for tests and the
+recovery gate), and `recovery.ts` with `recoveryConfig.ts` (the recovery gate); none of these is an RPC
+method.
 
 **Application side** (`src/lib/server/research/`). `researchStoreContract.ts` holds the plain-data
 contract: commands, versions, typed outcomes and the five operations. `ResearchRepository` is the
@@ -946,7 +948,7 @@ rejected, never reset; code rollback does not undo a migration):
 
 | Table | Holds |
 | --- | --- |
-| `meta` | The schema version. |
+| `meta` | The schema version, the recovery epoch the object last saw, and the recovery markers while a recovery runs. |
 | `store_state` | One row: the opaque **generation**, the user-wide **mutation revision** and the maintained **symbol count**. |
 | `review` | One row per review, key `(symbol, id)`. Domain fields as columns (original period labels, resolved frequency, plan snapshot), `logical_size`, `last_modified_revision`, the immutable **create** retry identity (generation, key, hash) and the latest accepted **edit** retry identity. |
 | `symbol_summary` | One row per researched symbol, **maintained in the mutation transaction** from the shared pure functions and never repaired separately: review counter, symbol state revision, the derived summary and the IDs of the review that would become current and the anchor that would remain if the current review were set aside (the correction context). |
@@ -972,8 +974,24 @@ read and write carries `(generation, revision)`. An edit needs the expected gene
 expected symbol state revision (so a stale scheduling context is rejected and unrelated symbols never
 conflict); an append needs the generation and may add a symbol revision. Retry keys are bounded, scoped by
 generation, symbol and operation, and compared by intent hash; an identical retry returns the current
-state without writing. After a restore the generation must be renewed by the recovery procedure before
-access reopens; nothing does this automatically.
+state without writing. After a restore the generation must be renewed before access reopens; the
+recovery gate below does this when the operator changes the recovery epoch, never otherwise.
+
+**Recovery gate** ([ADR-017](docs/decisions/ADR-017-research-recovery-gate.md)). Evaluated in the
+constructor after `ensureSchema`, under `blockConcurrencyWhile`, at every object start; while it is closed
+every RPC method fails generically before touching storage. It reads three storage-Worker Secrets:
+`RESEARCH_STORE_RECOVERY_EPOCH` and `RESEARCH_STORE_HOLD` (required; missing or malformed closes every
+object) and, during a recovery only, `RESEARCH_STORE_RECOVERY_PLAN` (one target, one phase). Order: (1)
+configuration; (2) epoch: if the stored epoch differs, `renewGeneration` and the new epoch are written in
+one transaction (an older configured epoch closes the object instead; a new object only records it); (3)
+plan: only the object whose `ctx.id.name` is the plan's target in the `eu` jurisdiction acts on the phase
+(`quiesce`, `restore`, `open`, `cancel`) using Cloudflare's in-object point-in-time recovery, and any
+other object holding an unfinished recovery marker stays closed; (4) hold: `on` closes every object. A
+restored database carries an older epoch, so it renews before serving even if the plan was removed; the
+hold keeps it closed until the operator has validated (`open` runs `checkIntegrity`) and released it.
+Each epoch change renews every object once, so every Research client reloads once. Outcomes are logged as
+`research_store_recovery` ([§13.2](#132-diagnostics)); the procedure is in the
+[recovery runbook](docs/operations/recovery.md#research).
 
 **Capacity and budget** ([ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md)). 200 reviews per
 symbol and 1,000 symbols per user from maintained counters; 500,000,000 bytes of **actual** database size
@@ -1645,8 +1663,9 @@ sequenceDiagram
    provider responses, but includes stock symbols ([§13.2](#132-diagnostics)).
 9. The Research storage Worker has no public surface by configuration, exposes no administrative or
    recovery method, and is reached only through a typed binding with an object identity derived from
-   the verified user ID ([§8.3](#83-research-storage-and-api-implemented-not-deployed)). Error text
-   from storage never reaches a client.
+   the verified user ID ([§8.3](#83-research-storage-and-api-implemented-not-deployed)). Recovery is
+   driven only by the storage Worker's own Secrets, which the application Worker can neither read nor
+   change. Error text from storage never reaches a client.
 10. The API is default-deny: authentication is enforced once, centrally, for `/api` and every path
     below it, independent of whether a handler remembers its own check
     ([§12.3](#123-authentication-boundary-and-http-response-policy)).
@@ -1806,7 +1825,10 @@ logging service is used.
 `errorMessage` truncated to 200 characters. Composition events carry no `provider` field,
 because composition must not know which adapter is wired. The storage Worker itself logs
 `research_store_failure` with only the operation name and a closed `errorCategory`
-(`unsupported_schema`, `corrupt_data`, `unexpected`); error messages and names are never logged because
+(`unsupported_schema`, `corrupt_data`, `unexpected`, or a closed recovery gate: `not_started`,
+`configuration_invalid`, `epoch_reverted`, `recovery_closed`, `global_hold`), and
+`research_store_recovery` (warn) with a closed `outcome`, the plan label, phase, bookmarks, epoch and
+aggregate counts, never the target identity or an object ID; error messages and names are never logged because
 storage errors can embed SQL text or review content. The logger never receives the full
 error object or stack, JWT or cookie material, user ID or email, Watchlist IDs or names,
 Target Prices, prices, savings amounts or raw provider responses.
@@ -1862,7 +1884,11 @@ flowchart LR
 
 The private storage Worker `watchlist-research-store` (`src/research-store/wrangler.jsonc`) owns the
 Durable Object class and its `new_sqlite_classes` migration `v1`, with `workers_dev: false`,
-`preview_urls: false`, no routes and observability enabled. It is **not deployed**.
+`preview_urls: false`, no routes, `triggers.crons: []`, the required recovery Secrets
+`RESEARCH_STORE_RECOVERY_EPOCH` and `RESEARCH_STORE_HOLD` (names only; [§8.3](#83-research-storage-and-api-implemented-not-deployed))
+and observability enabled. It is **not deployed**. Wrangler generates `Env` types from the first
+configuration's Secrets only, so the store reads its recovery values through its own validated
+`RecoveryEnvironment`.
 
 `worker-configuration.d.ts` is generated by `wrangler types` (`npm run gen`). The `check` and
 `build` scripts verify it with `wrangler types --check`. A generated `string` type for a
@@ -2002,7 +2028,7 @@ the first changes if usage grew.
 | Research status loads per Watchlist view | Summaries are requested for the shown Watchlist only; a stock added in another browser tab appears after the next membership change or reload. Beyond 1,000 stocks (legacy documents) a stock is *Research not loaded*. |
 | Local jurisdiction | `workerd` cannot emulate Durable Object jurisdictions, so local runs use the default namespace; EU placement is a documented platform guarantee, not something the tests prove. |
 | Research budget exception | Storage-neutral and reducing corrections are admitted above the budget, and physical size does not shrink with logical content, so no hard physical ceiling is claimed for them ([ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md)). |
-| No executable Research recovery | After a point-in-time restore the storage generation must be renewed before access reopens ([ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md)). The restore API runs only inside the object, `renewGeneration` is unreachable by design and no maintenance gate exists, so the deployed code can neither restore an object nor renew its generation. The target procedure and the open decision are in the [recovery runbook](docs/operations/recovery.md#research-blocked). |
+| Research recovery not demonstrated on Cloudflare | The recovery gate ([ADR-017](docs/decisions/ADR-017-research-recovery-gate.md)) is verified only on `workerd` with a simulated restore: the real restore, restart, time-based bookmark lookup and `ctx.id.name` in an EU object are unverified, so no production restore may be attempted (R1 open). A recovery closes Research for every user (hold), and each epoch change makes every Research client reload once. A storage-Worker rollback or an epoch reversion during a recovery could skip the renewal of the restored object; the runbook forbids both ([recovery runbook](docs/operations/recovery.md#mandatory-safeguards)). |
 
 ---
 
@@ -2053,7 +2079,7 @@ filtering and sorting, and the responsive Research Table and Cards, described in
 drawer with explicit change handling, described in
 [§10.6](#106-research-workspace-indicators-and-detail-drawer) (*Review history*).
 
-**Not implemented:** an executable Research recovery (see [§15.4](#154-known-limitations)). The operational
+**Implemented, not demonstrated remotely:** the Research recovery gate ([§8.3](#83-research-storage-and-api-implemented-not-deployed), [§15.4](#154-known-limitations)). The operational
 procedures (deployment checklist with the private-exposure check, diagnostics, backup and recovery) are
 written in [docs/operations/](docs/operations/deployment.md) but have not been run against Cloudflare.
 The accepted target design is in
@@ -2084,6 +2110,7 @@ the drawer-based Research UI and the Research Overview, all verified locally onl
 | [ADR-014](docs/decisions/ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted (factory implemented locally; remote behaviour unverified) |
 | [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (implemented in the storage layer; transported by the REST API; handled by the Research client) |
 | [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted (capacity and budget enforced in the storage layer; 8 KiB request limit implemented) |
+| [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (implemented locally; not demonstrated on Cloudflare) |
 
 The full index, decision statuses and the Research decision register (O1–O17) are in
 [docs/decisions/README.md](docs/decisions/README.md).

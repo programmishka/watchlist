@@ -23,6 +23,10 @@ ACCESS_AUD                   this Worker's Access Application Audience (AUD) tag
 WATCHLIST_KV                 the production KV namespace binding (wrangler.jsonc)
 RESEARCH_STORE               Durable Object binding to watchlist-research-store (wrangler.jsonc)
 RESEARCH_STORE_JURISDICTION  "eu" (committed variable, wrangler.jsonc)
+
+watchlist-research-store:
+RESEARCH_STORE_RECOVERY_EPOCH  E-YYYYMMDDTHHMMZ, the UTC time it was set   (Worker Secret)
+RESEARCH_STORE_HOLD            off                                         (Worker Secret)
 ```
 
 - `ACCESS_TEAM_DOMAIN` must include the `https://` scheme. The authentication code uses it both as
@@ -39,7 +43,12 @@ RESEARCH_STORE_JURISDICTION  "eu" (committed variable, wrangler.jsonc)
   from Wrangler's source; not exercised remotely).
 - If either value is missing or unusable at runtime, production authentication still fails closed:
   every request is treated as unauthenticated.
-- The storage Worker has no variables and no Secrets. Its `RESEARCH_STORE` binding is its own class.
+- The storage Worker's two Secrets drive the Research recovery gate
+  ([ADR-017](../decisions/ADR-017-research-recovery-gate.md)) and are declared the same way
+  (`secrets.required`). If either is missing or malformed at runtime, **every Research object is
+  closed** (Valuation is unaffected). The epoch only ever moves forward; change it, the hold or the
+  temporary recovery plan only as described in [backup and recovery](recovery.md#research). Its
+  `RESEARCH_STORE` binding is its own class; it has no variables.
 
 The Access application itself (email allowlist, One-Time PIN) is configured in the Cloudflare Zero
 Trust dashboard.
@@ -78,6 +87,11 @@ decide in a separate step whether to roll back ([Rollback](#rollback)).
    `watchlist-research-store` already exists: for the first 4.0.0 deployment it should **not**.
    **Stop** if it exists unexpectedly.
 4. `npm run deploy -- --dry-run` prints exactly: build, research-store, app.
+   For the **first** deployment the storage Worker does not exist yet, so its required Secrets cannot be
+   set in advance (`wrangler secret put` would first create a placeholder Worker) and the
+   `research-store` step would be rejected. Prepare a protected file outside the repository with
+   `RESEARCH_STORE_RECOVERY_EPOCH=E-<current UTC time, YYYYMMDDTHHMM>Z` and `RESEARCH_STORE_HOLD=off`
+   (not secret values, but kept with the deployment record); step 7 uses it.
 5. Optional rehearsal without remote effect: `npm run build`, then
    `npx wrangler deploy --dry-run --outdir <temporary directory>` for each configuration. The
    application's binding list must show `RESEARCH_STORE (ResearchStore, defined in
@@ -88,11 +102,18 @@ decide in a separate step whether to roll back ([Rollback](#rollback)).
 
 **Deploy**
 
-7. `npm run deploy`. Watch the output of each step:
+7. **First deployment only, before `npm run deploy`:** `npm run build`, then
+   `npx wrangler deploy -c src/research-store/wrangler.jsonc --secrets-file <protected file>`. Check the
+   storage-Worker output as below and that both Secrets are listed; delete the file afterwards. The
+   following `npm run deploy` redeploys the unchanged storage Worker, which inherits its Secrets.
+
+   `npm run deploy`. Watch the output of each step:
    - storage Worker: the `v1` migration (`new_sqlite_classes: ResearchStore`) is applied, and the
      output reports **no** `workers.dev` URL, route or custom domain (TASK-048b saw "No targets
      deployed"). **Stop** if a URL is listed.
    - application: the binding list as in step 5 and the usual `workers.dev` URL.
+   - storage Worker on a later release: rejected with "The following required secrets have not been
+     set" if a recovery Secret was deleted. **Stop**; restore the Secret (never revert the epoch).
 
 **Verify both Workers** (in this order)
 
@@ -160,7 +181,9 @@ Procedure:
    limits while it runs.
 2. **Storage Worker**: only to an earlier version with the same migrations, and only if the
    application running at that time is compatible with it. Never delete the storage Worker or its
-   class to roll back.
+   class to roll back. **Never during a Research recovery** (from the hold to the deletion of the plan):
+   a rollback could skip the generation renewal of a restored object
+   ([backup and recovery](recovery.md#mandatory-safeguards)).
 3. After any rollback, repeat the smoke test and record the active version IDs.
 
 KV data is not versioned and a code rollback restores no data. Data recovery is described in
@@ -203,5 +226,8 @@ unless the Access policy changes. Steps 6 and 7 have never been run.
   and no routes or custom domains, and its default `fetch` handler answers every request with `404`
   (tested on local `workerd`). **Actual exposure is verified only by checklist step 8** after a
   deployment.
-- **Recovery** is an operator-only, per-object procedure that the deployed code cannot perform yet;
-  see [backup and recovery](recovery.md#research-blocked).
+- **Recovery** is an operator-only, per-object procedure driven by the storage Worker's Secrets and a
+  temporary Cron Trigger; it is implemented but not yet demonstrated on Cloudflare
+  ([backup and recovery](recovery.md#research)). The committed `triggers.crons: []` makes **every
+  deployment remove** that Cron Trigger, and no deployment or rollback of the storage Worker may happen
+  during a recovery.

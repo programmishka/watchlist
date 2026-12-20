@@ -115,6 +115,12 @@ wait for the app the same way.
   (macOS and Linux).
 - **State:** the storage Worker persists under `.wrangler/research-store-state`. Local Valuation KV
   data in `.wrangler/state` is not touched. Do not delete either directory casually.
+- **Recovery Secrets locally:** the storage Worker's required `RESEARCH_STORE_RECOVERY_EPOCH` and
+  `RESEARCH_STORE_HOLD` ([ADR-017](../decisions/ADR-017-research-recovery-gate.md)) are passed as
+  synthetic values (`E-20000101T0000Z`, `off`) in the environment of its `wrangler dev`, which Wrangler
+  binds as Secrets. A standalone `wrangler dev -c src/research-store/wrangler.jsonc` without them
+  starts, but every Research object stays closed (`configuration_invalid`). The local storage Worker
+  has no point-in-time recovery, so a recovery plan cannot be exercised there.
 - **Verification hook:** `node scripts/dev.mjs dev --run "<command>"` runs a command once both are
   ready (it receives `DEV_BASE_URL`), tears everything down and exits with the command's status.
 - **Jurisdiction locally:** `workerd` cannot emulate Durable Object jurisdictions. `npm run dev`
@@ -182,7 +188,13 @@ its Node runtime. A fake `sql` object would prove nothing about atomicity, so no
   the storage budget, rollback, pagination, isolation, the recovery simulation, the adapter, and
   SQL cost measurements. `tests/integration/worker.ts` is a test-only entry that exports the
   production class plus a subclass with tunable limits, so exact capacity and budget boundaries are
-  tested with tiny limits.
+  tested with tiny limits, and `RecoverableResearchStore` for the recovery gate
+  (`recovery-gate.test.ts`, ADR-017): per-object recovery configuration and a **simulated**
+  point-in-time recovery (arming and restarts are recorded; the test replaces every table itself),
+  because `workerd` implements neither PITR nor jurisdictions. The project's `wrangler.jsonc` sets a
+  synthetic epoch and `RESEARCH_STORE_HOLD: off`; the cross-script bundle gets the same bindings. Calls
+  refused by a closed gate make `workerd` print `uncaught exception` lines; they are expected and do not
+  fail the run.
 - The `storage` project also covers the **HTTP-to-storage boundary** (`tests/integration/research-api.test.ts`): the real
   `+server.ts` Research handlers, application services and repository adapter run against the real Durable Object.
   `#lib` resolves through `package.json` `imports`; the project aliases a test-only `$app/env` stub (`dev: true`, because

@@ -64,4 +64,5 @@ The separate Worker is the only shape that both the adapter and `getPlatformProx
 
 [ADR-004](ADR-004-kv-per-user-documents.md), [ADR-014](ADR-014-research-eu-jurisdiction.md),
 [ADR-015](ADR-015-research-revision-and-idempotency.md), [ADR-016](ADR-016-research-resource-boundaries.md),
+[ADR-017](ADR-017-research-recovery-gate.md) (recovery gate; adds no public surface or RPC method),
 [ADR-011](ADR-011-test-strategy.md).

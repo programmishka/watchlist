@@ -9,6 +9,15 @@
 		"bindings": [{ "name": "RESEARCH_STORE", "class_name": "ResearchStore" }]
 	},
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ResearchStore"] }],
+	// Recovery gate (ADR-017): both values are Secrets, set before the first deployment.
+	// The recovery plan Secret exists only during a recovery and is not declared here.
+	"secrets": {
+		"required": ["RESEARCH_STORE_RECOVERY_EPOCH", "RESEARCH_STORE_HOLD"]
+	},
+	// No permanent schedule: every deployment removes a temporary recovery Cron Trigger.
+	"triggers": {
+		"crons": []
+	},
 	"observability": {
 		"enabled": true
 	}

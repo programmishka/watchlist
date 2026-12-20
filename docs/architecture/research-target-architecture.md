@@ -431,6 +431,12 @@ generations, cursors and retry identities can neither mutate nor match the renew
 procedure and the maintenance gate belong to **TASK-056**. Recovery remains an operator-only,
 per-object procedure, and no recovery endpoint may be added to the product.
 
+> **Realized locally (TASK-073, [ADR-017](../decisions/ADR-017-research-recovery-gate.md)):** the
+> maintenance gate is a configuration-driven recovery gate inside the storage object, described in
+> [`ARCHITECTURE.md` §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed).
+> Renewal is performed by that gate when the operator changes the recovery epoch. It is not deployed
+> and not yet demonstrated on Cloudflare (TASK-056 Phase B).
+
 ---
 
 ## 8. Capacity, storage budget and pagination
