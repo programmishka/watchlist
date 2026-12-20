@@ -54,4 +54,20 @@ describe('createCloudflareAccessJwtAuthenticationContext', () => {
 		expect(result.status).not.toBe('authenticated');
 		consoleError.mockRestore();
 	});
+	it('fails closed for a malformed team domain without logging the configured value (TASK-072)', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const secretLookingDomain = 'not a url secret-team-value';
+
+		const context = createCloudflareAccessJwtAuthenticationContext(requestWithToken('irrelevant'), {
+			ACCESS_TEAM_DOMAIN: secretLookingDomain,
+			ACCESS_AUD: 'secret-audience-value'
+		});
+
+		expect(await context.getAuthenticatedUser()).toEqual({ status: 'unauthenticated' });
+		expect(consoleError).toHaveBeenCalledTimes(1);
+		const logged = JSON.stringify(consoleError.mock.calls) + String(consoleError.mock.calls);
+		expect(logged).not.toContain('secret-team-value');
+		expect(logged).not.toContain('secret-audience-value');
+		consoleError.mockRestore();
+	});
 });

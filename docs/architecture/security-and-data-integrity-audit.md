@@ -215,6 +215,19 @@ suggestions for the Product Owner to allocate; none is authorized.
 - **Remediation:** one `handle` hook (or `_headers`) adding `nosniff`, a `Referrer-Policy`,
   `frame-ancestors 'none'`, and `no-store` for `/api/*` including errors; correct or satisfy the API doc.
   **Release status:** **Recommended**; proposed owner: hardening task (proposed TASK-072) with SDI-05, SDI-06.
+- **Remediation status (added after the audit; the evidence above is unchanged):** **Implemented in
+  [TASK-072](../tasks/072-authentication-and-http-security-hardening.md) for application-controlled
+  responses; acceptance pending** GitHub CI and Product Owner acceptance. The server hook sets
+  `Cache-Control: no-store` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` on every
+  `/api` response, success or error (including the authentication `401` and `409 RESEARCH_CONFLICT`), and
+  `nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` and `X-Frame-Options: DENY` on every
+  application response. Documents carry an enforced, nonce-based SvelteKit CSP without `'unsafe-inline'`,
+  `'unsafe-eval'` or wildcards (one SvelteKit announcer style attribute admitted by hash). Observed on the
+  built Worker under local `workerd`; static-asset caching unchanged. The `research-api.md` statement is now
+  accurate and was reworded to name the exceptions. **Not covered (outside the Worker's control):** the CSRF
+  `403` and trailing-slash `308` that SvelteKit returns before the hook, static assets, and every
+  Cloudflare-generated response; HSTS is an edge/TLD property and was not changed; the Access cookie's
+  `SameSite` value and edge script injection on the deployed hostname remain **Unverified** (TASK-056).
 
 ### SDI-05 (Low): JWT verification has no algorithm allowlist and does not require `exp` or `sub` claims
 
@@ -227,6 +240,16 @@ suggestions for the Product Owner to allocate; none is authorized.
   no exploit path is known. **Remediation:** `algorithms: ['RS256']` and
   `requiredClaims: ['exp', 'sub']` with the A-series tests as permanent regressions. **Release status:**
   **Recommended** (bundle with SDI-04).
+- **Remediation status (added after the audit; the evidence above is unchanged):** **Implemented in
+  [TASK-072](../tasks/072-authentication-and-http-security-hardening.md); acceptance pending** GitHub CI and
+  Product Owner acceptance. RS256 was confirmed as the documented Access signing algorithm. `jwtVerify` now
+  receives `algorithms: ['RS256']` and `requiredClaims: ['exp']`, and a non-finite `exp` is rejected after
+  verification: a JSON `1e400` parses to `Infinity`, which `jose` accepts as numeric but which never expires.
+  `sub` stays under the TASK-054 policy (a verified token without it remains *invalid identity*, still `401`)
+  rather than a required claim, and clock tolerance is unchanged. A4 and the A-series are permanent regressions,
+  each rejection paired with a negative control showing the bare library accepts the same token. The
+  configuration-failure log no longer includes the error object (the SDI-10 exception). Real JWKS rotation
+  remains **Unverified**.
 
 ### SDI-06 (Low): authentication is opt-in per handler
 
@@ -235,6 +258,16 @@ asserts the 401 matrix from a hand-written list; nothing enumerates route files 
 default in `hooks.server.ts`, so a future route that forgets the call would be public. Source-derived;
 no current defect. **Remediation:** default-deny for `/api/*` in the hook, or a glob-based test.
 **Release status:** **Recommended** (bundle with SDI-04).
+
+**Remediation status (added after the audit; the evidence above is unchanged):** **Implemented in
+[TASK-072](../tasks/072-authentication-and-http-security-hardening.md); acceptance pending** GitHub CI and
+Product Owner acceptance. The `handle` hook denies every unauthenticated request to `/api` or a descendant
+(raw path, percent-decoded path or matched route ID; `/api-example` excluded) with the standard `401` before
+routing, so unknown paths and methods no longer reveal `404`/`405` to unauthenticated callers. The handlers'
+own `requireUserId` calls remain as defense in depth without a second verification. A test discovers the
+route modules from the file system, pins the fifteen-handler inventory, proves that no handler, KV,
+Durable Object or `fetch` is reached unauthenticated, and protects a stand-in future handler that has no
+authentication call. No public API exception exists.
 
 ### SDI-07 (Low, Unverified): provider and request-rate bounds were never measured
 
@@ -256,6 +289,7 @@ was made. **Remediation:** a post-deployment measurement with a synthetic 1,000-
 | SDI-10 | Logs: diagnostics use an allowlist and the Research store logs only an operation and a closed category. One exception: a failure to construct the JWKS logs the raw error object, which can include the configured team URL. With missing secrets an error is logged on every request (observed locally). Both fail closed. | Defer |
 | SDI-11 | Secret history. No scanner is installed; a masked pattern scan of all commits found no PEM key, JWT, bearer or provider token. The UUID-like value reported earlier remains in two unit-test fixtures and one task document; **its origin was not inferred** and it is not a credential (verification needs a valid signature). The second earlier finding is confirmed as a placeholder (`"aud": "local-…"`) in an early `wrangler.jsonc`. The KV namespace ID in `wrangler.jsonc` is a resource identifier. No history was rewritten, nothing suppressed. | Defer; Product Owner confirms provenance |
 | SDI-12 | Verification gaps: an authenticated request against the **built** Worker (KV and Durable Object access after JWT verification) is still not demonstrated; remote Access, ruleset, CodeQL, Dependabot, secret scanning, workers.dev coverage, cookie attributes, HSTS, EU placement and exposure of the deployed storage Worker are unverified. | Gate (TASK-056, TASK-058) |
+| SDI-10, SDI-12 (later notes) | *Added after the audit; the rows above are unchanged.* SDI-10: the JWKS-construction error is no longer logged (TASK-072); the per-request missing-secret log remains. SDI-12: TASK-072 exercised an authenticated request against the built Worker under local `workerd` with temporary synthetic RS256 tokens and a temporary local JWKS (KV reads and writes, Durable Object append, conflict and isolation), recorded in its task record but not scripted; every remote item stays unverified. | Unchanged (Defer; Gate TASK-056) |
 | SDI-13 | Research data cannot be deleted by the user or the application (a deliberate deferred idea), and the DO RPC surface trusts the bound Worker to pick the object ID, which is inherent to a Cloudflare account-level trust boundary. Awareness for the Product Owner. | Defer |
 
 ## 4. Existing mitigations verified

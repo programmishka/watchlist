@@ -469,10 +469,12 @@ flowchart TB
 ### 6.2 Server modules
 
 ```text
-src/hooks.server.ts                 authentication context selection → event.locals.user
+src/hooks.server.ts                 authentication (once per request) → event.locals.user;
+                                    default-deny for /api; response security headers
 src/routes/api/**/+server.ts        HTTP entry points (thin; delegate to handlers)
 src/lib/server/api/                 auth guard, bounded JSON body reading, DTO mapping,
-                                    error/warning mapping, handlers
+                                    error/warning mapping, handlers, response header and
+                                    document CSP policy (see §12.3)
 src/lib/server/composition/         createApplicationServices (composition root)
 src/lib/server/watchlist/           WatchlistService, AddStockToWatchlistService,
                                     WatchlistQueryService, ID boundary
@@ -579,14 +581,17 @@ document, but before any provider call or write.
 
 ```text
 HTTPS request (already admitted by Cloudflare Access)
-→ hooks.server.ts: select authentication context, set event.locals.user (or leave it unset)
-→ route: requireUserId(locals)                         → 401 if no user
+→ SvelteKit: CSRF origin check (403), trailing-slash redirect (308)   (before the hook)
+→ hooks.server.ts: verify the Access JWT once, set event.locals.user (or leave it unset)
+→ hooks.server.ts, /api only: requireUserId(locals)    → 401 before routing, 404 or 405
+→ route: requireUserId(locals) again (defense in depth; reads locals only)
 → route: bounded body read + JSON parse (JSON-body requests only) → 413 / 400
 → route: field and path validation                     → 400
 → createApplicationServices(env)   (env: the Worker's bindings from cloudflare:workers)
 → application service(s) → domain functions, repositories, providers
 → DTO mapping → JSON response
    (any thrown error → mapErrorToResponse → stable { error: { code, message } })
+→ hooks.server.ts: security headers on every response; Cache-Control: no-store on /api (§12.3)
 ```
 
 ### 7.2 Authentication and user identity
@@ -598,15 +603,22 @@ application therefore verifies the `Cf-Access-Jwt-Assertion` header itself
 
 - the signature is checked against the team's JWKS (`<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`,
   loaded with `jose`'s `createRemoteJWKSet` and cached per isolate);
+- only **RS256**, the algorithm Cloudflare Access documents for its tokens, is accepted. The
+  allowlist is fixed in code (`ACCESS_JWT_ALGORITHMS`) and never derived from the token header;
 - the issuer must equal `ACCESS_TEAM_DOMAIN` (a full `https://…` URL) and the audience must
-  equal `ACCESS_AUD`; expiry is enforced;
+  equal `ACCESS_AUD`;
+- an `exp` claim is **required** and must be a finite number in the future; `nbf`, when present,
+  must not be in the future. `jose`'s default clock tolerance (none) applies;
 - the verified `sub` becomes the user ID, and `email` is optional display metadata.
 
-Every failure (missing header, bad signature, wrong issuer or audience, expired token, JWKS
-failure, missing or unacceptable `sub`) results in **unauthenticated**, without telling the
-client why.
-Missing configuration also fails closed and logs a server-side error. There is no fallback
-identity.
+Every failure (missing or malformed header, bad signature, another algorithm including `none`,
+wrong issuer or audience, a missing, non-numeric, non-finite or past expiration, JWKS failure,
+missing or unacceptable `sub`) results in **unauthenticated**, without telling the client why. The
+token, the subject and claim values are never logged.
+Missing or unusable configuration also fails closed and logs a fixed server-side message that does
+not contain the configured values. There is no fallback identity. The hook verifies a request at
+most once ([§12.3](#123-authentication-boundary-and-http-response-policy)); an unexpected error during
+verification is treated as unauthenticated.
 
 **User-identity policy.** The verified `sub` is an opaque identifier, used exactly as issued:
 never trimmed, case-folded, Unicode-normalized, truncated, hashed or replaced. It is accepted only
@@ -621,7 +633,7 @@ user-scoped key layout (`user:<id>:target-prices`) adds 19 fixed bytes, giving 5
 new user-scoped key layout must be added there. The policy itself is implemented once, in
 `src/lib/server/persistence/UserId.ts`, and applied at three points:
 
-1. **Authentication.** After the JWT signature, issuer, audience and expiry are verified, a
+1. **Authentication.** After the JWT signature, algorithm, issuer, audience and expiry are verified, a
    subject outside the policy yields no identity. The hook then leaves the user unset and the
    protected API answers `401 UNAUTHENTICATED`, indistinguishable from any other authentication
    failure. Nothing reaches services, KV or providers.
@@ -644,8 +656,9 @@ flag, which no header, cookie or query parameter can influence, and which is nev
 a deployed Worker.
 
 **Local verification of the production path.** The production verifier is unit-tested with
-genuinely signed RS256 JWTs checked against a locally generated JWKS (valid tokens, wrong
-issuer or audience, expiry, bad signature, missing `sub`, key-resolution failure). Under
+genuinely signed JWTs checked against a locally generated JWKS (valid RS256 tokens, wrong
+issuer or audience, expiry, missing and malformed `exp`, other algorithms, bad signature, missing
+`sub`, key-resolution failure). Under
 `npm run preview`, the built Worker uses the production path; with no Access token, every API
 request is unauthenticated (`401`), which verifies the fail-closed behaviour. An authenticated
 local `workerd` round trip is possible only with temporary test setup: synthetic signed JWTs
@@ -664,8 +677,12 @@ See [ADR-003](docs/decisions/ADR-003-cloudflare-access-jwt-identity.md).
 
 ### 7.3 REST API
 
-All endpoints require authentication and exchange JSON. Numbers are plain JSON numbers;
-locale formatting happens in the client.
+All endpoints require authentication and exchange JSON. Authentication is enforced centrally for
+`/api` and every path below it, so an unauthenticated request is answered `401 UNAUTHENTICATED`
+before routing, method dispatch or any handler, including for paths and methods that do not exist;
+an authenticated request receives the framework's `404` or `405` as before
+([§12.3](#123-authentication-boundary-and-http-response-policy)). Every API response the
+application produces carries `Cache-Control: no-store`. Numbers are plain JSON numbers; locale formatting happens in the client.
 
 | Method and path | Purpose | Response |
 | --- | --- | --- |
@@ -694,7 +711,8 @@ Design choices:
   (`400 INVALID_REQUEST` above 64 characters, before any persistence access) and resolved only inside the
   authenticated user's document; an unknown or another user's ID is `404 WATCHLIST_NOT_FOUND` without a
   write, and the ID is never replaced by the active selection. The former `DELETE /api/watchlists/active`
-  no longer exists: that route answers only `PUT`, so the old request is a `405` and deletes nothing.
+  no longer exists: that route answers only `PUT`, so the old request is a `405` when authenticated
+  (`401` otherwise) and deletes nothing.
   A failed KV write is `500 PERSISTENCE_ERROR`, never a success. Like every mutation it is a whole-document
   read-modify-write without compare-and-swap ([§8.2](#82-consistency-and-concurrency)): addressing the
   target removes the wrong-target defect, not a concurrent-write loss.
@@ -1619,7 +1637,7 @@ sequenceDiagram
 5. Access configuration (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`) is held only in Worker Secrets.
    `wrangler.jsonc` declares their names, never their values.
 6. All mutation input is validated on the server. Browser constraints are UX only. Not every
-   input has a length bound yet ([§12.3](#123-known-security-gaps)).
+   input has a length bound yet ([§12.4](#124-known-security-gaps)).
 7. Clients see stable error codes and generic messages, never provider, infrastructure or
    stack details.
 8. Application diagnostics use an allowlist of fields that excludes authentication
@@ -1629,6 +1647,9 @@ sequenceDiagram
    recovery method, and is reached only through a typed binding with an object identity derived from
    the verified user ID ([§8.3](#83-research-storage-and-api-implemented-not-deployed)). Error text
    from storage never reaches a client.
+10. The API is default-deny: authentication is enforced once, centrally, for `/api` and every path
+    below it, independent of whether a handler remembers its own check
+    ([§12.3](#123-authentication-boundary-and-http-response-policy)).
 
 ### 12.2 Input and resource boundaries
 
@@ -1677,7 +1698,64 @@ parameter. See
 [ADR-008](docs/decisions/ADR-008-server-side-resource-boundaries.md) and the
 [input-boundary audit](docs/security/input-boundary-audit.md).
 
-### 12.3 Known security gaps
+### 12.3 Authentication boundary and HTTP response policy
+
+**Default-deny API.** The `handle` hook in `src/hooks.server.ts` verifies the Access JWT once per
+request and stores the result in `event.locals.user`. A request is an API request when its raw path,
+its percent-decoded path (the one SvelteKit routes on, so `/%61pi/…` counts) or its matched route ID
+is `/api` or starts with `/api/`; `/api-example` is not one. For an API request without an identity
+that passes `requireUserId`, the hook returns the standard `401 UNAUTHENTICATED` itself and never calls
+`resolve`, so no route, method dispatch, handler, service, KV, Durable Object or provider is reached.
+This covers paths that match no route and every future `+server.ts` under `src/routes/api`, whether
+or not it calls `requireUserId`. Handlers keep their own `requireUserId` call as defense in depth; it
+reads `locals` only, so there is no second verification. Page requests are authenticated the same way
+but are not denied; the page `/` renders no user data. There is no public API exception.
+
+**Status precedence.** For `/api` requests: SvelteKit's CSRF origin check (`403`, cross-origin form-like
+`POST`, `PUT`, `PATCH` and `DELETE`, including body-less ones without a matching `Origin`) and its
+trailing-slash redirect (`308`, for example `/api/watchlists/` to `/api/watchlists`) run before the hook
+and still come first. Then the unauthenticated `401`. Only an authenticated request sees the
+framework's `404` (unknown path, rendered as the HTML error page) and `405` (unknown method, also for
+`OPTIONS`), and the handlers' own validation (`400`, `413`) and later results. No CORS headers are sent
+on any response, and no trusted origins are configured.
+
+**Response headers.** The hook adds, on every response the SvelteKit server produces (documents,
+API, framework error pages):
+
+| Header | Value | Applies to |
+| --- | --- | --- |
+| `X-Content-Type-Options` | `nosniff` | all |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | all |
+| `X-Frame-Options` | `DENY` (legacy counterpart of `frame-ancestors`) | all |
+| `Cache-Control` | `no-store`, replacing any value a handler set | `/api`, success and error alike, including the hook's own `401` |
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` | `/api` |
+
+The policy lives in `src/lib/server/api/responseSecurity.ts`. Status codes, bodies and unrelated
+headers are unchanged.
+
+**Document Content-Security-Policy.** Enforced through SvelteKit's native `csp` option (`mode: 'auto'`,
+`src/lib/server/api/contentSecurityPolicy.ts`): `default-src`, `script-src`, `style-src`, `font-src`
+and `connect-src` `'self'`; `img-src 'self' data:` (Vite inlines the favicon as a `data:` URL);
+`object-src 'none'`; `base-uri` and `form-action` `'self'`; `frame-ancestors 'none'`. SvelteKit adds a
+fresh nonce per response to the inline scripts it generates. The only inline style attribute is the one
+of SvelteKit's own route announcer, admitted by its exact hash
+(`style-src-attr 'unsafe-hashes' 'sha256-…'`); a unit test compares that hash with the installed
+SvelteKit, so an upgrade that changes the attribute fails the tests. The production policy contains no
+`'unsafe-inline'`, `'unsafe-eval'` or wildcard. Under `vite dev` only, SvelteKit adds `'unsafe-inline'`
+to the style directives for Vite's injected styles. The wrapper element in `src/app.html` uses a class
+rather than an inline style for the same reason.
+
+**Outside the application's control.** Static assets are served by the Workers asset router without
+reaching SvelteKit: `/_app/immutable/*` keeps `Cache-Control: public, immutable, max-age=31536000` and
+`/_app/*` `no-cache` from the adapter-generated `_headers`, and assets receive none of the headers above.
+The CSRF `403`, the trailing-slash `308`, SvelteKit's internal `/_app` `404`, and any response Cloudflare
+generates itself (Access login and denial pages, edge errors) do not pass through the hook either.
+**HSTS** is not set by the application: it is an edge or browser property. Production is served from the
+`workers.dev` hostname ([deployment](docs/operations/deployment.md)), and the `.dev` top-level domain is
+on the browsers' HSTS preload list. No `Permissions-Policy` is sent, because the application uses no
+browser feature it would govern.
+
+### 12.4 Known security gaps
 
 - **Aggregate per-user limits are not atomic.** The Watchlist and Target Price limits rely on a KV
   read-check-write without compare-and-swap. Concurrent or stale requests from the same user can be
@@ -1813,8 +1891,9 @@ and recorded by the Product Owner, not here. Procedures are in
 
 - **Unit and application tests (Vitest):** pure formulas with edge-case tables; services
   against fake repositories and providers; adapters against fake clients and `fetch`;
-  authentication against locally generated keys; bounded body reading; error mapping; route
-  wiring; client helpers; and `WatchlistWorkspace` and `ResearchWorkspace` against fake APIs, with
+  authentication against locally generated keys; the hook's default-deny boundary and response
+  headers, with the real route modules discovered from the file system; bounded body reading; error
+  mapping; route wiring; client helpers; and `WatchlistWorkspace` and `ResearchWorkspace` against fake APIs, with
   deferred promises for the race and retry scenarios. No test needs the
   network, Cloudflare, KV, Yahoo or Frankfurter: the unit-test project runs without the Cloudflare
   adapter and resolves `cloudflare:workers` to a test double whose `withEnv` scopes fake bindings
@@ -1831,7 +1910,10 @@ and recorded by the Product Owner, not here. Procedures are in
   ([E2E reliability investigation](docs/development/e2e-reliability-investigation.md)), with every `/api/*`
   call intercepted in the browser, Research endpoints included (an automatic default fixture in
   `tests/e2e/support/test.ts` mocks them for the Valuation specs). Workers are pinned to 4, following
-  evidence of flaky failures at higher parallelism.
+  evidence of flaky failures at higher parallelism. The dev server relaxes the style directives of the
+  document CSP, so these tests see the development policy; the production policy is covered by unit
+  tests of the policy and by manual runs against the built Worker, not by CI
+  ([§12.3](#123-authentication-boundary-and-http-response-policy)).
 - **Continuous integration (GitHub Actions, `.github/workflows/ci.yml`):** every pull request into,
   and push to, `develop` and `main` runs isolated jobs (*Static Analysis*, *Unit Tests* with unit
   coverage, *Storage Integration*, *Browser Tests*, *Build Verification*, *Dependency Audit*, and

@@ -44,6 +44,12 @@ body {
 	color: var(--color-text);
 }
 
+/* The wrapper around `%sveltekit.body%` in `app.html`. A class rather than an inline style
+   attribute, which the document Content-Security-Policy (`style-src 'self'`) would block. */
+.app-root {
+	display: contents;
+}
+
 /* Application-wide keyboard focus convention (TASK-025 §10). Components that
    need a different offset (e.g. tabs clipped by an overflow container)
    override this locally rather than removing it. */

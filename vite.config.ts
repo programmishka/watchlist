@@ -2,6 +2,16 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import adapter from '@sveltejs/adapter-cloudflare';
 import { sveltekit } from '@sveltejs/kit/vite';
+import { DOCUMENT_CSP_DIRECTIVES } from './src/lib/server/api/contentSecurityPolicy';
+
+/** SvelteKit's option type wants mutable source lists; the policy constant stays read-only. */
+function copyDirectives<T extends Record<string, readonly string[]>>(
+	directives: T
+): { -readonly [K in keyof T]: T[K][number][] } {
+	return Object.fromEntries(
+		Object.entries(directives).map(([name, values]) => [name, [...values]])
+	) as { -readonly [K in keyof T]: T[K][number][] };
+}
 
 export default defineConfig({
 	plugins: [
@@ -13,7 +23,13 @@ export default defineConfig({
 			},
 			// Not under Vitest (TASK-067): the unit tests need no adapter, and adapter-cloudflare 8
 			// would start a local platform proxy (workerd and local binding state) for every run.
-			adapter: process.env.VITEST ? undefined : adapter()
+			adapter: process.env.VITEST ? undefined : adapter(),
+			// Enforced Content-Security-Policy for documents (TASK-072, SDI-04); the policy and its
+			// rationale are in src/lib/server/api/contentSecurityPolicy.ts.
+			csp: {
+				mode: 'auto',
+				directives: copyDirectives(DOCUMENT_CSP_DIRECTIVES)
+			}
 		})
 	],
 	server: {
