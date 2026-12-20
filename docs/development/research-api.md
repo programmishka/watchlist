@@ -20,7 +20,11 @@ no server imports). The server maps storage results to them explicitly in
 - All endpoints require authentication (Cloudflare Access). The user is derived on the server; **no user ID,
   object ID or Watchlist-independent identity is ever accepted from the client**. A user ID in a query string
   is rejected as an unsupported parameter.
-- JSON in, JSON out. Every Research response carries `Cache-Control: no-store`.
+- JSON in, JSON out. Every Research response the application produces carries `Cache-Control: no-store`:
+  successes, validation and conflict errors (including `409 RESEARCH_CONFLICT` with the current version),
+  persistence errors and the `401`. The server hook sets it for every `/api` response; only responses
+  generated before the hook (SvelteKit's CSRF `403`, a trailing-slash `308`) or by Cloudflare itself lack it
+  ([ARCHITECTURE.md §12.3](../../ARCHITECTURE.md#123-authentication-boundary-and-http-response-policy)).
 - Research is scoped to **user + canonical symbol**. It does not depend on Watchlist membership, never calls a
   market-data or exchange-rate provider and never reads or writes Valuation data (except reading the stored
   Watchlist membership for the summaries endpoint).

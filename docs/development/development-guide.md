@@ -72,7 +72,11 @@ npm run preview:valuation → built app only
   production, and every feature works locally. Yahoo Finance and Frankfurter are real network calls in this mode.
 - **`npm run preview`** runs the *built* Worker, so it follows the production code path. There is no
   Access session locally, so normally every API request is correctly rejected with `401`. This
-  verifies the fail-closed path.
+  verifies the fail-closed path. It is also the place to check the **production document
+  Content-Security-Policy**: `vite dev`, and therefore the Playwright suite, relaxes its style
+  directives, so a change to `src/app.html`, to inline styles or to the CSP should be loaded under
+  `npm run preview` with the browser console checked for CSP violations
+  ([ARCHITECTURE.md §12.3](../../ARCHITECTURE.md#123-authentication-boundary-and-http-response-policy)).
 - **Authenticated local runs** of the built Worker are possible only with temporary test setup:
   synthetic signed JWTs plus a temporary JWKS mock that a local-only configuration points
   `ACCESS_TEAM_DOMAIN` to. The repository contains no script for this; any such setup must stay

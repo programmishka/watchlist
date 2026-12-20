@@ -11,6 +11,12 @@ import type { AuthenticationContext, AuthenticationResult } from './Authenticati
 const ACCESS_JWT_HEADER = 'Cf-Access-Jwt-Assertion';
 
 /**
+ * The only signing algorithm Cloudflare Access documents for its JWTs (TASK-072, SDI-05).
+ * A fixed allowlist: never derived from the untrusted token header.
+ */
+export const ACCESS_JWT_ALGORITHMS = ['RS256'] as const;
+
+/**
  * `ACCESS_TEAM_DOMAIN`/`ACCESS_AUD` are declared as required Secrets in
  * `wrangler.jsonc` (TASK-028) and so are also present on the generated
  * `Env`. This narrow, application-owned type is kept anyway so the
@@ -41,8 +47,9 @@ export interface CloudflareAccessJwtAuthenticationContextOptions {
  * Cloudflare Access JWT, used in production where the Workers-with-Static-
  * Assets router does not forward `ctx.access` to the user Worker (TASK-026).
  *
- * Every verification failure — missing header, bad signature, wrong
- * issuer/audience, expired token, or JWKS resolution failure — collapses to
+ * Every verification failure — missing header, bad signature, an algorithm
+ * other than RS256, wrong issuer/audience, a missing, non-numeric,
+ * non-finite or past expiration, or JWKS resolution failure — collapses to
  * the same `unauthenticated` result. The reasons are deliberately not
  * distinguished here: they must never leak to the client, and there is no
  * production behavior that needs to tell them apart (TASK-026 §29/§31).
@@ -59,10 +66,20 @@ export class CloudflareAccessJwtAuthenticationContext implements AuthenticationC
 		let sub: unknown;
 		let email: string | undefined;
 		try {
+			// jose checks the signature, the allowlisted algorithm, issuer, audience,
+			// `nbf`, the presence and numeric type of `exp`, and expiry (default clock
+			// tolerance, unchanged).
 			const { payload } = await jwtVerify(token, this.options.getKey, {
+				algorithms: [...ACCESS_JWT_ALGORITHMS],
 				issuer: this.options.issuer,
-				audience: this.options.audience
+				audience: this.options.audience,
+				requiredClaims: ['exp']
 			});
+			// JSON can encode an out-of-range number such as `1e400`, which parses to
+			// `Infinity`: numeric, so jose accepts it, but it would never expire.
+			if (!Number.isFinite(payload.exp)) {
+				return { status: 'unauthenticated' };
+			}
 			sub = payload.sub;
 			email = typeof payload.email === 'string' ? payload.email : undefined;
 		} catch {
@@ -128,11 +145,10 @@ export function createCloudflareAccessJwtAuthenticationContext(
 			issuer: teamDomain,
 			audience
 		});
-	} catch (error) {
-		console.error(
-			'Failed to configure Cloudflare Access JWT authentication. Failing closed.',
-			error
-		);
+	} catch {
+		// The error itself is not logged: it can contain the configured team
+		// domain, which is a Worker Secret (TASK-072).
+		console.error('Failed to configure Cloudflare Access JWT authentication. Failing closed.');
 		return UNAUTHENTICATED_CONTEXT;
 	}
 }

@@ -65,3 +65,250 @@ describe('selectAuthenticationContext (local/production selection)', () => {
 		consoleError.mockRestore();
 	});
 });
+
+/**
+ * TASK-072 (SDI-04, SDI-06): the `handle` hook as the default-deny API boundary and the
+ * centralized response policy. The production authentication factory is replaced by a counting
+ * stub, so each test controls the verification result and can count verifications.
+ */
+type StubResult =
+	| { status: 'authenticated'; user: { id: string; email?: string } }
+	| { status: 'unauthenticated' }
+	| { status: 'invalid-identity' }
+	| Error;
+
+async function importHandleWith(result: StubResult) {
+	vi.resetModules();
+	vi.doMock('$app/env', () => ({ dev: false }));
+	const getAuthenticatedUser = vi.fn(async () => {
+		if (result instanceof Error) throw result;
+		return result;
+	});
+	const factory = vi.fn(() => ({ getAuthenticatedUser }));
+	vi.doMock('#lib/server/auth/CloudflareAccessJwtAuthenticationContext.js', () => ({
+		createCloudflareAccessJwtAuthenticationContext: factory
+	}));
+	const { handle } = await import('./hooks.server');
+	return { handle, getAuthenticatedUser, factory };
+}
+
+function hookEvent(path: string, options: { method?: string; routeId?: string | null } = {}) {
+	const url = new URL(`https://watchlist.example.test${path}`);
+	return {
+		request: new Request(url, { method: options.method ?? 'GET' }),
+		url,
+		route: { id: options.routeId ?? null },
+		locals: {} as App.Locals
+	} as unknown as Parameters<Handle>[0]['event'];
+}
+
+const AUTHENTICATED: StubResult = { status: 'authenticated', user: { id: 'user-1' } };
+
+function expectBaselineHeaders(response: Response) {
+	expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+	expect(response.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+	expect(response.headers.get('x-frame-options')).toBe('DENY');
+}
+
+function expectApiHeaders(response: Response) {
+	expectBaselineHeaders(response);
+	expect(response.headers.get('cache-control')).toBe('no-store');
+	expect(response.headers.get('content-security-policy')).toBe(
+		"default-src 'none'; frame-ancestors 'none'"
+	);
+}
+
+describe('handle: default-deny API authentication (TASK-072, SDI-06)', () => {
+	it.each([
+		['/api', null],
+		['/api/', null],
+		['/api/watchlists', '/api/watchlists'],
+		['/api/watchlists/wl-1/stocks/AAPL', '/api/watchlists/[watchlistId]/stocks/[symbol]'],
+		['/api/research/AAPL/reviews', '/api/research/[symbol]/reviews'],
+		['/api/route-that-does-not-exist', null],
+		['/api/future-handler-without-auth-call', '/api/future-handler-without-auth-call'],
+		['/%61pi/watchlists', '/api/watchlists'],
+		['/%61pi/not-routed', null],
+		['/api/%E0%A4%A', null],
+		['/elsewhere', '/api/matched-by-route-id-only']
+	])(
+		'answers %s (route %s) with 401 UNAUTHENTICATED before any handler runs',
+		async (path, routeId) => {
+			const { handle } = await importHandleWith({ status: 'unauthenticated' });
+			const resolve = vi.fn(async () => new Response('handler reached'));
+
+			const response = await handle({ event: hookEvent(path, { routeId }), resolve });
+
+			expect(resolve).not.toHaveBeenCalled();
+			expect(response.status).toBe(401);
+			expect(await response.json()).toEqual({
+				error: { code: 'UNAUTHENTICATED', message: 'Authentication is required.' }
+			});
+			expectApiHeaders(response);
+		}
+	);
+
+	it.each(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'])(
+		'denies an unauthenticated %s before method dispatch (no 404/405 disclosure)',
+		async (method) => {
+			const { handle } = await importHandleWith({ status: 'unauthenticated' });
+			const resolve = vi.fn(async () => new Response(null, { status: 405 }));
+
+			const response = await handle({
+				event: hookEvent('/api/watchlists/active', { method, routeId: '/api/watchlists/active' }),
+				resolve
+			});
+
+			expect(resolve).not.toHaveBeenCalled();
+			expect(response.status).toBe(401);
+		}
+	);
+
+	it.each([
+		['an invalid identity', { status: 'invalid-identity' } as StubResult],
+		['a blank verified subject', { status: 'authenticated', user: { id: '   ' } } as StubResult],
+		[
+			'an over-long subject',
+			{ status: 'authenticated', user: { id: 'a'.repeat(494) } } as StubResult
+		],
+		['a throwing authentication context', new Error('unexpected: token=secret-token-value')]
+	])('fails closed for %s', async (_label, result) => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { handle } = await importHandleWith(result);
+		const resolve = vi.fn(async () => new Response('handler reached'));
+
+		const response = await handle({
+			event: hookEvent('/api/watchlists', { routeId: '/api/watchlists' }),
+			resolve
+		});
+
+		expect(resolve).not.toHaveBeenCalled();
+		expect(response.status).toBe(401);
+		expect(String(consoleError.mock.calls)).not.toContain('secret-token-value');
+		consoleError.mockRestore();
+	});
+
+	it.each(['/', '/api-example', '/apiary', '/x/api/watchlists', '/API/watchlists'])(
+		'does not treat %s as an API request: the page pipeline decides',
+		async (path) => {
+			const { handle } = await importHandleWith({ status: 'unauthenticated' });
+			const resolve = vi.fn(async () => new Response('<html></html>', { status: 200 }));
+
+			const response = await handle({ event: hookEvent(path), resolve });
+
+			expect(resolve).toHaveBeenCalledTimes(1);
+			expect(response.status).toBe(200);
+			expectBaselineHeaders(response);
+			expect(response.headers.get('cache-control')).toBeNull();
+			expect(response.headers.get('content-security-policy')).toBeNull();
+		}
+	);
+
+	it('lets an authenticated API request through, verifying the token exactly once', async () => {
+		const { handle, getAuthenticatedUser, factory } = await importHandleWith(AUTHENTICATED);
+		const event = hookEvent('/api/watchlists', { routeId: '/api/watchlists' });
+		const resolve = vi.fn(async (resolvedEvent: typeof event) =>
+			Response.json({ seenUser: resolvedEvent.locals.user?.id })
+		);
+
+		const response = await handle({ event, resolve });
+
+		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(factory).toHaveBeenCalledTimes(1);
+		expect(getAuthenticatedUser).toHaveBeenCalledTimes(1);
+		expect(await response.json()).toEqual({ seenUser: 'user-1' });
+		expectApiHeaders(response);
+	});
+
+	it('still authenticates page requests once, without denying them', async () => {
+		const { handle, getAuthenticatedUser } = await importHandleWith({ status: 'unauthenticated' });
+		const resolve = vi.fn(async () => new Response('<html></html>'));
+
+		await handle({ event: hookEvent('/'), resolve });
+
+		expect(getAuthenticatedUser).toHaveBeenCalledTimes(1);
+		expect(resolve).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('handle: API response policy (TASK-072, SDI-04)', () => {
+	it.each([
+		[200, 'success'],
+		[201, 'created'],
+		[400, 'validation error'],
+		[404, 'not found (framework or application)'],
+		[405, 'method not allowed (framework)'],
+		[409, 'conflict'],
+		[413, 'payload too large'],
+		[500, 'persistence or internal error'],
+		[503, 'provider unavailable']
+	])('sets no-store on an authenticated %i (%s) response', async (status) => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const resolve = vi.fn(async () => Response.json({ status }, { status }));
+
+		const response = await handle({
+			event: hookEvent('/api/watchlists', { routeId: '/api/watchlists' }),
+			resolve
+		});
+
+		expect(response.status).toBe(status);
+		expect(await response.json()).toEqual({ status });
+		expectApiHeaders(response);
+	});
+
+	it('replaces a weaker Cache-Control a handler might set, keeping unrelated headers', async () => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const resolve = vi.fn(
+			async () =>
+				new Response('{}', {
+					headers: {
+						'cache-control': 'public, max-age=3600',
+						'content-type': 'application/json',
+						etag: '"v1"'
+					}
+				})
+		);
+
+		const response = await handle({
+			event: hookEvent('/api/watchlists', { routeId: '/api/watchlists' }),
+			resolve
+		});
+
+		expect(response.headers.get('cache-control')).toBe('no-store');
+		expect(response.headers.get('content-type')).toBe('application/json');
+		expect(response.headers.get('etag')).toBe('"v1"');
+	});
+
+	it('copies a response with immutable headers, preserving status and body', async () => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const immutable = Response.redirect('https://watchlist.example.test/elsewhere', 302);
+		expect(() => immutable.headers.set('x-test', '1')).toThrow();
+		const resolve = vi.fn(async () => immutable);
+
+		const response = await handle({
+			event: hookEvent('/api/watchlists', { routeId: '/api/watchlists' }),
+			resolve
+		});
+
+		expect(response.status).toBe(302);
+		expect(response.headers.get('location')).toBe('https://watchlist.example.test/elsewhere');
+		expectApiHeaders(response);
+	});
+
+	it('keeps a document CSP set by SvelteKit and adds only the baseline headers', async () => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const documentCsp = "script-src 'self' 'nonce-abc'; frame-ancestors 'none'";
+		const resolve = vi.fn(
+			async () =>
+				new Response('<html></html>', {
+					headers: { 'content-type': 'text/html', 'content-security-policy': documentCsp }
+				})
+		);
+
+		const response = await handle({ event: hookEvent('/', { routeId: '/' }), resolve });
+
+		expect(response.headers.get('content-security-policy')).toBe(documentCsp);
+		expect(response.headers.get('cache-control')).toBeNull();
+		expectBaselineHeaders(response);
+	});
+});
