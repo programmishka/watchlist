@@ -142,6 +142,23 @@ describe('toWatchlistViewResponse', () => {
 		expect('distanceToTarget' in serialized.stocks[0]).toBe(false);
 	});
 
+	it('maps the market-data-incomplete warning to the existing MARKET_DATA_UNAVAILABLE code (TASK-074)', () => {
+		const view: WatchlistView = {
+			id: 'wl-1',
+			name: 'Main',
+			warnings: ['market-data-incomplete', 'fx-provider-unavailable'],
+			stocks: []
+		};
+
+		expect(toWatchlistViewResponse(view).warnings).toEqual([
+			{
+				code: 'MARKET_DATA_UNAVAILABLE',
+				message: 'Current market data is temporarily unavailable.'
+			},
+			{ code: 'FX_PROVIDER_UNAVAILABLE', message: 'Currency conversion is currently unavailable.' }
+		]);
+	});
+
 	it('maps the fx-provider-unavailable warning to a stable API code', () => {
 		const view: WatchlistView = {
 			id: 'wl-1',

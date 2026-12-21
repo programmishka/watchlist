@@ -401,7 +401,9 @@ invested        = Σ savingsAmount_i ≤ totalSavings
   nothing. Invalid input is rejected, never coerced.
 - Allocation reuses the `distanceToTarget` computed by Watchlist composition and does not
   recompute it. It depends neither on market cap nor on FX, so an FX outage does not affect
-  it. A global market-data failure makes allocation fail rather than return a partial result.
+  it. A global market-data failure, or market data that could only partly be retrieved
+  ([§9.3](#93-partial-failure-semantics)), makes allocation fail rather than return a partial
+  result. A symbol the provider simply does not return gets factor `0`, as before.
 - Results (`totalSavings`, per-stock `factor` and `savingsAmount`, `invested`) are never
   persisted and never recalculated automatically. The UI labels `invested` as
   **"Allocated savings"**, because nothing has actually been invested.
@@ -538,7 +540,8 @@ interface TargetPriceRepository {                         // { [symbol]: number 
 }
 interface MarketDataProvider {
   getQuote(symbol: string): Promise<StockMarketData | undefined>;  // undefined = unknown
-  getQuotes(symbols: string[]): Promise<{ found: StockMarketData[]; missing: string[] }>;
+  // failed ⊆ missing: not retrieved (request failed or out of time), unknown rather than absent
+  getQuotes(symbols: string[]): Promise<{ found: StockMarketData[]; missing: string[]; failed?: string[] }>;
   resolveSymbol(symbol: string): Promise<{ symbol: string } | undefined>; // admission only
 }
 interface ExchangeRateProvider {
@@ -554,7 +557,8 @@ The contracts share some conventions:
   `PersistenceError` rather than being repaired silently.
 - Providers return "unknown" or "missing" as normal values and throw a provider-specific
   error (`MarketDataProviderError`, `ExchangeRateProviderError`) only when the provider
-  itself fails.
+  itself fails. A batch provider that retrieved part of its data reports the rest as `failed`
+  instead of throwing.
 
 ### 6.6 Composition root
 
@@ -756,8 +760,9 @@ Domain, provider and persistence errors know nothing about HTTP. One function,
 never reaches the client.
 
 Non-fatal degradations appear as `warnings` on successful responses:
-`FX_PROVIDER_UNAVAILABLE` (composed Watchlist) and `MARKET_DATA_UNAVAILABLE` (Target Price
-refresh).
+`FX_PROVIDER_UNAVAILABLE` (composed Watchlist), and `MARKET_DATA_UNAVAILABLE` (Target Price
+refresh, and a composed Watchlist whose market data could only partly be retrieved,
+[§9.3](#93-partial-failure-semantics)).
 
 ### 7.5 Research API
 
@@ -1034,39 +1039,90 @@ integration was verified with international symbols and inside `workerd` before 
 | `annualDividend` | `trailingAnnualDividendRate` |
 | `marketCap` | `marketCap` |
 
-- `getQuotes` makes **one batch request** per Watchlist and reports requested symbols that
-  are absent from the result as `missing`.
+- `getQuotes` partitions the Watchlist's symbols into **bounded batch requests** and reports
+  requested symbols that are absent from the result as `missing`; those it could not retrieve at
+  all are also listed as `failed` (see the bounds below and
+  [§9.3](#93-partial-failure-semantics)).
 - `resolveSymbol` accepts a quote only if its `symbol` exactly equals the request and its
   `quoteType` is `EQUITY`. Neither `quoteType` nor the exact-match rule leaves the adapter.
 - Any exception from the client becomes `MarketDataProviderError`, plus a
   `market_data_provider_failure` diagnostic.
 - Adding further `yahoo-finance2` modules requires re-verifying them under `workerd` first.
 
+**Request bounds** (`YAHOO_REQUEST_BOUNDS` in `YahooFinanceAdapter.ts`). Yahoo documents no batch,
+URL or rate limit, so the values are conservative assumptions, not provider guarantees:
+
+| Bound | Value | Rationale |
+| --- | --- | --- |
+| Symbols per request | 200 | A Watchlist of up to 200 stocks keeps the previous single request; 1,000 stocks need 5. |
+| Encoded quote URL | ≤ 8,000 bytes, including the fixed part and a 71-byte reserve for `&crumb=` | Below the common 8 KiB request-line default of HTTP servers (an assumption about Yahoo) and half of Cloudflare's documented 16 KB URL size, whose direction (inbound or outbound) is not documented. Measured with the library's own `URLSearchParams` encoding (`,` is `%2C`); at most 4,678 bytes for 200 symbols of the 20-character grammar maximum. |
+| Requests in flight | 1 for the first request, then ≤ 2 | Below the Free plan's 6 connections waiting for headers per invocation and the library's own per-instance queue of 4. |
+| Requests per `getQuotes` | ≤ 10 (2,000 distinct symbols) | Covers every Watchlist the 1,000-stock limit admits and legacy lists up to 2,000; bounds subrequests. |
+| Timeout per client call | 5 s | Covers the quote request and any cookie, crumb or consent request the same call makes. |
+| Deadline per `getQuotes` | 10 s | No request starts after it; requests in flight are cancelled. |
+
+- **Partitioning** is deterministic: symbols are deduplicated in first-occurrence order and cut
+  by count and by actual encoded size. A symbol that cannot fit even alone (possible only for
+  legacy data) is never sent; it is reported as `missing`, not `failed`, with a
+  `market_data_request_skipped` diagnostic. Symbols are never dropped silently.
+- **The first request runs alone.** If it fails or times out, nothing was retrieved and
+  `getQuotes` throws `MarketDataProviderError`, exactly as a failed single batch did before, and no
+  further request is made; it also establishes the cookie and crumb once for the remaining
+  requests.
+- **Cancellation.** The adapter passes an `AbortSignal` per call through `yahoo-finance2`'s
+  `fetchOptions`, which the library spreads into every `fetch` it makes, so a timeout cancels the
+  transport (verified against the installed 4.0.2 with a fake `fetch`). Independently, the
+  adapter stops waiting at the timeout even for library work the signal does not reach: the
+  library shares one in-flight crumb request between concurrent calls in an isolate.
+- **Identity.** Results are merged by request order and attributed by `symbol` only: a quote is
+  kept only if its `symbol` was requested in that same request; unexpected, malformed or
+  foreign entries are ignored; a response that is not a list counts as a failed request.
+- **No retries.** Neither the adapter nor `yahoo-finance2` retries (verified: one fetch per
+  failed request). There is no backoff, circuit breaker or cache.
+- **Library behaviour outside the application's control:** the cookie and crumb live in a
+  module-level cookie jar per isolate (cold isolate: 2 extra requests, more in an EU consent
+  redirect chain, which the library caps at 5 levels); on a non-OK response the library writes
+  the full request URL, including symbols and the crumb, with `console.error`, outside the
+  diagnostics allowlist ([§13.2](#132-diagnostics)); a quote that fails the library's schema
+  validation fails its whole request.
+
 ### 9.2 Frankfurter adapter
 
 `FrankfurterAdapter` calls `https://api.frankfurter.dev/v1/latest` once for all non-USD
 currencies a Watchlist needs and converts the response into rates *to* USD. `USD` always
 resolves to `1` without a request, and an empty or USD-only request makes no call.
-Currencies without a rate are reported as `missing`. Network errors, non-OK statuses and
-malformed responses become `ExchangeRateProviderError`, plus an `fx_provider_failure`
-diagnostic.
+Currencies without a rate are reported as `missing`. The request has a 5 s timeout
+(`FRANKFURTER_REQUEST_TIMEOUT_MS`) covering headers and body; its `AbortSignal` cancels the `fetch`.
+Network errors, timeouts, non-OK statuses and malformed responses become
+`ExchangeRateProviderError`, plus an `fx_provider_failure` diagnostic. There is no retry.
 
 ### 9.3 Partial-failure semantics
 
 | Situation | Effect |
 | --- | --- |
 | A symbol has no quote | The row stays, with `—` for name, price, currency, market cap, distance and dividend yield ([§5.5](#55-dividend-yield)); other rows are unaffected. |
+| A later Yahoo batch request fails, times out or is not started before the deadline | The successful requests are kept. The affected rows stay, with values as for a symbol without a quote; Target Prices are unchanged. The composed Watchlist carries `MARKET_DATA_UNAVAILABLE`. An allocation is refused with `503 MARKET_DATA_UNAVAILABLE`, because the allocation response has no warning and would otherwise redistribute the savings over the stocks that happened to load. |
 | A quote lacks price, currency or market cap | The affected values (and distance or market cap derived from them) are `undefined`; a missing, zero (see [§5.5](#55-dividend-yield)) or invalid dividend, or a missing price, makes the dividend yield `undefined`. |
-| FX provider fails globally | The Watchlist still loads; USD market caps are still computed; non-USD market caps become `undefined`; the response carries `FX_PROVIDER_UNAVAILABLE`; price, dividend yield, distance and allocation are unaffected. |
+| FX provider fails globally or times out | The Watchlist still loads; USD market caps are still computed; non-USD market caps become `undefined`; the response carries `FX_PROVIDER_UNAVAILABLE`; price, dividend yield, distance and allocation are unaffected. |
 | A single currency has no rate | Only those market caps become `undefined` (no warning). |
-| Yahoo fails globally | Composition, stock admission and allocation fail with `503 MARKET_DATA_UNAVAILABLE`; a Target Price save still succeeds with a warning. |
+| Yahoo fails globally (the first or only batch request fails or times out) | Composition, stock admission and allocation fail with `503 MARKET_DATA_UNAVAILABLE`; a Target Price save still succeeds with a warning. |
 
 There is no caching. Provider calls per composed Watchlist request:
 
 - an **empty** Watchlist makes no provider call;
-- otherwise one Yahoo batch request;
-- plus one Frankfurter request **only if** at least one quote has a market cap and a non-USD
-  currency. USD-only Watchlists, or quotes without market cap or currency, need no FX call.
+- otherwise `⌈distinct symbols / 200⌉` Yahoo batch requests (fewer symbols per request only for
+  unusually long legacy symbols), at most 10, plus the library's cookie and crumb requests in a
+  cold isolate;
+- plus one Frankfurter request **only if** at least one *retrieved* quote has a market cap and a
+  non-USD currency. USD-only Watchlists, quotes without market cap or currency, and symbols whose
+  request failed need no FX call.
+
+Worst case per composition (1,000 stocks): 5 quote requests, 1 FX request, 2 KV reads and 2
+cookie/crumb requests in a cold isolate, about 10 subrequests (Free plan: 50 per invocation). A
+legacy list of 2,000 or more stocks: 10 quote requests. The library's consent flow could add up to
+about 30 requests in the pathological case; this was not observed. Provider waiting time is
+bounded by the Yahoo deadline (10 s) plus the FX timeout (5 s); waiting on I/O does not count as
+CPU time.
 
 Stock admission makes one `resolveSymbol` call, and a Target Price save makes one `getQuote`
 call for its distance refresh.
@@ -1526,7 +1582,7 @@ sequenceDiagram
     and
         Q->>KV: get target-prices document
     end
-    Q->>Y: quote([all symbols]) (one batch)
+    Q->>Y: quote(batch 1) alone, then batches 2..n (≤ 2 in flight, 10 s deadline)
     Q->>F: latest rates for non-USD currencies (one call)
     Q->>Q: distance, dividend yield, market cap (pure functions)
     Q-->>W: WatchlistView (+ warnings)
@@ -1604,6 +1660,7 @@ sequenceDiagram
     W->>W: validate totalSavings before building services (400)
     W->>I: calculateAllocation(userId, id, totalSavings)
     I->>Q: getWatchlist (composition as in 11.1)
+    I->>I: refuse if market data is incomplete (503)
     I->>I: factors → floor allocation → invested (pure)
     I-->>W: {totalSavings, invested, allocations[]}
     W-->>B: result (not persisted)
@@ -1811,10 +1868,11 @@ logging service is used.
 
 | Event | Source | Level | Meaning |
 | --- | --- | --- | --- |
-| `market_data_incomplete` | `WatchlistQueryService` | warn | No quote (`provider_quote_missing`), or a quote missing `price`/`marketCap`/`currency` (`provider_field_missing`, `missingFields`) |
+| `market_data_incomplete` | `WatchlistQueryService` | warn | No quote (`provider_quote_missing`), its batch request failed (`provider_request_failed`), or a quote missing `price`/`marketCap`/`currency` (`provider_field_missing`, `missingFields`) |
 | `market_cap_conversion_unavailable` | `WatchlistQueryService` | warn | No rate (`fx_rate_missing`) or an invalid rate (`invalid_exchange_rate`) for a present market cap |
 | `market_data_composition_anomaly` | `WatchlistQueryService` | error | All inputs present, but the result was still non-finite |
-| `market_data_provider_failure` | `YahooFinanceAdapter` | error | The Yahoo client threw (operation, error category, bounded message) |
+| `market_data_provider_failure` | `YahooFinanceAdapter` | error | The Yahoo client threw or timed out (`errorCategory: TimeoutError`); operation, error category, bounded message, and for `getQuotes` the request's `symbolCount` |
+| `market_data_request_skipped` | `YahooFinanceAdapter` | warn | Symbols not requested: `symbol_exceeds_url_budget`, `request_budget_exhausted` or `deadline_exceeded`, with `symbolCount` only |
 | `fx_provider_failure` | `FrankfurterAdapter` | error | The Frankfurter request or response failed technically |
 | `research_persistence_failure` | `DurableObjectResearchRepository` | error | A Research storage call threw; context is only the operation name and a fixed reason |
 | `research_application_anomaly` | `ResearchQueryService`, `ResearchMutationService` | warn / error | A closed `reason` (`store_rejected_input`, `revision_exhausted`, `unexpected_store_outcome`, `invalid_server_clock`, `membership_truncated`, `invalid_stored_symbol`) and the operation name only; never review text, user, key, cursor or exception text |
@@ -1822,7 +1880,7 @@ logging service is used.
 **Fields actually logged** (allowlist by construction): stock `symbol`, `reason`,
 `missingFields`, currency codes (`fromCurrency`, `toCurrency`), and for provider failures
 `provider`, `operation`, the requested `symbol` or `currencies`, an `errorCategory` and an
-`errorMessage` truncated to 200 characters. Composition events carry no `provider` field,
+`errorMessage` truncated to 200 characters; batch events carry a `symbolCount` instead of symbols. Composition events carry no `provider` field,
 because composition must not know which adapter is wired. The storage Worker itself logs
 `research_store_failure` with only the operation name and a closed `errorCategory`
 (`unsupported_schema`, `corrupt_data`, `unexpected`, or a closed recovery gate: `not_started`,
@@ -1994,11 +2052,17 @@ The design targets a handful of users. Every request is stateless apart from KV.
   data. Account-wide service quotas (on the Workers Free plan, 1 GB of KV storage per account and
   a daily write allowance) are independent of the per-user limits and are not enforced by the
   application.
-- **Provider load:** one Yahoo batch request per non-empty composed Watchlist, plus at most one
-  Frankfurter request when non-USD market caps are present ([§9.3](#93-partial-failure-semantics)).
-  Nothing is cached, and no provider request has a retry or a timeout. The batch is not chunked: all
-  symbols go into one request URL (about 9 KB for 1,000 typical symbols, about 23 KB at the
-  20-character maximum, measured locally); whether Yahoo accepts that size is unverified (SDI-07).
+- **Provider load:** up to 5 bounded Yahoo batch requests for a 1,000-stock Watchlist (one for up
+  to 200 stocks), at most 2 in flight, each URL at most 8,000 bytes, with a 5 s timeout per request
+  and a 10 s deadline, plus at most one Frankfurter request with a 5 s timeout
+  ([§9.1](#91-yahoo-finance-adapter), [§9.3](#93-partial-failure-semantics)). Nothing is cached and
+  nothing is retried. These are per-request bounds, not an account-wide rate limit; whether Yahoo
+  accepts the chosen batch size and request rate is unverified (SDI-07).
+- **CPU:** measured locally (Node, synthetic quotes with about 20 fields), a 1,000-stock composition
+  uses about 25–35 ms of CPU, almost all inside `yahoo-finance2`'s response handling and the same as
+  with the earlier single request; composition itself is 1–2 ms. The Workers Free plan allows 10 ms
+  per request. Local CPU is not Workers CPU time, and real quotes carry more fields, so whether large
+  compositions fit the Free limit is unverified (TASK-056 Phase B).
 
 The practical limits are provider rate limits (Yahoo is unofficial, Frankfurter is public),
 KV's write and consistency characteristics, and the daily request quota of the Workers Free
@@ -2011,7 +2075,10 @@ the first changes if usage grew.
 | --- | --- |
 | Last-writer-wins KV updates | Concurrent writes to one document can lose an update ([§8.2](#82-consistency-and-concurrency)). |
 | No KV backup or point-in-time recovery | Recovery relies on Cloudflare's own durability. A manual, operator-run per-user export and restore with Wrangler exists ([recovery runbook](docs/operations/recovery.md)); it is not atomic across the two documents and nothing runs it automatically. |
-| Unofficial market data | Yahoo may change or rate-limit without notice; there is no fallback provider. |
+| Unofficial market data | Yahoo may change or rate-limit without notice; there is no fallback provider. Batch size, URL budget and request rate are conservative assumptions, unverified against Yahoo ([§9.1](#91-yahoo-finance-adapter)). |
+| Partial market data | When a later batch request fails, the affected rows show `—` like a stock without a quote, distinguished only by the page-level warning; allocation is refused until a complete load succeeds. Data from the failed request is not substituted from anywhere. |
+| CPU of large compositions | About 25–35 ms of local CPU per 1,000 stocks in `yahoo-finance2`, against the Free plan's 10 ms; unverified on Workers ([§15.3](#153-scalability)). |
+| Library logging | On a non-OK Yahoo response `yahoo-finance2` writes the request URL, including symbols and the crumb, with `console.error` into Workers Logs; the application cannot suppress it without changing the library. |
 | No caching | Each composed load of a non-empty Watchlist calls Yahoo, and Frankfurter when non-USD market caps are present. |
 | No confirmed zero dividend from Yahoo | Yahoo's `trailingAnnualDividendRate` of `0` is treated as unavailable because the provider does not distinguish "no dividend" from "no data"; non-dividend stocks show `—` ([§5.5](#55-dividend-yield)). |
 | Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated; they stay removable because removal matches trimmed symbols exactly. A stored symbol above the 256-byte removal bound, which is not expected but not verified against production data, would be unreachable ([§5.3](#53-equity-symbol-admission)). |

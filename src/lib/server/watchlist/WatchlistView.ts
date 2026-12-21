@@ -21,8 +21,15 @@ export interface WatchlistStock {
 	marketCapBillionsUsd?: number;
 }
 
-/** A missing individual market cap/FX rate is represented per-stock (`marketCapBillionsUsd: undefined`), not as a warning. */
-export type WatchlistQueryWarning = 'fx-provider-unavailable';
+/**
+ * A missing individual market cap/FX rate is represented per-stock
+ * (`marketCapBillionsUsd: undefined`), not as a warning.
+ * `market-data-incomplete` (TASK-074): market data for some stocks could not
+ * be retrieved (a batch request failed or ran out of time); those stocks show
+ * unavailable values. A symbol the provider simply does not return is not a
+ * retrieval failure and raises no warning.
+ */
+export type WatchlistQueryWarning = 'fx-provider-unavailable' | 'market-data-incomplete';
 
 export interface WatchlistView {
 	id: string;

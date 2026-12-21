@@ -18,6 +18,15 @@ export interface MarketDataBatchResult {
 	found: StockMarketData[];
 	/** Requested symbols the provider did not return a result for. */
 	missing: string[];
+	/**
+	 * The subset of `missing` whose data could not be retrieved at all (a
+	 * request failed, timed out or was not started before the deadline, or
+	 * exceeded the request budget) — unknown, not confirmed absent. Absent or
+	 * empty when every request succeeded. A provider that retrieves its data
+	 * in several requests reports a partial failure here instead of throwing;
+	 * it still throws `MarketDataProviderError` when nothing could be retrieved.
+	 */
+	failed?: string[];
 }
 
 /**
@@ -46,7 +55,10 @@ export class MarketDataProviderError extends Error {
 export interface MarketDataProvider {
 	/** Resolves to `undefined` when the symbol is unknown, never for a provider failure. */
 	getQuote(symbol: string): Promise<StockMarketData | undefined>;
-	/** Uses the provider's batch capability; requested symbols it doesn't return are listed in `missing`. */
+	/**
+	 * Uses the provider's batch capability; requested symbols it doesn't return
+	 * are listed in `missing`, those that could not be retrieved also in `failed`.
+	 */
 	getQuotes(symbols: string[]): Promise<MarketDataBatchResult>;
 	/**
 	 * TASK-030 admission check for adding a new stock: resolves only when the

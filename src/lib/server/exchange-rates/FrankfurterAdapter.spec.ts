@@ -1,11 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
 	DiagnosticContext,
 	DiagnosticEventName,
 	DiagnosticLogger
 } from '../diagnostics/DiagnosticLogger';
 import { ExchangeRateProviderError } from './ExchangeRateProvider';
-import { FrankfurterAdapter, type HttpFetch, type HttpResponseLike } from './FrankfurterAdapter';
+import {
+	FRANKFURTER_REQUEST_TIMEOUT_MS,
+	FrankfurterAdapter,
+	type HttpFetch,
+	type HttpResponseLike
+} from './FrankfurterAdapter';
 
 function jsonResponse(body: unknown, status = 200): HttpResponseLike {
 	return { ok: status >= 200 && status < 300, status, json: async () => body };
@@ -230,5 +235,73 @@ describe('FrankfurterAdapter provider-failure diagnostics (TASK-040)', () => {
 				}
 			}
 		]);
+	});
+});
+
+describe('FrankfurterAdapter request timeout (TASK-074)', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('passes a signal to fetch and leaves no timer after a successful request', async () => {
+		vi.useFakeTimers();
+		const fetchImpl = vi.fn<HttpFetch>(async () =>
+			jsonResponse({ amount: 1, base: 'USD', date: '2026-09-02', rates: { EUR: 0.8 } })
+		);
+
+		await new FrankfurterAdapter(fetchImpl).getRatesToUsd(['EUR']);
+
+		expect(fetchImpl.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+		expect(fetchImpl.mock.calls[0][1].signal.aborted).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('aborts a hung request at the timeout and fails as a provider error', async () => {
+		vi.useFakeTimers();
+		let signal: AbortSignal | undefined;
+		const fetchImpl: HttpFetch = (_url, init) => {
+			signal = init.signal;
+			return new Promise(() => {});
+		};
+		const logger = new FakeDiagnosticLogger();
+		const pending = new FrankfurterAdapter(fetchImpl, logger).getRatesToUsd(['EUR', 'USD']);
+		const assertion = expect(pending).rejects.toThrow(ExchangeRateProviderError);
+
+		await vi.advanceTimersByTimeAsync(FRANKFURTER_REQUEST_TIMEOUT_MS - 1);
+		expect(signal?.aborted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		await assertion;
+
+		expect(signal?.aborted).toBe(true);
+		expect(logger.errorCalls[0]).toMatchObject({
+			event: 'fx_provider_failure',
+			context: { currencies: ['EUR'], errorCategory: 'TimeoutError' }
+		});
+	});
+
+	it('also bounds a response body that never completes', async () => {
+		vi.useFakeTimers();
+		const fetchImpl: HttpFetch = async () => ({
+			ok: true,
+			status: 200,
+			json: () => new Promise(() => {})
+		});
+		const pending = new FrankfurterAdapter(fetchImpl).getRatesToUsd(['EUR']);
+		const assertion = expect(pending).rejects.toThrow(ExchangeRateProviderError);
+
+		await vi.advanceTimersByTimeAsync(FRANKFURTER_REQUEST_TIMEOUT_MS);
+		await assertion;
+	});
+
+	it('makes no request, and needs no timer, for USD only', async () => {
+		vi.useFakeTimers();
+		const fetchImpl = vi.fn<HttpFetch>();
+
+		expect(await new FrankfurterAdapter(fetchImpl).getRatesToUsd(['USD'])).toEqual({
+			ratesToUsd: { USD: 1 },
+			missing: []
+		});
+		expect(fetchImpl).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

@@ -280,6 +280,18 @@ allow-listed set of authenticated users can reach these paths, so exposure is lo
 was made. **Remediation:** a post-deployment measurement with a synthetic 1,000-symbol Watchlist
 (Product Owner action under TASK-056/058); chunking only if it fails. **Release status:** **Gate.**
 
+*Later note (TASK-074, added after the audit; the finding above is unchanged).* Bounded retrieval is
+implemented locally: at most 200 symbols and 8,000 encoded URL bytes per Yahoo request (1,000 symbols:
+5 requests; measured maximum 4,678 bytes at the 20-character grammar maximum, previously 23,076 bytes in
+one URL), the first request alone and then at most 2 in flight, at most 10 requests per composition, a
+5 s cancelling timeout per request and a 10 s deadline, a 5 s timeout for Frankfurter, no retries
+(verified for `yahoo-finance2` 4.0.2). A failed later request keeps the other results, marks the
+Watchlist with the existing `MARKET_DATA_UNAVAILABLE` warning and refuses an allocation; a failed first
+request still yields `503`. Evidence and measurements: [TASK-074 record](../tasks/074-market-data-provider-resilience.md#12-completion-record).
+**Not resolved:** Yahoo's acceptance of these batches and request rates, the CPU time of a 1,000-stock
+composition against the Free plan's 10 ms (locally about 25–35 ms, almost all inside the library) and
+consent-flow amplification remain unverified on Cloudflare; the gate stays open for TASK-056 Phase B.
+
 ### Informational findings
 
 | ID | Finding and evidence | Release status |

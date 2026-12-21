@@ -272,7 +272,9 @@ describe('YahooFinanceAdapter.getQuotes', () => {
 		await adapter.getQuotes(['AAPL', 'SAP.DE', 'TOM.OL']);
 
 		expect(quote).toHaveBeenCalledTimes(1);
-		expect(quote).toHaveBeenCalledWith(['AAPL', 'SAP.DE', 'TOM.OL']);
+		expect(quote).toHaveBeenCalledWith(['AAPL', 'SAP.DE', 'TOM.OL'], undefined, {
+			fetchOptions: { signal: expect.any(AbortSignal) }
+		});
 	});
 
 	it('identifies a symbol Yahoo silently omitted from a batch result', async () => {
@@ -301,7 +303,7 @@ describe('YahooFinanceAdapter.getQuotes', () => {
 
 		const result = await adapter.getQuotes([]);
 
-		expect(result).toEqual({ found: [], missing: [] });
+		expect(result).toEqual({ found: [], missing: [], failed: [] });
 		expect(quote).not.toHaveBeenCalled();
 	});
 
@@ -370,6 +372,7 @@ describe('YahooFinanceAdapter provider-failure diagnostics (TASK-040)', () => {
 				context: {
 					provider: 'yahoo-finance',
 					operation: 'getQuotes',
+					symbolCount: 2,
 					errorCategory: 'Error',
 					errorMessage: 'provider unavailable'
 				}

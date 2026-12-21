@@ -234,6 +234,18 @@ describe('InvestmentAllocationService.calculateAllocation — Watchlist edge cas
 		);
 	});
 
+	it('refuses to allocate over partially retrieved market data instead of redistributing silently (TASK-074)', async () => {
+		const queryService = fixedQueryService(
+			view([stock('AAPL', -0.5), stock('LOST', undefined)], ['market-data-incomplete'])
+		);
+		const service = new InvestmentAllocationService(queryService);
+
+		await expect(service.calculateAllocation('user-1', 'wl-1', 300)).rejects.toThrow(
+			MarketDataProviderError
+		);
+		expect(queryService.calls).toEqual([{ userId: 'user-1', watchlistId: 'wl-1' }]);
+	});
+
 	it('succeeds normally when the composed Watchlist carries an fx-provider-unavailable warning', async () => {
 		const queryService = fixedQueryService(
 			view([stock('AAPL', -0.5), stock('SAP.DE', 1)], ['fx-provider-unavailable'])
