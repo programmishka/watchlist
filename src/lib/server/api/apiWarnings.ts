@@ -21,6 +21,8 @@ export function toApiWarnings(warnings: WatchlistQueryWarning[]): ApiWarning[] {
 		switch (warning) {
 			case 'fx-provider-unavailable':
 				return FX_PROVIDER_UNAVAILABLE_WARNING;
+			case 'market-data-incomplete':
+				return MARKET_DATA_UNAVAILABLE_WARNING;
 		}
 	});
 }

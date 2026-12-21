@@ -8,6 +8,7 @@ import {
 	type ExchangeRateBatchResult,
 	type ExchangeRateProvider
 } from './ExchangeRateProvider';
+import { startDeadline, untilAborted } from '../provider-timeout/providerTimeout';
 
 const FRANKFURTER_LATEST_URL = 'https://api.frankfurter.dev/v1/latest';
 const PROVIDER_NAME = 'frankfurter';
@@ -19,7 +20,14 @@ export interface HttpResponseLike {
 	json(): Promise<unknown>;
 }
 
-export type HttpFetch = (url: string) => Promise<HttpResponseLike>;
+export type HttpFetch = (url: string, init: { signal: AbortSignal }) => Promise<HttpResponseLike>;
+
+/**
+ * Timeout of the one Frankfurter request, covering the response headers and
+ * body (TASK-074). The signal cancels the actual `fetch`; a timeout is handled
+ * like any other provider failure (`FX_PROVIDER_UNAVAILABLE`).
+ */
+export const FRANKFURTER_REQUEST_TIMEOUT_MS = 5_000;
 
 /** Frankfurter-specific response shape. Stays local to this adapter. */
 interface FrankfurterLatestResponse {
@@ -39,18 +47,19 @@ function isFrankfurterLatestResponse(value: unknown): value is FrankfurterLatest
 	);
 }
 
-function defaultFetch(url: string): Promise<HttpResponseLike> {
+function defaultFetch(url: string, init: { signal: AbortSignal }): Promise<HttpResponseLike> {
 	// A bare `globalThis.fetch` reference loses its receiver; calling it
 	// detached throws "Illegal invocation" under the Cloudflare Workers
 	// runtime (confirmed via a TASK-013 `wrangler dev` smoke test), even
 	// though it works fine in Node and browsers. Wrapping preserves `this`.
-	return globalThis.fetch(url);
+	return globalThis.fetch(url, init);
 }
 
 export class FrankfurterAdapter implements ExchangeRateProvider {
 	constructor(
 		private readonly fetchImpl: HttpFetch = defaultFetch,
-		private readonly logger: DiagnosticLogger = new NoopDiagnosticLogger()
+		private readonly logger: DiagnosticLogger = new NoopDiagnosticLogger(),
+		private readonly timeoutMs: number = FRANKFURTER_REQUEST_TIMEOUT_MS
 	) {}
 
 	async getRatesToUsd(currencies: string[]): Promise<ExchangeRateBatchResult> {
@@ -69,9 +78,23 @@ export class FrankfurterAdapter implements ExchangeRateProvider {
 
 		const url = `${FRANKFURTER_LATEST_URL}?base=USD&symbols=${nonUsdCurrencies.join(',')}`;
 
+		const timeout = startDeadline(this.timeoutMs, 'Request timeout');
+		try {
+			return await this.requestRates(url, nonUsdCurrencies, ratesToUsd, timeout.signal);
+		} finally {
+			timeout.clear();
+		}
+	}
+
+	private async requestRates(
+		url: string,
+		nonUsdCurrencies: string[],
+		ratesToUsd: Record<string, number>,
+		signal: AbortSignal
+	): Promise<ExchangeRateBatchResult> {
 		let response: HttpResponseLike;
 		try {
-			response = await this.fetchImpl(url);
+			response = await untilAborted(this.fetchImpl(url, { signal }), signal);
 		} catch (error) {
 			this.logger.error('fx_provider_failure', {
 				provider: PROVIDER_NAME,
@@ -99,7 +122,7 @@ export class FrankfurterAdapter implements ExchangeRateProvider {
 
 		let body: unknown;
 		try {
-			body = await response.json();
+			body = await untilAborted(response.json(), signal);
 		} catch (error) {
 			this.logger.error('fx_provider_failure', {
 				provider: PROVIDER_NAME,

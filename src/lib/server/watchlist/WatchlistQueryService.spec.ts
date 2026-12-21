@@ -369,6 +369,106 @@ describe('WatchlistQueryService.getWatchlist — market-data partial success', (
 	});
 });
 
+describe('WatchlistQueryService.getWatchlist — partial retrieval failure (TASK-074)', () => {
+	function partialProvider(result: MarketDataBatchResult): MarketDataProvider {
+		return {
+			getQuote: async () => undefined,
+			getQuotes: async () => result,
+			resolveSymbol: async () => undefined
+		};
+	}
+
+	it('keeps every row, marks unretrieved rows unavailable and warns, without fabricating values', async () => {
+		const watchlistRepository = new FakeWatchlistRepository(
+			new Map([['user-1', watchlistDocument('wl-1', ['AAPL', 'LOST', 'SAP.DE', 'GONE'])]])
+		);
+		const targetPriceRepository = new FakeTargetPriceRepository(
+			new Map([['user-1', { AAPL: 80, LOST: 42 }]])
+		);
+		const exchangeRates = new FakeExchangeRateProvider({ EUR: 1.1 });
+		const logger = new FakeDiagnosticLogger();
+		const service = new WatchlistQueryService(
+			watchlistRepository,
+			targetPriceRepository,
+			partialProvider({
+				found: [
+					{ symbol: 'AAPL', price: 100, currency: 'USD', marketCap: 2e12 },
+					{ symbol: 'SAP.DE', price: 200, currency: 'EUR', marketCap: 2e11 }
+				],
+				missing: ['LOST', 'GONE'],
+				failed: ['LOST']
+			}),
+			exchangeRates,
+			logger
+		);
+
+		const result = await service.getWatchlist('user-1', 'wl-1');
+
+		expect(result.warnings).toEqual(['market-data-incomplete']);
+		expect(result.stocks.map((stock) => stock.symbol)).toEqual(['AAPL', 'LOST', 'SAP.DE', 'GONE']);
+		expect(result.stocks[0]).toMatchObject({ price: 100, targetPrice: 80, distanceToTarget: 0.25 });
+		expect(result.stocks[1]).toEqual({
+			symbol: 'LOST',
+			name: undefined,
+			price: undefined,
+			currency: undefined,
+			targetPrice: 42,
+			distanceToTarget: undefined,
+			dividendYield: undefined,
+			marketCapBillionsUsd: undefined
+		});
+		expect(result.stocks[2].marketCapBillionsUsd).toBeCloseTo(220);
+		expect(exchangeRates.getRatesToUsdCalls).toEqual([['USD', 'EUR']]);
+		expect(logger.warnCalls).toEqual([
+			{
+				event: 'market_data_incomplete',
+				context: { symbol: 'LOST', reason: 'provider_request_failed' }
+			},
+			{
+				event: 'market_data_incomplete',
+				context: { symbol: 'GONE', reason: 'provider_quote_missing' }
+			}
+		]);
+	});
+
+	it('raises no warning when the provider merely omits a symbol', async () => {
+		const service = new WatchlistQueryService(
+			new FakeWatchlistRepository(
+				new Map([['user-1', watchlistDocument('wl-1', ['AAPL', 'GONE'])]])
+			),
+			new FakeTargetPriceRepository(),
+			partialProvider({
+				found: [{ symbol: 'AAPL', price: 100, currency: 'USD' }],
+				missing: ['GONE'],
+				failed: []
+			}),
+			new FakeExchangeRateProvider()
+		);
+
+		expect((await service.getWatchlist('user-1', 'wl-1')).warnings).toEqual([]);
+	});
+
+	it('reports both warnings when FX also fails, market data first', async () => {
+		const service = new WatchlistQueryService(
+			new FakeWatchlistRepository(
+				new Map([['user-1', watchlistDocument('wl-1', ['SAP.DE', 'LOST'])]])
+			),
+			new FakeTargetPriceRepository(),
+			partialProvider({
+				found: [{ symbol: 'SAP.DE', price: 200, currency: 'EUR', marketCap: 2e11 }],
+				missing: ['LOST'],
+				failed: ['LOST']
+			}),
+			new FakeExchangeRateProvider({}, new ExchangeRateProviderError('fx outage'))
+		);
+
+		expect((await service.getWatchlist('user-1', 'wl-1')).warnings).toEqual([
+			'market-data-incomplete',
+			'fx-provider-unavailable'
+		]);
+	});
+});
+
 describe('WatchlistQueryService.getWatchlist — nullable distance composition (TASK-031)', () => {
 	it('composes distanceToTarget = undefined for missing price + valid Target Price, matching the production observation', async () => {
 		const watchlistRepository = new FakeWatchlistRepository(

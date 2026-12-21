@@ -158,6 +158,49 @@ test.describe('UI polish: warnings vs errors', () => {
 		expect(warningClass).toContain('status-warning');
 		expect(errorClass).toContain('status-error');
 	});
+
+	test('partially retrieved market data shows a warning, keeps every stock and refuses an allocation (TASK-074)', async ({
+		page
+	}) => {
+		await mockWatchlistsMetadata(page, {
+			activeWatchlistId: WATCHLIST_ID,
+			watchlists: [{ id: WATCHLIST_ID, name: 'Main' }]
+		});
+		await mockWatchlistView(page, WATCHLIST_ID, {
+			id: WATCHLIST_ID,
+			name: 'Main',
+			// UNKNOWN stands for a stock whose batch request failed: values unavailable.
+			stocks: [SAP_DE_STOCK, UNKNOWN_STOCK],
+			warnings: [
+				{
+					code: 'MARKET_DATA_UNAVAILABLE',
+					message: 'Current market data is temporarily unavailable.'
+				}
+			]
+		});
+		await mockCalculateInvestmentAllocation(page, WATCHLIST_ID, () => ({
+			status: 503,
+			body: {
+				error: { code: 'MARKET_DATA_UNAVAILABLE', message: 'Market data is currently unavailable.' }
+			}
+		}));
+
+		await page.goto('/');
+
+		const warning = page.getByText('Current market data is temporarily unavailable.');
+		await expect(warning).toBeVisible();
+		await expect(warning).toHaveAttribute('role', 'status');
+		await expect(stockRows(page)).toHaveCount(2);
+		await expect(distanceValue(page, 'SAP.DE')).toContainText('%');
+		await expect(distanceValue(page, 'UNKNOWN')).toHaveText('—');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+
+		await page.getByLabel('Total savings').fill('1000');
+		await page.getByRole('button', { name: 'Calculate investment allocation' }).click();
+
+		await expect(page.getByRole('alert')).toContainText('Market data is currently unavailable.');
+		await expect(savingsValue(page, 'SAP.DE')).not.toContainText('€');
+	});
 });
 
 test.describe('UI polish: error recovery', () => {

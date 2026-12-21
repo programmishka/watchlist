@@ -3,6 +3,7 @@ import {
 	calculateInvestmentFactor,
 	calculateSavingsAllocation
 } from '../domain/investmentAllocation';
+import { MarketDataProviderError } from '../market-data/MarketDataProvider';
 import type { WatchlistQueryService } from '../watchlist/WatchlistQueryService';
 import type { InvestmentAllocation, StockAllocation } from './InvestmentAllocation';
 
@@ -22,6 +23,12 @@ export class InvestmentAllocationService {
 		totalSavings: number
 	): Promise<InvestmentAllocation> {
 		const watchlist = await this.watchlistQueryService.getWatchlist(userId, watchlistId);
+		// Partially retrieved market data (TASK-074) would silently redistribute
+		// the savings over the stocks that happened to load. The allocation
+		// contract has no warning, so it fails as on a total provider failure.
+		if (watchlist.warnings.includes('market-data-incomplete')) {
+			throw new MarketDataProviderError('Market data is incomplete; allocation not calculated');
+		}
 
 		const factors = watchlist.stocks.map((stock) =>
 			calculateInvestmentFactor(stock.distanceToTarget)
