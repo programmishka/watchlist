@@ -230,7 +230,9 @@ approved action and waits for its logged outcome.
 2. **Export** the object as a forensic copy, if approved (`cf durable-objects export`, untested; the file
    is private data, handled like a KV backup).
 3. **Hold on** (`RESEARCH_STORE_HOLD` = `on`). Add a temporary Cron Trigger `* * * * *` to
-   `watchlist-research-store` (dashboard → the Worker → Settings → Triggers).
+   `watchlist-research-store` (dashboard → the Worker → Settings → Triggers). Cloudflare documents that
+   Cron Trigger changes take up to 15 minutes to propagate and that invocations can be missed meanwhile;
+   allow for that before expecting a wake. The Free plan allows 5 Cron Triggers per account.
 4. **Quiesce**: plan with `"phase":"quiesce"`. Expect `quiesced` with the quiesce bookmark, the epoch
    and aggregate counts (`revision`, `symbols`, `reviews`); confirm they fit the intended user.
    `target_empty` means a wrong identity: nothing was written; fix the plan.
@@ -246,8 +248,10 @@ approved action and waits for its logged outcome.
 9. **Hold off.** Every user is served again.
 10. **Verify** as the user (or ask them): restored reviews present, a stale tab is refused and reloads.
     Inform the user which reviews they must re-enter.
-11. **Delete the plan Secret and the Cron Trigger.** The next ordinary deployment also removes any cron
-    (`triggers.crons: []`).
+11. **Delete the plan Secret and the Cron Trigger.** Remove the plan with
+    `npx wrangler secret delete RESEARCH_STORE_RECOVERY_PLAN -c src/research-store/wrangler.jsonc`; never
+    set it to an empty value, which is malformed and closes every Research object. The next ordinary
+    deployment also removes any cron (`triggers.crons: []`).
 
 **Accidental removal of the plan** at any point leaves Research closed by the hold. Restore the plan
 with the **same label** and the current phase: after a restore, `"phase":"restore"` recognizes the
