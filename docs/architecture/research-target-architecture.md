@@ -435,7 +435,8 @@ per-object procedure, and no recovery endpoint may be added to the product.
 > maintenance gate is a configuration-driven recovery gate inside the storage object, described in
 > [`ARCHITECTURE.md` §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed).
 > Renewal is performed by that gate when the operator changes the recovery epoch. It is not deployed
-> and not yet demonstrated on Cloudflare (TASK-056 Phase B).
+> to production. It was demonstrated on the Cloudflare candidate with a small synthetic dataset
+> (TASK-056 B3); maximum-capacity recovery is open (TASK-077).
 
 ---
 

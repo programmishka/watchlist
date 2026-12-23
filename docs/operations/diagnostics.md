@@ -84,9 +84,12 @@ the documented rule, not observed). Client IP addresses (for example
 `cf-connecting-ip`) are **not** redacted. Request and response bodies, and therefore Target Prices
 and review text, are not logged.
 
-These records are outside the application's allowlist. Whether to reduce them (for example
-`observability.logs.invocation_logs: false` or a lower sampling rate, at the cost of losing
-per-request status information) is an open Product Owner decision; nothing was changed.
+These records are outside the application's allowlist. **O-LOG (Product Owner decision,
+2026-12-23):** the existing logging is **retained for now** (invocation logs on, default sampling) and
+tracing stays **disabled**. Reducing them (for example `observability.logs.invocation_logs: false` or a
+lower sampling rate, at the cost of losing per-request status information) remains possible later.
+`yahoo-finance2` writes the request URL, including the crumb, to `console.error` on non-OK provider
+responses; that is a **deferred hardening item** after 4.0.0 ([ROADMAP](../ROADMAP.md#valuation)).
 
 ## Retention and cost
 

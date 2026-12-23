@@ -6,7 +6,7 @@ differently:
 | Data | Store | Native backup | Native restore | State of this runbook |
 | --- | --- | --- | --- | --- |
 | Watchlists and Target Prices (Valuation) | Workers KV, two JSON values per user ([ARCHITECTURE.md §8.1](../../ARCHITECTURE.md#81-model)) | Wrangler `kv key get` / `kv bulk get` | Wrangler `kv key put --path` | **Validated locally with synthetic data** (TASK-056); never run against production |
-| Research reviews | One SQLite-backed Durable Object per user in the private Worker `watchlist-research-store` ([ARCHITECTURE.md §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)) | Documented `cf durable-objects export` (untested) | Point-in-time recovery API, **callable only from code inside the object** | **Implemented locally, not demonstrated on Cloudflare** (recovery gate, [Research](#research)); no production restore until R1 is resolved |
+| Research reviews | One SQLite-backed Durable Object per user in the private Worker `watchlist-research-store` ([ARCHITECTURE.md §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)) | Documented `cf durable-objects export` (untested) | Point-in-time recovery API, **callable only from code inside the object** | **Demonstrated on the Cloudflare candidate with a small synthetic dataset** (TASK-056 B3, 2026-12-23; recovery gate, [Research](#research)); never run against production; maximum-capacity recovery not demonstrated (TASK-077, 4.0.0 release gate) |
 
 Rules that apply to every procedure here:
 
@@ -155,8 +155,10 @@ the two documents come from different restore points unless that was decided exp
 
 ### Retention and deletion of backup copies
 
-- Proposed default (Product Owner to confirm): keep the pre-restore and restore files only until the
-  user has confirmed the result, at most 30 days, then delete them.
+- **Retention (Product Owner decision, 2026-12-23):** keep backup, pre-restore and restore files only
+  in protected local storage (the secure working location above), and only until the user has
+  confirmed the result, **at most 30 days**. Then delete them in a controlled way (below) and record
+  the deletion in the case record.
 - Delete by destroying the encrypted container (deleting single files on an SSD does not guarantee
   that the data is unrecoverable).
 - Never copy backups into the repository, the task records or a CI artifact. Record only the case
@@ -176,10 +178,28 @@ second user).
 ## Research
 
 > **State.** The recovery gate ([ADR-017](../decisions/ADR-017-research-recovery-gate.md)) is
-> **implemented and verified locally with a simulated restore** (TASK-073 Phase B). It is **not
-> deployed**, and Cloudflare's restore, restart and time lookup have **not** been demonstrated with it
-> (R1 stays open; TASK-056 Phase B). **Do not attempt a production Research restore** until the
-> candidate-environment demonstration has passed.
+> implemented, verified locally (TASK-073) and **demonstrated on the Cloudflare candidate** with a
+> synthetic dataset of 2 symbols and 11 reviews (TASK-056 B3, 2026-12-23,
+> [record](../tasks/056-phase-b-remote-operational-verification.md#18-b3-execution-record-2026-12-23)).
+> Demonstrated there:
+> - the quiesce, a time-based restore through `restoreAt`, the restart and `restored` with
+>   `problems: 0`;
+> - the renewed generation, matching content, refusal of stale clients and isolation of other users.
+>
+> **Not demonstrated:**
+> - recovery at maximum Research capacity (TASK-077, deferred after 4.0.0; the risk is accepted
+>   temporarily for the single-user context and must be reassessed before more users or data);
+> - undo, rollback, Secret-rollback semantics and accidental plan removal.
+>
+> Production has no storage Worker yet.
+
+**Operational lessons from B3** (apply to every step below):
+- **Evidence:** read outcomes in **Workers Logs** (persistent). `wrangler tail` is a convenience and
+  dropped events during a burst.
+- **One log per start:** each outcome is logged once per object start, so a missed event does not
+  repeat. A missing log event is never evidence that a step succeeded.
+- **One step per wake:** each Secret change restarts the objects. The next scheduled run then wakes the
+  target. Expect about one scheduled run (1 minute) per step.
 
 ### How it works
 
@@ -218,7 +238,7 @@ unaffected. The first deployment of the gate has the same one-time effect.
    earlier opens a restored object without validation.
 5. Delete the plan last. A missing expected outcome means: stop and investigate, hold still `on`.
 
-### Procedure (not yet demonstrated on Cloudflare)
+### Procedure (demonstrated on the candidate, 2026-12-23)
 
 Every Secret is written from a protected file through standard input, never as a command-line argument:
 `npx wrangler secret put <NAME> -c src/research-store/wrangler.jsonc < <file>`. Each step is a separate
@@ -229,10 +249,17 @@ approved action and waits for its logged outcome.
    restore point).
 2. **Export** the object as a forensic copy, if approved (`cf durable-objects export`, untested; the file
    is private data, handled like a KV backup).
-3. **Hold on** (`RESEARCH_STORE_HOLD` = `on`). Add a temporary Cron Trigger `* * * * *` to
-   `watchlist-research-store` (dashboard → the Worker → Settings → Triggers). Cloudflare documents that
-   Cron Trigger changes take up to 15 minutes to propagate and that invocations can be missed meanwhile;
-   allow for that before expecting a wake. The Free plan allows 5 Cron Triggers per account.
+3. **Hold on** (`RESEARCH_STORE_HOLD` = `on`). Confirm that Research is refused and Valuation is
+   served. Then add a temporary Cron Trigger `* * * * *` to `watchlist-research-store` (dashboard → the
+   Worker → Settings → Triggers → Cron Triggers):
+   - **Save it explicitly**, then **reload the page** and confirm the trigger is still listed. In
+     TASK-056 B3 a first dashboard attempt silently did not take effect (likely not saved).
+   - Note the creation time (UTC). The trigger must be removed within the time the case record allows.
+   - **Wait for at least one observed successful scheduled invocation** in Workers Logs
+     (`eventType: scheduled`) **before step 4**. Cloudflare documents up to 15 minutes of propagation,
+     with invocations possibly missed meanwhile; B3 observed 10 min 40 s. Without a plan, the
+     invocation does nothing.
+   - The Free plan allows 5 Cron Triggers per account.
 4. **Quiesce**: plan with `"phase":"quiesce"`. Expect `quiesced` with the quiesce bookmark, the epoch
    and aggregate counts (`revision`, `symbols`, `reviews`); confirm they fit the intended user.
    `target_empty` means a wrong identity: nothing was written; fix the plan.
@@ -241,6 +268,14 @@ approved action and waits for its logged outcome.
    Expect `restore_armed` with the target and **undo** bookmarks (record both); the object restarts.
    Refusals: `epoch_not_bumped`, `restore_point_not_before_quiesce`, `restore_point_out_of_range`,
    `restore_point_unavailable`, `arm_failed` (nothing armed).
+
+   **The expected restart** is the same invocation: it ends with the abort message "Research recovery:
+   restore armed." Workers Logs classifies it as **`internalError`** (the live stream shows `aborted`).
+   Treat it as expected **only** if:
+   - it is on the target object, in the same invocation or minute as `restore_armed`; and
+   - the next start logs `generation_renewed` and `restored` with `problems: 0`.
+
+   Any other `internalError` or exception means: stop, hold still `on`.
 7. **Wait for `restored`** with `problems: 0` and the expected counts. A repeated start logs `restored`
    again without restoring or renewing twice.
 8. **Open**: plan with `"phase":"open"`. Expect `completed`. `validation_failed` keeps the object closed
@@ -250,10 +285,16 @@ approved action and waits for its logged outcome.
     Inform the user which reviews they must re-enter.
 11. **Delete the plan Secret and the Cron Trigger.** Remove the plan with
     `npx wrangler secret delete RESEARCH_STORE_RECOVERY_PLAN -c src/research-store/wrangler.jsonc`; never
-    set it to an empty value, which is malformed and closes every Research object. The next ordinary
-    deployment also removes any cron (`triggers.crons: []`).
+    set it to an empty value, which is malformed and closes every Research object. In a non-interactive
+    shell Wrangler confirms with its fallback "yes", so verify with `secret list`. Then delete the
+    trigger in the dashboard.
+    - Scheduled invocations can continue for a while after removal: about 6 minutes in B3. Without a
+      plan they do nothing.
+    - Confirm in Workers Logs that they stopped, and that the account shows no Cron Trigger.
+    - The next ordinary deployment also removes any cron (`triggers.crons: []`).
 
-**Accidental removal of the plan** at any point leaves Research closed by the hold. Restore the plan
+**Accidental removal of the plan** (designed behaviour; **not verified on Cloudflare**) at any point
+leaves Research closed by the hold. Restore the plan
 with the **same label** and the current phase: after a restore, `"phase":"restore"` recognizes the
 restored state (`restored`) and continues. An object with a recovery marker but no matching plan logs
 `marker_without_plan` and stays closed even after the hold is released.
@@ -264,7 +305,8 @@ restore is armed it cannot be cancelled: the next start applies it, and `cancel`
 (`plan_already_finished`); use a new label.
 
 **Undo.** A new plan (new label) restoring to the recorded undo bookmark with `"restoreBookmark"`,
-through the same steps. Undo was never tested.
+through the same steps. Undo was never tested (also not in TASK-056 B3). Rollback and Secret-rollback
+semantics are equally unverified.
 
 What clients experience afterwards (verified locally): every response carries the new generation, so
 the Research client discards cached summaries, details, history and pending retry intents and reloads
@@ -273,9 +315,20 @@ refused (`RESEARCH_CONFLICT`), never matched against reused revision numbers. A 
 after the restore point is **gone**: its retry key is forgotten, the client's frozen retry is refused
 because of the old generation, and the user must re-enter it after reloading.
 
-**Objectives.** Recovery point and recovery time objectives are **unknown**: nothing was measured
-remotely, time-based bookmark lookup failed in TASK-048b and is unverified since, and no bookmark of a
-production object is recorded (bookmark logging, D4, is deferred until that check).
+**Observed duration, not an objective.** The only remote measurement is TASK-056 B3 (2 symbols, 11
+reviews):
+- the active recovery, from setting the plan to releasing the hold, took 5 min 43 s, about one
+  scheduled run per step;
+- the trigger's propagation (10 min 40 s) and the browser verification came on top;
+- the B3 hold lasted 4 h 02 min in total because of a Cron Trigger stop.
+
+No recovery time objective is guaranteed: duration depends on trigger propagation, operator steps and
+object size, and maximum capacity is unverified (TASK-077).
+
+**Restore points.** A time-based restore point (`restoreAt`, within the last 30 days) worked on
+Cloudflare. `getBookmarkForTime` is approximate, so choose a time inside a quiet period with no writes
+for that user. **D4 resolved (Product Owner, 2026-12-23):** no bookmark logging or persistence is added;
+recovery uses the existing time-based PITR.
 
 **Never** delete the storage Worker, its Durable Object class or an object to "reset" data, restore
 in bulk, restore from a client request or add a recovery endpoint to the application.

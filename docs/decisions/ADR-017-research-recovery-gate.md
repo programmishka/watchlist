@@ -1,12 +1,17 @@
 # ADR-017: Research recovery gate — configuration-driven, inside the storage object
 
 - **Status:** Accepted (TASK-073 decisions D1, D2, D3a, D3b and D5 approved by the Product Owner on
-  2026-12-20; D4 deferred)
+  2026-12-20; D4 resolved on 2026-12-23: no bookmark logging, time-based PITR)
 - **Origin:** TASK-056 Phase A (blocker R1), TASK-073 Phase A design and its D3 follow-up
 - **Implementation:** Implemented locally by TASK-073 Phase B (`src/research-store/recovery.ts`,
   `recoveryConfig.ts`, the `scheduled` handler in `worker.ts`) and verified on real `workerd` with a
-  **simulated** restore. Nothing is deployed; the platform restore, restart and time lookup are
-  unverified, so R1 stays open until the candidate-environment demonstration (TASK-056 Phase B).
+  **simulated** restore.
+  - Demonstrated on the Cloudflare candidate with a small synthetic dataset (TASK-056 B3,
+    2026-12-23): the platform restore, restart, time lookup and `ctx.id.name` in an EU object.
+  - R1 is closed for that size. Maximum-capacity recovery is unverified. It is deferred after 4.0.0
+    as a temporary risk acceptance for the single-user context (TASK-077, Product Owner,
+    2026-12-23).
+  - Not deployed to production.
 - **Refines:** the *Recovery* section of [ADR-015](ADR-015-research-revision-and-idempotency.md) (how
   the generation is renewed). It changes no part of ADR-013's private storage Worker.
 
