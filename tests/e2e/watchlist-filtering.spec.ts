@@ -1,9 +1,12 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './support/test';
+import { confirmWatchlistDeletion } from './support/confirmation';
+import type { Page } from '@playwright/test';
+import { waitForResearchSettled } from './support/researchRoutes';
 import { AAPL_STOCK, GAW_L_STOCK, SAP_DE_STOCK, UNKNOWN_STOCK } from './fixtures/stocks';
 import {
 	mockAddStock,
 	mockCreateWatchlist,
-	mockDeleteActiveWatchlist,
+	mockDeleteWatchlist,
 	mockRemoveStock,
 	mockSelectActiveWatchlist,
 	mockSetTargetPrice,
@@ -221,7 +224,7 @@ test.describe('Watchlist filtering', () => {
 			stocks: [SAP_DE_STOCK],
 			warnings: []
 		});
-		await mockDeleteActiveWatchlist(page, {
+		await mockDeleteWatchlist(page, 'wl-1', {
 			activeWatchlistId: 'wl-2',
 			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
 		});
@@ -230,8 +233,7 @@ test.describe('Watchlist filtering', () => {
 		await filterInput(page).fill('shop');
 		await expect(stockRows(page)).toHaveCount(1);
 
-		page.on('dialog', (dialog) => dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(filterInput(page)).toHaveValue('');
 		await expect(page.getByText('SAP.DE')).toBeVisible();
@@ -345,6 +347,7 @@ test.describe('Watchlist filtering', () => {
 		await page.goto('/');
 		const input = filterInput(page);
 		await expect(input).toHaveAttribute('maxlength', '100');
+		await waitForResearchSettled(page);
 		apiRequests.length = 0;
 
 		await input.fill('x'.repeat(120));
@@ -365,6 +368,7 @@ test.describe('Watchlist filtering', () => {
 
 		await page.goto('/');
 		await expect(stockRows(page)).toHaveCount(4);
+		await waitForResearchSettled(page);
 		apiRequests.length = 0;
 
 		await filterInput(page).pressSequentially('games workshop');

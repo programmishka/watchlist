@@ -6,6 +6,10 @@ import type { MarketDataProvider } from '../market-data/MarketDataProvider';
 import { InvestmentAllocationService } from '../investment-allocation/InvestmentAllocationService';
 import { CloudflareKvTargetPriceRepository } from '../persistence/CloudflareKvTargetPriceRepository';
 import { CloudflareKvWatchlistRepository } from '../persistence/CloudflareKvWatchlistRepository';
+import { createResearchRepository } from '../research/createResearchRepository';
+import { systemClock, type Clock } from '../research/researchClock';
+import { ResearchMutationService } from '../research/ResearchMutationService';
+import { ResearchQueryService } from '../research/ResearchQueryService';
 import { TargetPriceService } from '../target-price/TargetPriceService';
 import { AddStockToWatchlistService } from '../watchlist/AddStockToWatchlistService';
 import { WatchlistQueryService } from '../watchlist/WatchlistQueryService';
@@ -33,12 +37,12 @@ export interface ApplicationServices {
 
 /**
  * The application composition root. Constructs one request-scoped instance
- * of each concrete repository/provider/service from the current request's
- * Cloudflare platform bindings — never a mutable global, never a fallback
- * that silently bypasses the real KV binding.
+ * of each concrete repository/provider/service from the Worker's Cloudflare
+ * bindings (`env` from `cloudflare:workers`, passed in by the route) — never a
+ * mutable global, never a fallback that silently bypasses the real KV binding.
  */
-export function createApplicationServices(platform: App.Platform | undefined): ApplicationServices {
-	const kv = platform?.env?.WATCHLIST_KV;
+export function createApplicationServices(env: Env | undefined): ApplicationServices {
+	const kv = env?.WATCHLIST_KV;
 	if (!kv) {
 		throw new PlatformUnavailableError();
 	}
@@ -84,5 +88,67 @@ export function createApplicationServices(platform: App.Platform | undefined): A
 		watchlistQueryService,
 		investmentAllocationService,
 		marketDataProvider
+	};
+}
+
+export interface ResearchServices {
+	researchQueryService: ResearchQueryService;
+	researchMutationService: ResearchMutationService;
+}
+
+export interface ResearchCompositionOptions {
+	/**
+	 * SvelteKit's build-time `dev` flag and nothing else (ADR-014): it is one of
+	 * the two explicit, request-independent ways to select the local default
+	 * namespace. Passed in so this module never imports `$app/env`.
+	 */
+	readonly developmentBuild: boolean;
+	/** Injected server clock (O10b); defaults to the system clock. */
+	readonly clock?: Clock;
+	/** Injected review-ID generator; defaults to `crypto.randomUUID()`. */
+	readonly generateReviewId?: () => string;
+}
+
+/**
+ * Composition of the Research application services (TASK-050), deliberately
+ * **separate** from `createApplicationServices`: Valuation routes never build a
+ * Research repository, so a missing or misconfigured Research binding cannot
+ * affect them, and Research requests never build a market-data or exchange-rate
+ * provider. A missing binding or a wrong jurisdiction fails closed with a
+ * `PersistenceError` (`500 PERSISTENCE_ERROR`) before any object is addressed.
+ * Watchlist membership lookup (summaries only) reads the user's KV document and
+ * therefore needs `WATCHLIST_KV` as well.
+ */
+export function createResearchServices(
+	env: Env | undefined,
+	options: ResearchCompositionOptions
+): ResearchServices {
+	if (!env) {
+		throw new PlatformUnavailableError();
+	}
+	const kv = env.WATCHLIST_KV;
+	if (!kv) {
+		throw new PlatformUnavailableError();
+	}
+
+	const diagnosticLogger = new ConsoleDiagnosticLogger();
+	const researchRepository = createResearchRepository(
+		env,
+		{ developmentBuild: options.developmentBuild },
+		diagnosticLogger
+	);
+
+	return {
+		researchQueryService: new ResearchQueryService(
+			researchRepository,
+			new CloudflareKvWatchlistRepository(kv),
+			diagnosticLogger
+		),
+		researchMutationService: new ResearchMutationService(
+			researchRepository,
+			options.clock ?? systemClock,
+			options.generateReviewId ?? (() => crypto.randomUUID()),
+			diagnosticLogger
+		)
 	};
 }

@@ -10,8 +10,9 @@ import {
 	addStockToActiveWatchlist,
 	calculateInvestmentAllocationForActiveWatchlist,
 	chooseInitialActiveWatchlistId,
+	clearTargetPriceForActiveStock,
 	createWatchlistAndActivate,
-	deleteActiveWatchlistAndTransition,
+	deleteWatchlistAndTransition,
 	loadInitialWatchlists,
 	removeStockFromActiveWatchlist,
 	setTargetPriceForActiveStock,
@@ -40,10 +41,11 @@ function fakeApi(overrides?: Partial<WatchlistShellApi>): WatchlistShellApi {
 		selectActiveWatchlist: vi.fn(),
 		loadWatchlist: vi.fn(),
 		createWatchlist: vi.fn(),
-		deleteActiveWatchlist: vi.fn(),
+		deleteWatchlist: vi.fn(),
 		addStock: vi.fn(),
 		removeStock: vi.fn(),
 		setTargetPrice: vi.fn(),
+		clearTargetPrice: vi.fn(),
 		calculateInvestmentAllocation: vi.fn(),
 		...overrides
 	};
@@ -369,7 +371,7 @@ describe('createWatchlistAndActivate', () => {
 	});
 });
 
-describe('deleteActiveWatchlistAndTransition', () => {
+describe('deleteWatchlistAndTransition', () => {
 	function deleteHandlers() {
 		const calls: string[] = [];
 		return {
@@ -386,29 +388,64 @@ describe('deleteActiveWatchlistAndTransition', () => {
 		};
 	}
 
-	it('loads the server-selected replacement watchlist after a successful deletion', async () => {
+	it('deletes the named watchlist and loads the server-selected replacement', async () => {
 		const response = metadata({
 			activeWatchlistId: 'wl-1',
 			watchlists: [{ id: 'wl-1', name: 'Main' }]
 		});
 		const api = fakeApi({
-			deleteActiveWatchlist: vi.fn().mockResolvedValue(response),
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
 			loadWatchlist: vi.fn().mockResolvedValue(view('wl-1'))
 		});
 		const { calls, handlers } = deleteHandlers();
 
-		await deleteActiveWatchlistAndTransition(api, handlers);
+		await deleteWatchlistAndTransition(api, 'wl-2', 'wl-2', handlers);
 
+		expect(api.deleteWatchlist).toHaveBeenCalledExactlyOnceWith('wl-2');
 		expect(api.loadWatchlist).toHaveBeenCalledWith('wl-1');
 		expect(calls).toEqual(['deleting', 'deleted', 'activeLoading', 'activeLoaded']);
 	});
 
-	it('stops without issuing a composed-watchlist GET when the final watchlist is deleted', async () => {
-		const response = metadata({ activeWatchlistId: undefined, watchlists: [] });
-		const api = fakeApi({ deleteActiveWatchlist: vi.fn().mockResolvedValue(response) });
+	it('reports the active selection as changed when the server active differs from the client one', async () => {
+		const response = metadata({
+			activeWatchlistId: 'wl-b',
+			watchlists: [{ id: 'wl-b', name: 'B' }]
+		});
+		const api = fakeApi({
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
+			loadWatchlist: vi.fn().mockResolvedValue(view('wl-b'))
+		});
+		const onDeleted = vi.fn();
+		const { handlers } = deleteHandlers();
+
+		await deleteWatchlistAndTransition(api, 'wl-a', 'wl-a', { ...handlers, onDeleted });
+
+		expect(onDeleted).toHaveBeenCalledWith(response, true);
+		expect(api.loadWatchlist).toHaveBeenCalledWith('wl-b');
+	});
+
+	it('does not reload the composed watchlist when the active selection is unchanged', async () => {
+		const response = metadata({
+			activeWatchlistId: 'wl-b',
+			watchlists: [{ id: 'wl-b', name: 'B' }]
+		});
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockResolvedValue(response) });
+		const onDeleted = vi.fn();
 		const { calls, handlers } = deleteHandlers();
 
-		await deleteActiveWatchlistAndTransition(api, handlers);
+		await deleteWatchlistAndTransition(api, 'wl-a', 'wl-b', { ...handlers, onDeleted });
+
+		expect(onDeleted).toHaveBeenCalledWith(response, false);
+		expect(api.loadWatchlist).not.toHaveBeenCalled();
+		expect(calls).toEqual(['deleting']);
+	});
+
+	it('stops without issuing a composed-watchlist GET when the final watchlist is deleted', async () => {
+		const response = metadata({ activeWatchlistId: undefined, watchlists: [] });
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockResolvedValue(response) });
+		const { calls, handlers } = deleteHandlers();
+
+		await deleteWatchlistAndTransition(api, 'wl-1', 'wl-1', handlers);
 
 		expect(api.loadWatchlist).not.toHaveBeenCalled();
 		expect(calls).toEqual(['deleting', 'deleted', 'noneRemaining']);
@@ -416,13 +453,14 @@ describe('deleteActiveWatchlistAndTransition', () => {
 
 	it('reports a delete failure without changing metadata or issuing a GET', async () => {
 		const error = new WatchlistApiError('INTERNAL_ERROR', 'boom', 500);
-		const api = fakeApi({ deleteActiveWatchlist: vi.fn().mockRejectedValue(error) });
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockRejectedValue(error) });
 		const onDeleteFailed = vi.fn();
+		const onDeleted = vi.fn();
 
-		await deleteActiveWatchlistAndTransition(api, {
+		await deleteWatchlistAndTransition(api, 'wl-1', 'wl-1', {
 			onDeleting: () => {},
 			onDeleteFailed,
-			onDeleted: () => {},
+			onDeleted,
 			onNoWatchlistsRemaining: () => {},
 			onActiveWatchlistLoading: () => {},
 			onActiveWatchlistLoaded: () => {},
@@ -430,6 +468,7 @@ describe('deleteActiveWatchlistAndTransition', () => {
 		});
 
 		expect(onDeleteFailed).toHaveBeenCalledWith(error);
+		expect(onDeleted).not.toHaveBeenCalled();
 		expect(api.loadWatchlist).not.toHaveBeenCalled();
 	});
 
@@ -440,13 +479,13 @@ describe('deleteActiveWatchlistAndTransition', () => {
 			watchlists: [{ id: 'wl-1', name: 'Main' }]
 		});
 		const api = fakeApi({
-			deleteActiveWatchlist: vi.fn().mockResolvedValue(response),
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
 			loadWatchlist: vi.fn().mockRejectedValue(error)
 		});
 		const onDeleted = vi.fn();
 		const onActiveWatchlistError = vi.fn();
 
-		await deleteActiveWatchlistAndTransition(api, {
+		await deleteWatchlistAndTransition(api, 'wl-2', 'wl-2', {
 			onDeleting: () => {},
 			onDeleteFailed: () => {},
 			onDeleted,
@@ -456,7 +495,7 @@ describe('deleteActiveWatchlistAndTransition', () => {
 			onActiveWatchlistError
 		});
 
-		expect(onDeleted).toHaveBeenCalledWith(response);
+		expect(onDeleted).toHaveBeenCalledWith(response, true);
 		expect(onActiveWatchlistError).toHaveBeenCalledWith(error);
 	});
 });
@@ -811,5 +850,104 @@ describe('calculateInvestmentAllocationForActiveWatchlist', () => {
 		});
 
 		expect(onCalculationFailed).toHaveBeenCalledWith(error);
+	});
+});
+
+describe('clearTargetPriceForActiveStock (TASK-068)', () => {
+	function activeViewWithStocks(): WatchlistView {
+		return {
+			id: 'wl-1',
+			name: 'Main',
+			warnings: [],
+			stocks: [
+				{ symbol: 'AAPL', price: 198, targetPrice: 180, distanceToTarget: 0.1, dividendYield: 0 },
+				{ symbol: 'SAP.DE', targetPrice: 150, distanceToTarget: 0, dividendYield: 0.03 }
+			]
+		};
+	}
+
+	it("makes only the confirmed symbol's price and distance unavailable, preserving order and other fields", async () => {
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockResolvedValue({ symbol: 'AAPL', warnings: [] })
+		});
+		const activeView = activeViewWithStocks();
+		const calls: string[] = [];
+		let updatedView: WatchlistView | undefined;
+
+		await clearTargetPriceForActiveStock(api, activeView, 'AAPL', {
+			onClearing: () => calls.push('clearing'),
+			onClearFailed: () => calls.push('clearFailed'),
+			onCleared: (view) => {
+				calls.push('cleared');
+				updatedView = view;
+			}
+		});
+
+		expect(api.clearTargetPrice).toHaveBeenCalledWith('AAPL');
+		expect(calls).toEqual(['clearing', 'cleared']);
+		expect(updatedView?.stocks.map((stock) => stock.symbol)).toEqual(['AAPL', 'SAP.DE']);
+		expect(updatedView?.stocks[0]).toEqual({
+			symbol: 'AAPL',
+			price: 198,
+			targetPrice: undefined,
+			distanceToTarget: undefined,
+			dividendYield: 0
+		});
+		// A real zero distance on another row stays a number.
+		expect(updatedView?.stocks[1]).toEqual(activeView.stocks[1]);
+		expect(updatedView?.stocks[1].distanceToTarget).toBe(0);
+		expect(api.loadWatchlist).not.toHaveBeenCalled();
+		expect(api.setTargetPrice).not.toHaveBeenCalled();
+	});
+
+	it('updates no row when the confirmed symbol differs from every row', async () => {
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockResolvedValue({ symbol: 'MSFT', warnings: [] })
+		});
+		const activeView = activeViewWithStocks();
+		let updatedView: WatchlistView | undefined;
+
+		await clearTargetPriceForActiveStock(api, activeView, 'MSFT', {
+			onClearing: () => {},
+			onClearFailed: () => {},
+			onCleared: (view) => {
+				updatedView = view;
+			}
+		});
+
+		expect(updatedView?.stocks).toEqual(activeView.stocks);
+	});
+
+	it('reports a failure and leaves the active view untouched', async () => {
+		const error = new WatchlistApiError('PERSISTENCE_ERROR', 'not saved', 500);
+		const api = fakeApi({ clearTargetPrice: vi.fn().mockRejectedValue(error) });
+		const activeView = activeViewWithStocks();
+		const onClearFailed = vi.fn();
+
+		await clearTargetPriceForActiveStock(api, activeView, 'AAPL', {
+			onClearing: () => {},
+			onClearFailed,
+			onCleared: () => {
+				throw new Error('should not be called');
+			}
+		});
+
+		expect(onClearFailed).toHaveBeenCalledWith(error);
+		expect(activeView).toEqual(activeViewWithStocks());
+	});
+
+	it('maps a non-API error to an UNKNOWN_ERROR WatchlistApiError', async () => {
+		const api = fakeApi({ clearTargetPrice: vi.fn().mockRejectedValue(new TypeError('boom')) });
+		const onClearFailed = vi.fn();
+
+		await clearTargetPriceForActiveStock(api, activeViewWithStocks(), 'AAPL', {
+			onClearing: () => {},
+			onClearFailed,
+			onCleared: () => {}
+		});
+
+		expect(onClearFailed).toHaveBeenCalledWith(
+			expect.objectContaining({ name: 'WatchlistApiError', code: 'UNKNOWN_ERROR' })
+		);
 	});
 });

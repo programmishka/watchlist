@@ -49,7 +49,7 @@ export const UNKNOWN_STOCK: WatchlistStock = {
 	marketCapBillionsUsd: undefined,
 	targetPrice: 100,
 	distanceToTarget: undefined,
-	dividendYield: 0
+	dividendYield: undefined
 };
 
 /**
@@ -65,7 +65,7 @@ export const MISSING_PRICE_STOCK: WatchlistStock = {
 	marketCapBillionsUsd: undefined,
 	targetPrice: 1,
 	distanceToTarget: undefined,
-	dividendYield: 0
+	dividendYield: undefined
 };
 
 /** Current price exactly equals Target Price: a real calculated distance of 0 (TASK-031). */
@@ -112,4 +112,16 @@ export const FRACTIONAL_EQUAL_PRICE_TARGET_STOCK: WatchlistStock = {
 	distanceToTarget: 0,
 	dividendYield: 0.01,
 	marketCapBillionsUsd: 42.5
+};
+
+/** Confirmed zero dividend yield (TASK-060): a numeric 0, distinct from an unavailable yield. */
+export const ZERO_YIELD_STOCK: WatchlistStock = {
+	symbol: 'ZEROYLD',
+	name: 'Zero Yield Corp',
+	price: 50,
+	currency: 'USD',
+	targetPrice: 60,
+	distanceToTarget: 50 / 60 - 1,
+	dividendYield: 0,
+	marketCapBillionsUsd: 5
 };

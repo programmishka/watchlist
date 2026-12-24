@@ -94,16 +94,38 @@ describe('toWatchlistViewResponse', () => {
 			id: 'wl-1',
 			name: 'Main',
 			warnings: [],
-			stocks: [{ symbol: 'UNKNOWN', distanceToTarget: 0, dividendYield: 0 }]
+			stocks: [{ symbol: 'UNKNOWN', distanceToTarget: 0 }]
 		};
 
 		const serialized = JSON.parse(JSON.stringify(toWatchlistViewResponse(view)));
 
 		expect(serialized.stocks[0]).toEqual({
 			symbol: 'UNKNOWN',
-			distanceToTarget: 0,
-			dividendYield: 0
+			distanceToTarget: 0
 		});
+		expect('dividendYield' in serialized.stocks[0]).toBe(false);
+	});
+
+	it('omits an unavailable dividend yield but keeps a confirmed zero as a number (TASK-060)', () => {
+		const view: WatchlistView = {
+			id: 'wl-1',
+			name: 'Main',
+			warnings: [],
+			stocks: [
+				{ symbol: 'NODIV', dividendYield: undefined },
+				{ symbol: 'ZERO', dividendYield: 0 },
+				{ symbol: 'PAYER', dividendYield: 0.05 }
+			]
+		};
+
+		const serialized = JSON.parse(JSON.stringify(toWatchlistViewResponse(view)));
+
+		expect(serialized.stocks).toEqual([
+			{ symbol: 'NODIV' },
+			{ symbol: 'ZERO', dividendYield: 0 },
+			{ symbol: 'PAYER', dividendYield: 0.05 }
+		]);
+		expect('dividendYield' in serialized.stocks[0]).toBe(false);
 	});
 
 	it('never serializes distanceToTarget as 0 for an unavailable distance (TASK-031 §30)', () => {
@@ -111,13 +133,30 @@ describe('toWatchlistViewResponse', () => {
 			id: 'wl-1',
 			name: 'Main',
 			warnings: [],
-			stocks: [{ symbol: 'XYZ', targetPrice: 1, distanceToTarget: undefined, dividendYield: 0 }]
+			stocks: [{ symbol: 'XYZ', targetPrice: 1, distanceToTarget: undefined }]
 		};
 
 		const serialized = JSON.parse(JSON.stringify(toWatchlistViewResponse(view)));
 
-		expect(serialized.stocks[0]).toEqual({ symbol: 'XYZ', targetPrice: 1, dividendYield: 0 });
+		expect(serialized.stocks[0]).toEqual({ symbol: 'XYZ', targetPrice: 1 });
 		expect('distanceToTarget' in serialized.stocks[0]).toBe(false);
+	});
+
+	it('maps the market-data-incomplete warning to the existing MARKET_DATA_UNAVAILABLE code (TASK-074)', () => {
+		const view: WatchlistView = {
+			id: 'wl-1',
+			name: 'Main',
+			warnings: ['market-data-incomplete', 'fx-provider-unavailable'],
+			stocks: []
+		};
+
+		expect(toWatchlistViewResponse(view).warnings).toEqual([
+			{
+				code: 'MARKET_DATA_UNAVAILABLE',
+				message: 'Current market data is temporarily unavailable.'
+			},
+			{ code: 'FX_PROVIDER_UNAVAILABLE', message: 'Currency conversion is currently unavailable.' }
+		]);
 	});
 
 	it('maps the fx-provider-unavailable warning to a stable API code', () => {

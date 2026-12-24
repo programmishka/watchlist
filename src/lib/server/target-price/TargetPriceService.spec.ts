@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_TARGET_PRICE } from '../../shared/targetPrice';
+import { CloudflareKvTargetPriceRepository } from '../persistence/CloudflareKvTargetPriceRepository';
+import type { KvNamespaceLike } from '../persistence/KvNamespaceLike';
+import { PersistenceError } from '../persistence/PersistenceError';
 import type { TargetPriceRepository, TargetPrices } from '../persistence/TargetPriceRepository';
-import { TargetPriceService } from './TargetPriceService';
-import { InvalidSymbolError, InvalidTargetPriceError } from './TargetPriceServiceErrors';
+import { MAX_TARGET_PRICES_PER_USER, TargetPriceService } from './TargetPriceService';
+import {
+	InvalidSymbolError,
+	InvalidTargetPriceError,
+	TargetPriceLimitReachedError
+} from './TargetPriceServiceErrors';
 
 class FakeTargetPriceRepository implements TargetPriceRepository {
 	private readonly store = new Map<string, TargetPrices>();
@@ -344,5 +351,391 @@ describe('TargetPriceService user isolation', () => {
 
 		expect(await service.getTargetPrice('user-1', 'AAPL')).toBe(210);
 		expect(await service.getTargetPrice('user-2', 'AAPL')).toBe(250);
+	});
+});
+
+/** `count` distinct canonical stored symbols (`S1` … `S<count>`), each with a Target Price. */
+function storedTargetPrices(count: number): TargetPrices {
+	const targetPrices: TargetPrices = {};
+	for (let index = 1; index <= count; index++) {
+		targetPrices[`S${index}`] = index;
+	}
+	return targetPrices;
+}
+
+describe('TargetPriceService retained Target Price capacity (TASK-061)', () => {
+	it('uses the production limit of 5,000 retained entries per user', () => {
+		expect(MAX_TARGET_PRICES_PER_USER).toBe(5_000);
+	});
+
+	it('creates a new entry below the limit, reaching exactly the limit', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER - 1));
+		const service = new TargetPriceService(repository);
+
+		const result = await service.setTargetPrice('user-1', 'AAPL', 200);
+
+		expect(Object.keys(result)).toHaveLength(MAX_TARGET_PRICES_PER_USER);
+		expect(result.AAPL).toBe(200);
+		expect(repository.saveCalls).toHaveLength(1);
+	});
+
+	it('rejects the next new entry after the limit was reached, without a second write', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER - 1));
+		const service = new TargetPriceService(repository);
+
+		await service.setTargetPrice('user-1', 'AAPL', 200);
+		await expect(service.setTargetPrice('user-1', 'MSFT', 400)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+
+		expect(repository.saveCalls).toHaveLength(1);
+		expect(await service.getTargetPrice('user-1', 'MSFT')).toBeUndefined();
+	});
+
+	it('rejects a new entry at exactly the limit without any write and leaves the document unchanged', async () => {
+		const repository = new FakeTargetPriceRepository();
+		const stored = storedTargetPrices(MAX_TARGET_PRICES_PER_USER);
+		repository.seed('user-1', stored);
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+
+		expect(repository.saveCalls).toHaveLength(0);
+		expect(await service.loadTargetPrices('user-1')).toEqual(storedTargetPrices(5_000));
+	});
+
+	it('rejects a new entry for a legacy over-limit document without truncating it', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER + 3));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+
+		expect(repository.saveCalls).toHaveLength(0);
+		expect(Object.keys(await service.loadTargetPrices('user-1'))).toHaveLength(5_003);
+	});
+
+	it.each([
+		['exactly at', MAX_TARGET_PRICES_PER_USER],
+		['above', MAX_TARGET_PRICES_PER_USER + 3]
+	])('updates an existing entry %s the limit, preserving every other entry', async (_, count) => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(count));
+		const service = new TargetPriceService(repository);
+
+		const result = await service.setTargetPrice('user-1', 's1', 123.456);
+
+		expect(result.S1).toBe(123.456);
+		expect(Object.keys(result)).toHaveLength(count);
+		expect(result).toEqual({ ...storedTargetPrices(count), S1: 123.456 });
+		expect(repository.saveCalls).toHaveLength(1);
+	});
+
+	it('allows setting the same value again for an existing entry at the limit', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		const result = await service.setTargetPrice('user-1', 'S7', 7);
+
+		expect(result.S7).toBe(7);
+		expect(repository.saveCalls).toHaveLength(1);
+	});
+
+	it('a zero or negative value stays an invalid input at the limit and is never treated as clearing', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'S1', 0)).rejects.toThrow(
+			InvalidTargetPriceError
+		);
+		await expect(service.setTargetPrice('user-1', 'S1', -1)).rejects.toThrow(
+			InvalidTargetPriceError
+		);
+		expect(repository.saveCalls).toHaveLength(0);
+		expect((await service.loadTargetPrices('user-1')).S1).toBe(1);
+	});
+
+	it('keeps input validation ahead of the capacity check, before any repository access', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'SAP..DE', 200)).rejects.toThrow(
+			InvalidSymbolError
+		);
+		await expect(service.setTargetPrice('user-1', 'NEW', Number.NaN)).rejects.toThrow(
+			InvalidTargetPriceError
+		);
+		expect(repository.getCalls).toBe(0);
+		expect(repository.saveCalls).toHaveLength(0);
+	});
+
+	it('counts stored entries, including legacy non-canonical keys, without changing symbol identity', async () => {
+		// A legacy lowercase key is a separate stored entry; the canonical `AAPL`
+		// is a new entry and does not update or replace it.
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', {
+			...storedTargetPrices(MAX_TARGET_PRICES_PER_USER - 1),
+			aapl: 150
+		});
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+		expect(repository.saveCalls).toHaveLength(0);
+		expect((await service.loadTargetPrices('user-1')).aapl).toBe(150);
+	});
+
+	it('applies the limit per authenticated user', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+		expect(await service.setTargetPrice('user-2', 'AAPL', 250)).toEqual({ AAPL: 250 });
+		expect(Object.keys(await service.loadTargetPrices('user-1'))).toHaveLength(5_000);
+	});
+});
+
+describe('TargetPriceService.clearTargetPrice (TASK-068)', () => {
+	it('removes only the requested entry and preserves every other entry', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', { AAPL: 200, 'SAP.DE': 220, MSFT: 410.5 });
+		const service = new TargetPriceService(repository);
+
+		const result = await service.clearTargetPrice('user-1', 'SAP.DE');
+
+		expect(result).toEqual({ AAPL: 200, MSFT: 410.5 });
+		expect(Object.hasOwn(result, 'SAP.DE')).toBe(false);
+		expect(repository.saveCalls).toEqual([
+			{ userId: 'user-1', targetPrices: { AAPL: 200, MSFT: 410.5 } }
+		]);
+		expect(await service.getTargetPrice('user-1', 'SAP.DE')).toBeUndefined();
+	});
+
+	it('canonicalizes the symbol (trim, uppercase) before removing', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', { AAPL: 200, MSFT: 400 });
+		const service = new TargetPriceService(repository);
+
+		expect(await service.clearTargetPrice('user-1', '  aapl ')).toEqual({ MSFT: 400 });
+	});
+
+	it('is an idempotent success without a write when no entry exists', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', { MSFT: 400 });
+		const service = new TargetPriceService(repository);
+
+		expect(await service.clearTargetPrice('user-1', 'AAPL')).toEqual({ MSFT: 400 });
+		expect(await service.clearTargetPrice('user-2', 'AAPL')).toEqual({});
+		expect(repository.saveCalls).toHaveLength(0);
+	});
+
+	it('clears the same symbol twice with exactly one write', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', { AAPL: 200 });
+		const service = new TargetPriceService(repository);
+
+		await service.clearTargetPrice('user-1', 'AAPL');
+		await service.clearTargetPrice('user-1', 'AAPL');
+
+		expect(repository.saveCalls).toEqual([{ userId: 'user-1', targetPrices: {} }]);
+	});
+
+	it.each([
+		['empty', ''],
+		['whitespace-only', '   '],
+		['syntactically invalid', 'SAP..DE'],
+		['over-length', 'A'.repeat(21)]
+	])('rejects an %s symbol before repository access', async (_label, symbol) => {
+		const repository = new FakeTargetPriceRepository();
+		const service = new TargetPriceService(repository);
+
+		await expect(service.clearTargetPrice('user-1', symbol)).rejects.toThrow(InvalidSymbolError);
+		expect(repository.getCalls).toBe(0);
+		expect(repository.saveCalls).toHaveLength(0);
+	});
+
+	it('does not address a legacy non-canonical key (the symbol policy is unchanged)', async () => {
+		// `aapl` canonicalizes to `AAPL`; the stored lowercase key stays untouched.
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', { aapl: 150 });
+		const service = new TargetPriceService(repository);
+
+		expect(await service.clearTargetPrice('user-1', 'aapl')).toEqual({ aapl: 150 });
+		expect(repository.saveCalls).toHaveLength(0);
+	});
+
+	it('keeps users isolated', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', { AAPL: 200 });
+		repository.seed('user-2', { AAPL: 250 });
+		const service = new TargetPriceService(repository);
+
+		await service.clearTargetPrice('user-1', 'AAPL');
+
+		expect(await service.getTargetPrice('user-1', 'AAPL')).toBeUndefined();
+		expect(await service.getTargetPrice('user-2', 'AAPL')).toBe(250);
+	});
+
+	it('propagates a repository read or write failure rather than reporting success', async () => {
+		const failingRead = new TargetPriceService({
+			get: async () => {
+				throw new Error('simulated KV read failure');
+			},
+			save: async () => {}
+		});
+		const failingWrite = new TargetPriceService({
+			get: async () => ({ AAPL: 200 }),
+			save: async () => {
+				throw new Error('simulated KV write failure');
+			}
+		});
+
+		await expect(failingRead.clearTargetPrice('user-1', 'AAPL')).rejects.toThrow(
+			'simulated KV read failure'
+		);
+		await expect(failingWrite.clearTargetPrice('user-1', 'AAPL')).rejects.toThrow(
+			'simulated KV write failure'
+		);
+	});
+
+	it('releases one slot at the limit, so a following new entry is admitted', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER));
+		const service = new TargetPriceService(repository);
+
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+		const cleared = await service.clearTargetPrice('user-1', 'S1');
+		expect(Object.keys(cleared)).toHaveLength(MAX_TARGET_PRICES_PER_USER - 1);
+
+		const result = await service.setTargetPrice('user-1', 'AAPL', 200);
+
+		expect(Object.keys(result)).toHaveLength(MAX_TARGET_PRICES_PER_USER);
+		expect(result.AAPL).toBe(200);
+		expect(result.S1).toBeUndefined();
+		await expect(service.setTargetPrice('user-1', 'MSFT', 400)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+	});
+
+	it('clears entries of a legacy over-limit document; a new entry is admitted only below the limit', async () => {
+		const repository = new FakeTargetPriceRepository();
+		repository.seed('user-1', storedTargetPrices(MAX_TARGET_PRICES_PER_USER + 1));
+		const service = new TargetPriceService(repository);
+
+		expect(Object.keys(await service.clearTargetPrice('user-1', 'S1'))).toHaveLength(
+			MAX_TARGET_PRICES_PER_USER
+		);
+		await expect(service.setTargetPrice('user-1', 'AAPL', 200)).rejects.toThrow(
+			TargetPriceLimitReachedError
+		);
+
+		await service.clearTargetPrice('user-1', 'S2');
+		const result = await service.setTargetPrice('user-1', 'AAPL', 200);
+
+		expect(Object.keys(result)).toHaveLength(MAX_TARGET_PRICES_PER_USER);
+	});
+});
+
+describe('TargetPriceService.clearTargetPrice through the KV repository (TASK-068)', () => {
+	class CountingKv implements KvNamespaceLike {
+		readonly store = new Map<string, string>();
+		puts = 0;
+		failNextPut = false;
+
+		async get(key: string): Promise<string | null> {
+			return this.store.get(key) ?? null;
+		}
+
+		async put(key: string, value: string): Promise<void> {
+			if (this.failNextPut) {
+				this.failNextPut = false;
+				throw new Error('simulated KV write failure');
+			}
+			this.puts++;
+			this.store.set(key, value);
+		}
+	}
+
+	function seeded(documents: Record<string, TargetPrices>): CountingKv {
+		const kv = new CountingKv();
+		for (const [userId, targetPrices] of Object.entries(documents)) {
+			kv.store.set(`user:${userId}:target-prices`, JSON.stringify(targetPrices));
+		}
+		return kv;
+	}
+
+	it('writes the same key without the cleared symbol and leaves other users untouched', async () => {
+		const kv = seeded({ 'user-1': { AAPL: 200, 'SAP.DE': 220 }, 'user-2': { AAPL: 250 } });
+		const service = new TargetPriceService(new CloudflareKvTargetPriceRepository(kv));
+
+		await service.clearTargetPrice('user-1', 'AAPL');
+
+		expect(kv.store.get('user:user-1:target-prices')).toBe('{"SAP.DE":220}');
+		expect(kv.store.get('user:user-2:target-prices')).toBe('{"AAPL":250}');
+		expect([...kv.store.keys()]).toEqual([
+			'user:user-1:target-prices',
+			'user:user-2:target-prices'
+		]);
+	});
+
+	it('stores an empty document as {} after clearing the last entry, which reads back as empty', async () => {
+		const kv = seeded({ 'user-1': { AAPL: 200 } });
+		const repository = new CloudflareKvTargetPriceRepository(kv);
+		const service = new TargetPriceService(repository);
+
+		await service.clearTargetPrice('user-1', 'AAPL');
+
+		expect(kv.store.get('user:user-1:target-prices')).toBe('{}');
+		expect(await repository.get('user-1')).toEqual({});
+	});
+
+	it('makes no KV write for an absent entry, including when no document exists', async () => {
+		const kv = seeded({ 'user-1': { MSFT: 400 } });
+		const service = new TargetPriceService(new CloudflareKvTargetPriceRepository(kv));
+
+		await service.clearTargetPrice('user-1', 'AAPL');
+		await service.clearTargetPrice('user-2', 'AAPL');
+
+		expect(kv.puts).toBe(0);
+		expect(kv.store.has('user:user-2:target-prices')).toBe(false);
+	});
+
+	it('reports a KV write failure as PersistenceError and keeps the stored entry', async () => {
+		const kv = seeded({ 'user-1': { AAPL: 200 } });
+		kv.failNextPut = true;
+		const service = new TargetPriceService(new CloudflareKvTargetPriceRepository(kv));
+
+		await expect(service.clearTargetPrice('user-1', 'AAPL')).rejects.toThrow(PersistenceError);
+		expect(kv.store.get('user:user-1:target-prices')).toBe('{"AAPL":200}');
+	});
+
+	it('reads and clears a legacy over-limit document, preserving every other entry', async () => {
+		const legacy = storedTargetPrices(MAX_TARGET_PRICES_PER_USER + 3);
+		const kv = seeded({ 'user-1': legacy });
+		const repository = new CloudflareKvTargetPriceRepository(kv);
+		const service = new TargetPriceService(repository);
+
+		await service.clearTargetPrice('user-1', 'S5003');
+
+		const stored = await repository.get('user-1');
+		expect(Object.keys(stored)).toHaveLength(MAX_TARGET_PRICES_PER_USER + 2);
+		const expected = { ...legacy };
+		delete expected.S5003;
+		expect(stored).toEqual(expected);
 	});
 });

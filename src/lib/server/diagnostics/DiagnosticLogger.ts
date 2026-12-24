@@ -6,9 +6,12 @@
 export type DiagnosticEventName =
 	| 'market_data_incomplete'
 	| 'market_data_provider_failure'
+	| 'market_data_request_skipped'
 	| 'market_cap_conversion_unavailable'
 	| 'fx_provider_failure'
-	| 'market_data_composition_anomaly';
+	| 'market_data_composition_anomaly'
+	| 'research_persistence_failure'
+	| 'research_application_anomaly';
 
 /**
  * Structured diagnostic context. Deliberately excludes anything that could
@@ -27,6 +30,8 @@ export interface DiagnosticContext {
 	toCurrency?: string;
 	currencies?: string[];
 	reason?: string;
+	/** Number of symbols a batch request or a skipped request covered (TASK-074); never the symbols themselves. */
+	symbolCount?: number;
 	errorCategory?: string;
 	errorMessage?: string;
 }

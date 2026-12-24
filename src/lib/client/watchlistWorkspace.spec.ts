@@ -39,10 +39,11 @@ function fakeApi(overrides?: Partial<WatchlistShellApi>): WatchlistShellApi {
 		selectActiveWatchlist: vi.fn(),
 		loadWatchlist: vi.fn(),
 		createWatchlist: vi.fn(),
-		deleteActiveWatchlist: vi.fn(),
+		deleteWatchlist: vi.fn(),
 		addStock: vi.fn(),
 		removeStock: vi.fn(),
 		setTargetPrice: vi.fn(),
+		clearTargetPrice: vi.fn(),
 		calculateInvestmentAllocation: vi.fn(),
 		...overrides
 	};
@@ -213,13 +214,54 @@ describe('createWatchlist', () => {
 });
 
 describe('deleteWatchlist', () => {
+	function deferred<T>() {
+		let resolve!: (value: T) => void;
+		const promise = new Promise<T>((r) => (resolve = r));
+		return { promise, resolve };
+	}
+
+	function setupActive(workspace: WatchlistWorkspace, activeId = 'wl-1') {
+		workspace.watchlists = metadata().watchlists;
+		workspace.activeWatchlistId = activeId;
+		workspace.activeView = view(activeId);
+		workspace.activeViewStatus = 'loaded';
+	}
+
 	it('does nothing when there are no watchlists', async () => {
 		const api = fakeApi();
 		const workspace = new WatchlistWorkspace(api);
 
-		await workspace.deleteWatchlist();
+		await workspace.deleteWatchlist('wl-1');
 
-		expect(api.deleteActiveWatchlist).not.toHaveBeenCalled();
+		expect(api.deleteWatchlist).not.toHaveBeenCalled();
+	});
+
+	it('does nothing while another workflow is busy', async () => {
+		const api = fakeApi();
+		const workspace = new WatchlistWorkspace(api);
+		setupActive(workspace);
+		workspace.createStatus = 'creating';
+
+		await workspace.deleteWatchlist('wl-1');
+
+		expect(api.deleteWatchlist).not.toHaveBeenCalled();
+	});
+
+	it('sends exactly the passed ID, never a re-read active ID', async () => {
+		const response = metadata({
+			activeWatchlistId: 'wl-2',
+			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
+		});
+		const api = fakeApi({
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
+			loadWatchlist: vi.fn().mockResolvedValue(view('wl-2'))
+		});
+		const workspace = new WatchlistWorkspace(api);
+		setupActive(workspace, 'wl-2'); // client active is wl-2; the confirmed target is wl-1
+
+		await workspace.deleteWatchlist('wl-1');
+
+		expect(api.deleteWatchlist).toHaveBeenCalledExactlyOnceWith('wl-1');
 	});
 
 	it('on success: activates the replacement watchlist and applies the transition reset', async () => {
@@ -228,51 +270,136 @@ describe('deleteWatchlist', () => {
 			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
 		});
 		const api = fakeApi({
-			deleteActiveWatchlist: vi.fn().mockResolvedValue(response),
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
 			loadWatchlist: vi.fn().mockResolvedValue(view('wl-2'))
 		});
 		const workspace = new WatchlistWorkspace(api);
-		workspace.watchlists = metadata().watchlists;
+		setupActive(workspace);
 		workspace.companyNameFilter = 'existing';
 		workspace.sort = { column: 'price', direction: 'desc' };
 		workspace.investmentAllocation = allocation();
 
-		await workspace.deleteWatchlist();
+		await workspace.deleteWatchlist('wl-1');
 
 		expect(workspace.activeWatchlistId).toBe('wl-2');
+		expect(workspace.activeView).toEqual(view('wl-2'));
 		expect(workspace.companyNameFilter).toBe('');
 		expect(workspace.sort).toEqual(DEFAULT_WATCHLIST_SORT);
 		expect(workspace.investmentAllocation).toBeUndefined();
 	});
 
+	it('stale tab: follows the server active watchlist when the deleted one was not active there', async () => {
+		// Client shows wl-1 and confirmed deleting it; the server's active one is wl-2.
+		const response = metadata({
+			activeWatchlistId: 'wl-2',
+			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
+		});
+		const api = fakeApi({
+			deleteWatchlist: vi.fn().mockResolvedValue(response),
+			loadWatchlist: vi.fn().mockResolvedValue(view('wl-2'))
+		});
+		const workspace = new WatchlistWorkspace(api);
+		setupActive(workspace);
+
+		await workspace.deleteWatchlist('wl-1');
+
+		expect(api.deleteWatchlist).toHaveBeenCalledExactlyOnceWith('wl-1');
+		expect(workspace.watchlists).toEqual(response.watchlists);
+		expect(workspace.activeWatchlistId).toBe('wl-2');
+		expect(api.loadWatchlist).toHaveBeenCalledExactlyOnceWith('wl-2');
+	});
+
+	it('keeps view, filter, sort and allocation when the active watchlist is unchanged', async () => {
+		const response = metadata({
+			activeWatchlistId: 'wl-1',
+			watchlists: [{ id: 'wl-1', name: 'Main' }]
+		});
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockResolvedValue(response) });
+		const workspace = new WatchlistWorkspace(api);
+		setupActive(workspace);
+		const priorView = workspace.activeView;
+		workspace.companyNameFilter = 'existing';
+		workspace.sort = { column: 'price', direction: 'desc' };
+		workspace.investmentAllocation = allocation();
+		const priorAllocation = workspace.investmentAllocation;
+
+		await workspace.deleteWatchlist('wl-2');
+
+		expect(workspace.watchlists).toEqual(response.watchlists);
+		expect(workspace.activeWatchlistId).toBe('wl-1');
+		expect(workspace.activeView).toBe(priorView);
+		expect(workspace.activeViewStatus).toBe('loaded');
+		expect(workspace.companyNameFilter).toBe('existing');
+		expect(workspace.sort).toEqual({ column: 'price', direction: 'desc' });
+		expect(workspace.investmentAllocation).toBe(priorAllocation);
+		expect(workspace.deleteStatus).toBe('idle');
+		expect(api.loadWatchlist).not.toHaveBeenCalled();
+	});
+
 	it('on success with no watchlists remaining: clears the active view without an extra GET', async () => {
 		const response = metadata({ activeWatchlistId: undefined, watchlists: [] });
-		const api = fakeApi({ deleteActiveWatchlist: vi.fn().mockResolvedValue(response) });
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockResolvedValue(response) });
 		const workspace = new WatchlistWorkspace(api);
-		workspace.watchlists = metadata().watchlists;
+		setupActive(workspace);
 
-		await workspace.deleteWatchlist();
+		await workspace.deleteWatchlist('wl-1');
 
 		expect(workspace.watchlists).toEqual([]);
+		expect(workspace.activeWatchlistId).toBeUndefined();
 		expect(workspace.activeView).toBeUndefined();
 		expect(workspace.activeViewStatus).toBe('idle');
 		expect(api.loadWatchlist).not.toHaveBeenCalled();
 	});
 
+	it('ignores a duplicate submission while a deletion is in flight', async () => {
+		const pending = deferred<WatchlistsMetadataResponse>();
+		const api = fakeApi({
+			deleteWatchlist: vi.fn().mockReturnValue(pending.promise),
+			loadWatchlist: vi.fn().mockResolvedValue(view('wl-2'))
+		});
+		const workspace = new WatchlistWorkspace(api);
+		setupActive(workspace);
+
+		const first = workspace.deleteWatchlist('wl-1');
+		expect(workspace.deleteStatus).toBe('deleting');
+		await workspace.deleteWatchlist('wl-1');
+		expect(api.deleteWatchlist).toHaveBeenCalledTimes(1);
+
+		pending.resolve(
+			metadata({ activeWatchlistId: 'wl-2', watchlists: [{ id: 'wl-2', name: 'Dividend' }] })
+		);
+		await first;
+		expect(workspace.deleteStatus).toBe('idle');
+	});
+
 	it('on failure: preserves existing state and sets deleteError', async () => {
 		const error = new WatchlistApiError('INTERNAL_ERROR', 'boom', 500);
-		const api = fakeApi({ deleteActiveWatchlist: vi.fn().mockRejectedValue(error) });
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockRejectedValue(error) });
 		const workspace = new WatchlistWorkspace(api);
-		workspace.watchlists = metadata().watchlists;
-		workspace.activeWatchlistId = 'wl-1';
+		setupActive(workspace);
 		workspace.investmentAllocation = allocation();
 		const priorAllocation = workspace.investmentAllocation;
 
-		await workspace.deleteWatchlist();
+		await workspace.deleteWatchlist('wl-1');
 
 		expect(workspace.deleteError).toBe(error);
+		expect(workspace.deleteStatus).toBe('idle');
+		expect(workspace.watchlists).toEqual(metadata().watchlists);
 		expect(workspace.activeWatchlistId).toBe('wl-1');
 		expect(workspace.investmentAllocation).toBe(priorAllocation);
+	});
+
+	it('on a not-found rejection: reports the error and does not treat it as a deletion', async () => {
+		const error = new WatchlistApiError('WATCHLIST_NOT_FOUND', 'gone', 404);
+		const api = fakeApi({ deleteWatchlist: vi.fn().mockRejectedValue(error) });
+		const workspace = new WatchlistWorkspace(api);
+		setupActive(workspace);
+
+		await workspace.deleteWatchlist('wl-1');
+
+		expect(workspace.deleteError).toBe(error);
+		expect(workspace.watchlists).toEqual(metadata().watchlists);
+		expect(api.loadWatchlist).not.toHaveBeenCalled();
 	});
 });
 
@@ -454,6 +581,166 @@ describe('saveTargetPrice', () => {
 
 		expect(result).toEqual({ ok: false, message: 'bad price' });
 		expect(workspace.investmentAllocation).toBe(priorAllocation);
+	});
+});
+
+describe('clearTargetPrice (TASK-068)', () => {
+	function deferred<T>() {
+		let resolve!: (value: T) => void;
+		let reject!: (reason: unknown) => void;
+		const promise = new Promise<T>((res, rej) => {
+			resolve = res;
+			reject = rej;
+		});
+		return { promise, resolve, reject };
+	}
+
+	function loadedWorkspace(api: WatchlistShellApi): WatchlistWorkspace {
+		const workspace = new WatchlistWorkspace(api);
+		workspace.watchlists = metadata().watchlists;
+		workspace.activeWatchlistId = 'wl-1';
+		workspace.activeViewStatus = 'loaded';
+		workspace.activeView = view('wl-1', {
+			stocks: [
+				{ symbol: 'AAPL', price: 198, targetPrice: 180, distanceToTarget: 0.1 },
+				{ symbol: 'SAP.DE', price: 150, targetPrice: 150, distanceToTarget: 0 }
+			]
+		});
+		workspace.investmentAllocation = allocation();
+		return workspace;
+	}
+
+	it('returns a not-ok result when no watchlist is loaded, without calling the API', async () => {
+		const api = fakeApi();
+		const workspace = new WatchlistWorkspace(api);
+
+		expect(await workspace.clearTargetPrice('AAPL')).toEqual({
+			ok: false,
+			message: 'No active watchlist is loaded.'
+		});
+		expect(api.clearTargetPrice).not.toHaveBeenCalled();
+	});
+
+	it('on success: applies the authoritative result, keeps filter/sort and invalidates the allocation', async () => {
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockResolvedValue({ symbol: 'AAPL', warnings: [] })
+		});
+		const workspace = loadedWorkspace(api);
+		workspace.companyNameFilter = 'a';
+		workspace.sort = { column: 'distanceToTarget', direction: 'desc' };
+
+		const result = await workspace.clearTargetPrice('AAPL');
+
+		expect(result).toEqual({ ok: true });
+		expect(api.clearTargetPrice).toHaveBeenCalledTimes(1);
+		expect(api.setTargetPrice).not.toHaveBeenCalled();
+		expect(workspace.activeView?.stocks[0].targetPrice).toBeUndefined();
+		expect(workspace.activeView?.stocks[0].distanceToTarget).toBeUndefined();
+		expect(workspace.activeView?.stocks[1]).toMatchObject({
+			targetPrice: 150,
+			distanceToTarget: 0
+		});
+		expect(workspace.investmentAllocation).toBeUndefined();
+		expect(workspace.targetPriceMutationBusy).toBe(false);
+		expect(workspace.companyNameFilter).toBe('a');
+		expect(workspace.sort).toEqual({ column: 'distanceToTarget', direction: 'desc' });
+	});
+
+	it('on failure: keeps the committed view and the allocation, and returns the server message', async () => {
+		const error = new WatchlistApiError('PERSISTENCE_ERROR', 'The data could not be saved.', 500);
+		const api = fakeApi({ clearTargetPrice: vi.fn().mockRejectedValue(error) });
+		const workspace = loadedWorkspace(api);
+		const priorView = workspace.activeView;
+		const priorAllocation = workspace.investmentAllocation;
+
+		const result = await workspace.clearTargetPrice('AAPL');
+
+		expect(result).toEqual({ ok: false, message: 'The data could not be saved.' });
+		expect(workspace.activeView).toBe(priorView);
+		expect(workspace.activeView?.stocks[0].targetPrice).toBe(180);
+		expect(workspace.investmentAllocation).toBe(priorAllocation);
+		expect(workspace.targetPriceMutationBusy).toBe(false);
+	});
+
+	it('a retry after a failure issues a new request and then succeeds', async () => {
+		const clearTargetPrice = vi
+			.fn()
+			.mockRejectedValueOnce(new WatchlistApiError('NETWORK_ERROR', 'offline', 0))
+			.mockResolvedValueOnce({ symbol: 'AAPL', warnings: [] });
+		const workspace = loadedWorkspace(fakeApi({ clearTargetPrice }));
+
+		expect((await workspace.clearTargetPrice('AAPL')).ok).toBe(false);
+		expect(await workspace.clearTargetPrice('AAPL')).toEqual({ ok: true });
+
+		expect(clearTargetPrice).toHaveBeenCalledTimes(2);
+		expect(workspace.activeView?.stocks[0].targetPrice).toBeUndefined();
+	});
+
+	it('is busy while pending and blocks Watchlist transitions and other mutations until settled', async () => {
+		const pending = deferred<{ symbol: string; warnings: [] }>();
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockReturnValue(pending.promise),
+			selectActiveWatchlist: vi.fn().mockResolvedValue(metadata({ activeWatchlistId: 'wl-2' })),
+			loadWatchlist: vi.fn().mockResolvedValue(view('wl-2'))
+		});
+		const workspace = loadedWorkspace(api);
+
+		const clearing = workspace.clearTargetPrice('AAPL');
+		expect(workspace.targetPriceMutationBusy).toBe(true);
+		expect(workspace.managementBusy).toBe(true);
+
+		await workspace.selectWatchlist('wl-2');
+		await workspace.removeStock('AAPL');
+		await workspace.calculateAllocation('1000');
+		expect(api.selectActiveWatchlist).not.toHaveBeenCalled();
+		expect(api.removeStock).not.toHaveBeenCalled();
+		expect(api.calculateInvestmentAllocation).not.toHaveBeenCalled();
+
+		pending.resolve({ symbol: 'AAPL', warnings: [] });
+		expect(await clearing).toEqual({ ok: true });
+		expect(workspace.managementBusy).toBe(false);
+		expect(workspace.activeWatchlistId).toBe('wl-1');
+		expect(workspace.activeView?.id).toBe('wl-1');
+	});
+
+	it('a late response updates only the confirmed symbol of the view it was issued for', async () => {
+		const pending = deferred<{ symbol: string; warnings: [] }>();
+		const workspace = loadedWorkspace(
+			fakeApi({ clearTargetPrice: vi.fn().mockReturnValue(pending.promise) })
+		);
+
+		const clearing = workspace.clearTargetPrice('SAP.DE');
+		pending.resolve({ symbol: 'SAP.DE', warnings: [] });
+		await clearing;
+
+		expect(workspace.activeView?.id).toBe('wl-1');
+		expect(workspace.activeView?.stocks[0]).toMatchObject({
+			symbol: 'AAPL',
+			targetPrice: 180,
+			distanceToTarget: 0.1
+		});
+		expect(workspace.activeView?.stocks[1].targetPrice).toBeUndefined();
+		expect(workspace.activeView?.stocks[1].distanceToTarget).toBeUndefined();
+	});
+
+	it('is consistent across Watchlists: another Watchlist loaded later shows the server state, with no extra request', async () => {
+		// The Target Price belongs to user + symbol; the client never caches it per Watchlist.
+		const api = fakeApi({
+			clearTargetPrice: vi.fn().mockResolvedValue({ symbol: 'AAPL', warnings: [] }),
+			selectActiveWatchlist: vi.fn().mockResolvedValue(metadata({ activeWatchlistId: 'wl-2' })),
+			loadWatchlist: vi
+				.fn()
+				.mockResolvedValue(view('wl-2', { stocks: [{ symbol: 'AAPL', price: 198 }] }))
+		});
+		const workspace = loadedWorkspace(api);
+
+		await workspace.clearTargetPrice('AAPL');
+		await workspace.selectWatchlist('wl-2');
+
+		expect(api.loadWatchlist).toHaveBeenCalledWith('wl-2');
+		expect(workspace.activeView?.stocks[0].targetPrice).toBeUndefined();
+		expect(workspace.activeView?.stocks[0].distanceToTarget).toBeUndefined();
+		expect(api.clearTargetPrice).toHaveBeenCalledTimes(1);
 	});
 });
 

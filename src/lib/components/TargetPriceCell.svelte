@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { parseTargetPriceInput } from '$lib/client/targetPriceInput';
-	import { formatEditableNumber } from '$lib/client/format';
-	import { TARGET_PRICE_INPUT_MAX_LENGTH } from '$lib/shared/targetPrice';
+	import { parseTargetPriceInput } from '#lib/client/targetPriceInput.js';
+	import { formatEditableNumber } from '#lib/client/format.js';
+	import { TARGET_PRICE_INPUT_MAX_LENGTH } from '#lib/shared/targetPrice.js';
 
 	export type TargetPriceSaveResult =
 		{ ok: true; warningMessage?: string } | { ok: false; message: string };
@@ -11,9 +11,10 @@
 		targetPrice?: number;
 		busy?: boolean;
 		onSave: (symbol: string, targetPrice: number) => Promise<TargetPriceSaveResult>;
+		onClear: (symbol: string) => Promise<TargetPriceSaveResult>;
 	}
 
-	let { symbol, targetPrice, busy = false, onSave }: Props = $props();
+	let { symbol, targetPrice, busy = false, onSave, onClear }: Props = $props();
 
 	// Locale-aware editable formatting (TASK-046): the same decimal-separator
 	// policy as the display formatters, not a hardcoded separator, and never
@@ -37,7 +38,14 @@
 	});
 
 	let feedbackId = $derived(`target-price-feedback-${symbol}`);
+	let hintId = $derived(`target-price-hint-${symbol}`);
 	let feedback = $derived(errorMessage ?? warningMessage);
+	// The clearing instruction is only relevant while a value is committed.
+	let describedBy = $derived(
+		[feedback ? feedbackId : undefined, committedValue !== undefined ? hintId : undefined]
+			.filter((id) => id !== undefined)
+			.join(' ') || undefined
+	);
 
 	async function commit() {
 		if (saving) {
@@ -56,9 +64,17 @@
 
 		const parsed = parseTargetPriceInput(inputValue);
 		if (parsed === undefined) {
+			// Whitespace-only text counts as empty, as in `parseTargetPriceInput`.
 			const isEmpty = inputValue.trim().length === 0;
 			if (isEmpty && committedValue === undefined) {
 				// Started and remains empty: nothing was entered, so there is nothing to validate.
+				return;
+			}
+			if (isEmpty) {
+				// Emptying a committed value and committing it explicitly clears the
+				// Target Price (TASK-068). Invalid non-empty text, including zero,
+				// stays a validation error below and never clears.
+				await submit(() => onClear(symbol));
 				return;
 			}
 			errorMessage = 'Enter a target price greater than 0, e.g. 200 or 200,5.';
@@ -66,16 +82,23 @@
 			return;
 		}
 
-		errorMessage = undefined;
-		warningMessage = undefined;
-
 		if (parsed === committedValue) {
+			errorMessage = undefined;
+			warningMessage = undefined;
 			return;
 		}
 
+		await submit(() => onSave(symbol, parsed));
+	}
+
+	// One mutation at a time per cell: `saving` (checked at the top of `commit`)
+	// and the disabled input keep Enter followed by blur from sending twice.
+	async function submit(mutation: () => Promise<TargetPriceSaveResult>) {
+		errorMessage = undefined;
+		warningMessage = undefined;
 		saving = true;
 		try {
-			const result = await onSave(symbol, parsed);
+			const result = await mutation();
 			if (result.ok) {
 				warningMessage = result.warningMessage;
 			} else {
@@ -90,6 +113,11 @@
 		if (event.key === 'Enter') {
 			event.preventDefault();
 			(event.currentTarget as HTMLInputElement).blur();
+		} else if (event.key === 'Escape') {
+			// Discards the draft without a request; the next blur sees an unchanged value.
+			event.preventDefault();
+			inputValue = formatForInput(committedValue);
+			errorMessage = undefined;
 		}
 	}
 </script>
@@ -101,13 +129,18 @@
 	maxlength={TARGET_PRICE_INPUT_MAX_LENGTH}
 	aria-label={`Target price for ${symbol}`}
 	aria-invalid={errorMessage !== undefined}
-	aria-describedby={feedback ? feedbackId : undefined}
+	aria-describedby={describedBy}
 	aria-busy={saving}
 	disabled={busy || saving}
 	bind:value={inputValue}
 	onblur={commit}
 	onkeydown={handleKeydown}
 />
+{#if committedValue !== undefined}
+	<span id={hintId} class="sr-only"
+		>To clear the target price, delete the value and press Enter.</span
+	>
+{/if}
 {#if errorMessage}
 	<p id={feedbackId} class="target-price-feedback error" role="alert">{errorMessage}</p>
 {:else if warningMessage}

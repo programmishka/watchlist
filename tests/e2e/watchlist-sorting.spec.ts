@@ -1,8 +1,12 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './support/test';
+import { confirmWatchlistDeletion } from './support/confirmation';
+import type { Page } from '@playwright/test';
+import { waitForResearchSettled } from './support/researchRoutes';
+import { ZERO_YIELD_STOCK } from './fixtures/stocks';
 import {
 	mockAddStock,
 	mockCreateWatchlist,
-	mockDeleteActiveWatchlist,
+	mockDeleteWatchlist,
 	mockRemoveStock,
 	mockSelectActiveWatchlist,
 	mockSetTargetPrice,
@@ -71,7 +75,7 @@ const UNKNOWN: WatchlistStock = {
 	currency: undefined,
 	targetPrice: 100,
 	distanceToTarget: 0.05,
-	dividendYield: 0,
+	dividendYield: undefined,
 	marketCapBillionsUsd: undefined
 };
 
@@ -216,6 +220,36 @@ test.describe('Watchlist table sorting', () => {
 
 		await targetPriceButton.click();
 		expect(await symbolColumn(page)).toEqual(['GAW.L', 'MSFT', 'SAP.DE', 'UNKNOWN', 'AAPL']);
+	});
+
+	test('sorts Dividend Yield numerically with a confirmed zero first and unavailable last in both directions (TASK-060)', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [...API_ORDER, ZERO_YIELD_STOCK]);
+		await page.goto('/');
+
+		const yieldButton = sortButton(page, 'Dividend Yield');
+		await yieldButton.click();
+		await expect(columnHeader(page, 'Dividend Yield')).toHaveAttribute('aria-sort', 'ascending');
+		expect(await symbolColumn(page)).toEqual([
+			'ZEROYLD',
+			'AAPL',
+			'MSFT',
+			'SAP.DE',
+			'GAW.L',
+			'UNKNOWN'
+		]);
+
+		await yieldButton.click();
+		await expect(columnHeader(page, 'Dividend Yield')).toHaveAttribute('aria-sort', 'descending');
+		expect(await symbolColumn(page)).toEqual([
+			'GAW.L',
+			'SAP.DE',
+			'MSFT',
+			'AAPL',
+			'ZEROYLD',
+			'UNKNOWN'
+		]);
 	});
 
 	test('sorts Distance to Target numerically including negative, zero, and missing values', async ({
@@ -385,7 +419,7 @@ test.describe('Watchlist table sorting', () => {
 			stocks: [GAW_L, SAP_DE],
 			warnings: []
 		});
-		await mockDeleteActiveWatchlist(page, {
+		await mockDeleteWatchlist(page, 'wl-1', {
 			activeWatchlistId: 'wl-2',
 			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
 		});
@@ -394,8 +428,7 @@ test.describe('Watchlist table sorting', () => {
 		await sortButton(page, 'Price').click();
 		await expect(columnHeader(page, 'Price')).toHaveAttribute('aria-sort', 'ascending');
 
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(symbolColumnLocator(page)).toHaveText(['GAW.L', 'SAP.DE']);
 		await expect(columnHeader(page, 'Name')).toHaveAttribute('aria-sort', 'ascending');
@@ -523,6 +556,7 @@ test.describe('Watchlist table sorting', () => {
 
 		await page.goto('/');
 		await expect(page.getByRole('table').locator('tbody tr')).toHaveCount(5);
+		await waitForResearchSettled(page);
 		apiRequests.length = 0;
 
 		await sortButton(page, 'Price').click();

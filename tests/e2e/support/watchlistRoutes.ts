@@ -1,10 +1,12 @@
 import type { Page } from '@playwright/test';
 import type {
 	InvestmentAllocationResponse,
+	TargetPriceClearResponse,
 	TargetPriceMutationResponse,
 	WatchlistsMetadataResponse,
 	WatchlistView
 } from '../../../src/lib/client/watchlistApi';
+import { rememberMembership } from './researchRoutes';
 
 /** Small reusable Playwright routing helpers for the deterministic `/api/watchlists*` endpoints (TASK-018 §6-7). */
 
@@ -57,6 +59,14 @@ export async function mockWatchlistView(
 	response: WatchlistView | JsonResponse
 ): Promise<RouteCallRecorder> {
 	const calls: string[] = [];
+	if (!isJsonResponse(response)) {
+		// Lets the default Research mock confirm exactly these stocks (see researchRoutes.ts).
+		rememberMembership(
+			page,
+			watchlistId,
+			response.stocks.map((stock) => stock.symbol)
+		);
+	}
 	await page.route(
 		new RegExp(`/api/watchlists/${escapeForRegExp(watchlistId)}$`),
 		async (route) => {
@@ -110,21 +120,29 @@ export async function mockCreateWatchlist(
 	return { calls };
 }
 
-/** Mocks `DELETE /api/watchlists/active` and records how many times it was requested. */
-export async function mockDeleteActiveWatchlist(
+/**
+ * Mocks `DELETE /api/watchlists/{watchlistId}` (TASK-069) for one explicit ID and
+ * records the ID of every matching DELETE request. The obsolete
+ * `DELETE /api/watchlists/active` is deliberately not mocked here.
+ */
+export async function mockDeleteWatchlist(
 	page: Page,
+	watchlistId: string,
 	response: WatchlistsMetadataResponse | JsonResponse
 ): Promise<RouteCallRecorder> {
 	const calls: string[] = [];
-	await page.route('**/api/watchlists/active', async (route) => {
-		if (route.request().method() !== 'DELETE') {
-			await route.fallback();
-			return;
+	await page.route(
+		new RegExp(`/api/watchlists/${escapeForRegExp(watchlistId)}$`),
+		async (route) => {
+			if (route.request().method() !== 'DELETE') {
+				await route.fallback();
+				return;
+			}
+			calls.push(watchlistId);
+			const { status, body } = toJsonResponse(response, 200);
+			await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 		}
-		calls.push('DELETE');
-		const { status, body } = toJsonResponse(response, 200);
-		await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-	});
+	);
 	return { calls };
 }
 
@@ -195,6 +213,31 @@ export async function mockSetTargetPrice(
 		const { targetPrice } = route.request().postDataJSON() as { targetPrice: number };
 		calls.push({ symbol, targetPrice });
 		const { status, body } = toJsonResponse(handler(symbol, targetPrice), 200);
+		await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+	});
+	return { calls };
+}
+
+/**
+ * Mocks `DELETE /api/target-prices/{symbol}` (TASK-068) and records every requested (decoded)
+ * `symbol`. The handler may return a promise, so a test can hold the response deterministically.
+ */
+export async function mockClearTargetPrice(
+	page: Page,
+	handler: (
+		symbol: string
+	) => TargetPriceClearResponse | JsonResponse | Promise<TargetPriceClearResponse | JsonResponse>
+): Promise<RouteCallRecorder> {
+	const calls: string[] = [];
+	await page.route(/\/api\/target-prices\/[^/]+$/, async (route) => {
+		if (route.request().method() !== 'DELETE') {
+			await route.fallback();
+			return;
+		}
+		const url = new URL(route.request().url());
+		const symbol = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+		calls.push(symbol);
+		const { status, body } = toJsonResponse(await handler(symbol), 200);
 		await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 	});
 	return { calls };

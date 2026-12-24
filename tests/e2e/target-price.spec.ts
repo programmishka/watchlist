@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './support/test';
+import type { Page } from '@playwright/test';
 import {
 	AAPL_STOCK,
 	FRACTIONAL_EQUAL_PRICE_TARGET_STOCK,
@@ -6,11 +7,14 @@ import {
 	SAP_DE_STOCK
 } from './fixtures/stocks';
 import {
+	mockCalculateInvestmentAllocation,
+	mockClearTargetPrice,
+	mockSelectActiveWatchlist,
 	mockSetTargetPrice,
 	mockWatchlistsMetadata,
 	mockWatchlistView
 } from './support/watchlistRoutes';
-import { distanceValue } from './support/stockLocators';
+import { distanceValue, savingsValue } from './support/stockLocators';
 import type { WatchlistStock } from '../../src/lib/client/watchlistApi';
 
 const WATCHLIST_ID = 'wl-1';
@@ -143,26 +147,6 @@ test.describe('Target Price editing', () => {
 		expect(putCalls.calls).toHaveLength(0);
 		await expect(input).toHaveValue('abc');
 		await expect(page.getByRole('alert')).toBeVisible();
-	});
-
-	test('clearing an existing target price sends no request and shows validation feedback', async ({
-		page
-	}) => {
-		await mockSingleWatchlist(page, [SAP_DE_STOCK]);
-		const putCalls = await mockSetTargetPrice(page, (symbol, targetPrice) => ({
-			symbol,
-			targetPrice,
-			warnings: []
-		}));
-
-		await page.goto('/');
-		const input = page.getByLabel('Target price for SAP.DE');
-		await input.fill('');
-		await input.blur();
-
-		expect(putCalls.calls).toHaveLength(0);
-		await expect(page.getByRole('alert')).toBeVisible();
-		await expect(input).toHaveValue('');
 	});
 
 	test('displays a server validation failure while preserving the entered value and the old persisted state', async ({
@@ -455,5 +439,434 @@ test.describe('Target Price editing', () => {
 			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
 		);
 		expect(overflows).toBe(false);
+	});
+});
+
+test.describe('Retained Target Price capacity (TASK-061)', () => {
+	const LIMIT_MESSAGE =
+		'You can store target prices for up to 5,000 stocks, including stocks removed from watchlists. Existing target prices can still be changed, or cleared to free up space.';
+
+	test('a rejected new target price shows the limit message and is not committed', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [AAPL_STOCK, SAP_DE_STOCK]);
+		const putCalls = await mockSetTargetPrice(page, () => ({
+			status: 409,
+			body: { error: { code: 'TARGET_PRICE_LIMIT_REACHED', message: LIMIT_MESSAGE } }
+		}));
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for AAPL');
+		await input.fill('180');
+		const rejected = page.waitForResponse(
+			(response) => response.url().endsWith('/api/target-prices/AAPL') && response.status() === 409
+		);
+		await input.blur();
+		await rejected;
+
+		await expect(page.getByRole('alert')).toHaveText(LIMIT_MESSAGE);
+		await expect(input).toHaveAttribute('aria-invalid', 'true');
+		// The draft stays for correction (existing convention), but nothing was merged:
+		// the distance stays unavailable and other rows keep their persisted values.
+		await expect(distanceValue(page, 'AAPL')).toHaveText('—');
+		await expect(page.getByLabel('Target price for SAP.DE')).toHaveValue('150.00');
+
+		// Not treated as committed: leaving the field again retries the same save.
+		const retried = page.waitForResponse(
+			(response) => response.url().endsWith('/api/target-prices/AAPL') && response.status() === 409
+		);
+		await input.focus();
+		await input.blur();
+		await retried;
+		expect(putCalls.calls).toEqual([
+			{ symbol: 'AAPL', targetPrice: 180 },
+			{ symbol: 'AAPL', targetPrice: 180 }
+		]);
+		await expect(distanceValue(page, 'AAPL')).toHaveText('—');
+	});
+
+	test('an existing target price can still be changed when the limit is reached', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [AAPL_STOCK, SAP_DE_STOCK]);
+		const putCalls = await mockSetTargetPrice(page, (symbol, targetPrice) =>
+			symbol === 'SAP.DE'
+				? { symbol, targetPrice, distanceToTarget: 180.5 / targetPrice - 1, warnings: [] }
+				: {
+						status: 409,
+						body: { error: { code: 'TARGET_PRICE_LIMIT_REACHED', message: LIMIT_MESSAGE } }
+					}
+		);
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for SAP.DE');
+		await input.fill('190');
+		const saved = page.waitForResponse(
+			(response) => response.url().endsWith('/api/target-prices/SAP.DE') && response.ok()
+		);
+		await input.blur();
+		await saved;
+
+		await expect(input).toHaveValue('190.00');
+		await expect(input).not.toHaveAttribute('aria-invalid', 'true');
+		await expect(distanceValue(page, 'SAP.DE')).toContainText('5.00%');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		expect(putCalls.calls).toEqual([{ symbol: 'SAP.DE', targetPrice: 190 }]);
+	});
+});
+
+test.describe('Clearing a Target Price (TASK-068)', () => {
+	const CLEAR_HINT = 'To clear the target price, delete the value and press Enter.';
+
+	function clearedResponse(page: Page, symbol: string) {
+		return page.waitForResponse(
+			(response) =>
+				response.request().method() === 'DELETE' &&
+				response.url().endsWith(`/api/target-prices/${symbol}`)
+		);
+	}
+
+	test('Enter clears the committed value once; the distance becomes unavailable and the following blur sends nothing', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK, GAW_L_STOCK]);
+		const putCalls = await mockSetTargetPrice(page, (symbol, targetPrice) => ({
+			symbol,
+			targetPrice,
+			warnings: []
+		}));
+		const deleteCalls = await mockClearTargetPrice(page, (symbol) => ({ symbol, warnings: [] }));
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for SAP.DE');
+		await expect(input).toHaveAccessibleDescription(CLEAR_HINT);
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('+20.33%');
+
+		await input.fill('');
+		// Typing an empty draft alone deletes nothing before the commit.
+		expect(deleteCalls.calls).toHaveLength(0);
+		const cleared = clearedResponse(page, 'SAP.DE');
+		await input.press('Enter');
+		await cleared;
+
+		await expect(input).toHaveValue('');
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('—');
+		await expect(input).not.toHaveAttribute('aria-invalid', 'true');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		// Once nothing is committed, the clearing instruction no longer applies.
+		await expect(input).toHaveAccessibleDescription('');
+		await page.getByRole('heading', { name: 'Watchlist', level: 1 }).click();
+		await expect(input).toBeEnabled();
+
+		expect(deleteCalls.calls).toEqual(['SAP.DE']);
+		expect(putCalls.calls).toHaveLength(0);
+		// Row isolation.
+		await expect(page.getByLabel('Target price for GAW.L')).toHaveValue('10000.00');
+		await expect(distanceValue(page, 'GAW.L')).toHaveText('-5.00%');
+	});
+
+	test('blur commits a clear, and whitespace-only text is treated as empty', async ({ page }) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK, GAW_L_STOCK]);
+		const deleteCalls = await mockClearTargetPrice(page, (symbol) => ({ symbol, warnings: [] }));
+
+		await page.goto('/');
+		const sapInput = page.getByLabel('Target price for SAP.DE');
+		await sapInput.fill('');
+		const sapCleared = clearedResponse(page, 'SAP.DE');
+		await sapInput.blur();
+		await sapCleared;
+		await expect(sapInput).toHaveValue('');
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('—');
+
+		const gawInput = page.getByLabel('Target price for GAW.L');
+		await gawInput.fill('   ');
+		const gawCleared = clearedResponse(page, 'GAW.L');
+		await gawInput.blur();
+		await gawCleared;
+		await expect(gawInput).toHaveValue('');
+		await expect(distanceValue(page, 'GAW.L')).toHaveText('—');
+
+		expect(deleteCalls.calls).toEqual(['SAP.DE', 'GAW.L']);
+	});
+
+	test('Escape restores the committed value without any request', async ({ page }) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK]);
+		const putCalls = await mockSetTargetPrice(page, (symbol, targetPrice) => ({
+			symbol,
+			targetPrice,
+			warnings: []
+		}));
+		const deleteCalls = await mockClearTargetPrice(page, (symbol) => ({ symbol, warnings: [] }));
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for SAP.DE');
+		await input.fill('');
+		await input.press('Escape');
+		await expect(input).toHaveValue('150.00');
+		await input.blur();
+
+		await input.fill('175');
+		await input.press('Escape');
+		await expect(input).toHaveValue('150.00');
+		await input.blur();
+
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('+20.33%');
+		expect(deleteCalls.calls).toHaveLength(0);
+		expect(putCalls.calls).toHaveLength(0);
+	});
+
+	test('an initially empty field stays a no-op and offers no clearing instruction', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [AAPL_STOCK]);
+		const putCalls = await mockSetTargetPrice(page, (symbol, targetPrice) => ({
+			symbol,
+			targetPrice,
+			warnings: []
+		}));
+		const deleteCalls = await mockClearTargetPrice(page, (symbol) => ({ symbol, warnings: [] }));
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for AAPL');
+		await expect(input).toHaveAccessibleDescription('');
+		await input.focus();
+		await input.blur();
+		await input.fill('   ');
+		await input.press('Enter');
+
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		expect(deleteCalls.calls).toHaveLength(0);
+		expect(putCalls.calls).toHaveLength(0);
+	});
+
+	test('invalid non-empty text and zero keep their validation error and never clear', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK]);
+		const putCalls = await mockSetTargetPrice(page, (symbol, targetPrice) => ({
+			symbol,
+			targetPrice,
+			warnings: []
+		}));
+		const deleteCalls = await mockClearTargetPrice(page, (symbol) => ({ symbol, warnings: [] }));
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for SAP.DE');
+		for (const text of ['abc', '0', '0,00']) {
+			await input.fill(text);
+			await input.blur();
+			await expect(page.getByRole('alert')).toHaveText(
+				'Enter a target price greater than 0, e.g. 200 or 200,5.'
+			);
+			await expect(input).toHaveValue(text);
+		}
+
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('+20.33%');
+		expect(deleteCalls.calls).toHaveLength(0);
+		expect(putCalls.calls).toHaveLength(0);
+	});
+
+	test('a failed clear keeps the committed state and allocation; leaving the field again retries', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK]);
+		await mockCalculateInvestmentAllocation(page, WATCHLIST_ID, () => ({
+			totalSavings: 1000,
+			invested: 1000,
+			allocations: [{ symbol: 'SAP.DE', factor: 0.83, savingsAmount: 1000 }]
+		}));
+		let attempts = 0;
+		const deleteCalls = await mockClearTargetPrice(page, (symbol) =>
+			++attempts === 1
+				? {
+						status: 500,
+						body: {
+							error: { code: 'PERSISTENCE_ERROR', message: 'The data could not be saved.' }
+						}
+					}
+				: { symbol, warnings: [] }
+		);
+
+		await page.goto('/');
+		await page.getByLabel('Total savings').fill('1000');
+		await page.getByRole('button', { name: 'Calculate investment allocation' }).click();
+		await expect(savingsValue(page, 'SAP.DE')).toHaveText('€1,000');
+
+		const input = page.getByLabel('Target price for SAP.DE');
+		await input.fill('');
+		const failed = clearedResponse(page, 'SAP.DE');
+		await input.blur();
+		await failed;
+
+		await expect(page.getByRole('alert')).toHaveText('The data could not be saved.');
+		await expect(input).toHaveAttribute('aria-invalid', 'true');
+		// The draft stays (existing failed-save convention); the committed state does not change.
+		await expect(input).toHaveValue('');
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('+20.33%');
+		await expect(savingsValue(page, 'SAP.DE')).toHaveText('€1,000');
+
+		const retried = clearedResponse(page, 'SAP.DE');
+		await input.focus();
+		await input.blur();
+		await retried;
+
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		await expect(input).toHaveValue('');
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('—');
+		await expect(savingsValue(page, 'SAP.DE')).toHaveText('—');
+		expect(deleteCalls.calls).toEqual(['SAP.DE', 'SAP.DE']);
+	});
+
+	test('a successful clear discards the allocation; recalculating gives the cleared stock nothing', async ({
+		page
+	}) => {
+		await mockSingleWatchlist(page, [SAP_DE_STOCK, GAW_L_STOCK]);
+		let calculations = 0;
+		const allocationCalls = await mockCalculateInvestmentAllocation(page, WATCHLIST_ID, () =>
+			++calculations === 1
+				? {
+						totalSavings: 1000,
+						invested: 999,
+						allocations: [
+							{ symbol: 'SAP.DE', factor: 0.83, savingsAmount: 466 },
+							{ symbol: 'GAW.L', factor: 1.05, savingsAmount: 533 }
+						]
+					}
+				: {
+						totalSavings: 1000,
+						invested: 1000,
+						allocations: [
+							{ symbol: 'SAP.DE', factor: 0, savingsAmount: 0 },
+							{ symbol: 'GAW.L', factor: 1.05, savingsAmount: 1000 }
+						]
+					}
+		);
+		const deleteCalls = await mockClearTargetPrice(page, (symbol) => ({ symbol, warnings: [] }));
+
+		await page.goto('/');
+		const calculate = page.getByRole('button', { name: 'Calculate investment allocation' });
+		await page.getByLabel('Total savings').fill('1000');
+		await calculate.click();
+		await expect(savingsValue(page, 'SAP.DE')).toHaveText('€466');
+
+		const input = page.getByLabel('Target price for SAP.DE');
+		await input.fill('');
+		const cleared = clearedResponse(page, 'SAP.DE');
+		await input.press('Enter');
+		await cleared;
+
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('—');
+		await expect(savingsValue(page, 'SAP.DE')).toHaveText('—');
+		await expect(savingsValue(page, 'GAW.L')).toHaveText('—');
+		await expect(page.getByText('Allocated savings:')).toHaveCount(0);
+
+		await calculate.click();
+		await expect(savingsValue(page, 'SAP.DE')).toHaveText('€0');
+		await expect(savingsValue(page, 'GAW.L')).toHaveText('€1,000');
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('—');
+		expect(allocationCalls.calls).toHaveLength(2);
+		expect(deleteCalls.calls).toEqual(['SAP.DE']);
+	});
+
+	test('a pending clear blocks Watchlist switching; another Watchlist then shows the cleared price', async ({
+		page
+	}, testInfo) => {
+		test.skip(
+			testInfo.project.name !== 'chromium-desktop',
+			'desktop-only: both tabs directly visible'
+		);
+
+		const watchlists = [
+			{ id: 'wl-1', name: 'Main' },
+			{ id: 'wl-2', name: 'Dividend' }
+		];
+		await mockWatchlistsMetadata(page, { activeWatchlistId: 'wl-1', watchlists });
+		await mockWatchlistView(page, 'wl-1', {
+			id: 'wl-1',
+			name: 'Main',
+			stocks: [SAP_DE_STOCK],
+			warnings: []
+		});
+		// The server composes the shared, now cleared Target Price into the other Watchlist.
+		const otherViewCalls = await mockWatchlistView(page, 'wl-2', {
+			id: 'wl-2',
+			name: 'Dividend',
+			stocks: [{ ...SAP_DE_STOCK, targetPrice: undefined, distanceToTarget: undefined }],
+			warnings: []
+		});
+		const selectCalls = await mockSelectActiveWatchlist(page, (watchlistId) => ({
+			activeWatchlistId: watchlistId,
+			watchlists
+		}));
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const deleteCalls = await mockClearTargetPrice(page, async (symbol) => {
+			await held;
+			return { symbol, warnings: [] };
+		});
+
+		await page.goto('/');
+		const input = page.getByLabel('Target price for SAP.DE');
+		await input.fill('');
+		await input.press('Enter');
+		await expect.poll(() => deleteCalls.calls).toEqual(['SAP.DE']);
+
+		await expect(input).toBeDisabled();
+		await expect(page.getByRole('tab', { name: 'Dividend' })).toBeDisabled();
+		const cleared = clearedResponse(page, 'SAP.DE');
+		release();
+		await cleared;
+
+		await expect(input).toHaveValue('');
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('—');
+		await page.getByRole('tab', { name: 'Dividend' }).click();
+		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await expect(input).toHaveValue('');
+		await expect(distanceValue(page, 'SAP.DE')).toHaveText('—');
+
+		expect(selectCalls.calls).toEqual(['wl-2']);
+		expect(otherViewCalls.calls).toEqual(['wl-2']);
+		expect(deleteCalls.calls).toEqual(['SAP.DE']);
+	});
+
+	test.describe('German locale', () => {
+		test.use({ locale: 'de-DE' });
+
+		test('clearing keeps the locale-aware formatting of a later save', async ({ page }) => {
+			await mockSingleWatchlist(page, [FRACTIONAL_EQUAL_PRICE_TARGET_STOCK]);
+			const deleteCalls = await mockClearTargetPrice(page, (symbol) => ({
+				symbol,
+				warnings: []
+			}));
+			const putCalls = await mockSetTargetPrice(page, (symbol, targetPrice) => ({
+				symbol,
+				targetPrice,
+				distanceToTarget: 149.3 / targetPrice - 1,
+				warnings: []
+			}));
+
+			await page.goto('/');
+			const input = page.getByLabel('Target price for FRACEQ');
+			await expect(input).toHaveValue('149,30');
+			await input.fill('');
+			const cleared = clearedResponse(page, 'FRACEQ');
+			await input.press('Enter');
+			await cleared;
+			await expect(input).toHaveValue('');
+			await expect(distanceValue(page, 'FRACEQ')).toHaveText('—');
+
+			await input.fill('160,25');
+			await input.blur();
+			await expect(input).toHaveValue('160,25');
+			await expect(distanceValue(page, 'FRACEQ')).toContainText('6,83');
+
+			expect(deleteCalls.calls).toEqual(['FRACEQ']);
+			expect(putCalls.calls).toEqual([{ symbol: 'FRACEQ', targetPrice: 160.25 }]);
+		});
 	});
 });

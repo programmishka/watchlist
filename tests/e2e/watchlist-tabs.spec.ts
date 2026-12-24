@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './support/test';
+import { confirmWatchlistDeletion } from './support/confirmation';
 import { AAPL_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
 import {
 	mockCreateWatchlist,
@@ -376,7 +377,7 @@ test.describe('Responsive watchlist navigation', () => {
 		await page.getByRole('button', { name: /^More|^Watchlists/ }).click();
 		await page.getByRole('button', { name: 'List 13', exact: true }).click();
 
-		expect(activeCalls.calls).toEqual(['wl-13']);
+		await expect.poll(() => activeCalls.calls).toEqual(['wl-13']);
 		await expect(page.getByRole('tab', { name: 'List 13' })).toHaveAttribute(
 			'aria-selected',
 			'true'
@@ -463,7 +464,7 @@ test.describe('Responsive watchlist navigation', () => {
 		await expect(overflowDuplicates).toHaveCount(2);
 		await overflowDuplicates.nth(1).click();
 
-		expect(activeCalls.calls).toEqual(['wl-11']);
+		await expect.poll(() => activeCalls.calls).toEqual(['wl-11']);
 		await expect(page.getByText('SAP.DE')).toBeVisible();
 	});
 
@@ -592,7 +593,7 @@ test.describe('Responsive watchlist navigation', () => {
 		});
 
 		let resolveDelete: (() => void) | undefined;
-		await page.route('**/api/watchlists/active', async (route) => {
+		await page.route('**/api/watchlists/wl-1', async (route) => {
 			if (route.request().method() !== 'DELETE') {
 				await route.fallback();
 				return;
@@ -612,8 +613,7 @@ test.describe('Responsive watchlist navigation', () => {
 		const overflowToggle = page.getByRole('button', { name: /^More|^Watchlists/ });
 		await expect(overflowToggle).toHaveAttribute('aria-disabled', 'false');
 
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "List 1"' }).click();
+		await confirmWatchlistDeletion(page, 'List 1');
 
 		await expect(overflowToggle).toHaveAttribute('aria-disabled', 'true');
 		// A disabled `aria-disabled="true"` control is not normally clickable;

@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { MarketDataProviderError } from '../market-data/MarketDataProvider';
 import type { MarketDataProvider, StockMarketData } from '../market-data/MarketDataProvider';
 import type { TargetPriceRepository, TargetPrices } from '../persistence/TargetPriceRepository';
-import { setTargetPrice } from '../api/targetPriceHandlers';
-import type { TargetPriceMutationResponse } from '../api/targetPriceHandlers';
-import { TargetPriceService } from './TargetPriceService';
-import { InvalidSymbolError } from './TargetPriceServiceErrors';
+import { clearTargetPrice, setTargetPrice } from '../api/targetPriceHandlers';
+import type {
+	TargetPriceClearResponse,
+	TargetPriceMutationResponse
+} from '../api/targetPriceHandlers';
+import { MAX_TARGET_PRICES_PER_USER, TargetPriceService } from './TargetPriceService';
+import { InvalidSymbolError, TargetPriceLimitReachedError } from './TargetPriceServiceErrors';
 
 class FakeTargetPriceRepository implements TargetPriceRepository {
 	constructor(private readonly documents = new Map<string, TargetPrices>()) {}
@@ -176,5 +179,99 @@ describe('setTargetPrice route handler', () => {
 		// A second write under a different case updates the SAME key rather
 		// than creating a separate "aapl" entry.
 		expect(await repository.get('user-1')).toEqual({ AAPL: 160 });
+	});
+});
+
+describe('setTargetPrice route handler at the retained Target Price limit (TASK-061)', () => {
+	function fullDocument(): Map<string, TargetPrices> {
+		const targetPrices: TargetPrices = {};
+		for (let index = 1; index <= MAX_TARGET_PRICES_PER_USER; index++) {
+			targetPrices[`S${index}`] = index;
+		}
+		targetPrices.AAPL = 90;
+		delete targetPrices.S1;
+		return new Map([['user-1', targetPrices]]);
+	}
+
+	it('rejects a new entry before any provider call and leaves the stored document unchanged', async () => {
+		const documents = fullDocument();
+		const before = JSON.stringify(documents.get('user-1'));
+		const targetPriceService = new TargetPriceService(new FakeTargetPriceRepository(documents));
+		const provider = marketDataProvider({ symbol: 'MSFT', price: 400 });
+
+		await expect(
+			setTargetPrice('user-1', 'MSFT', 380, targetPriceService, provider)
+		).rejects.toThrow(TargetPriceLimitReachedError);
+
+		expect(provider.getQuoteCalls).toEqual([]);
+		expect(JSON.stringify(documents.get('user-1'))).toBe(before);
+	});
+
+	it('updates an existing entry at the limit and returns the refreshed distance unchanged in shape', async () => {
+		const documents = fullDocument();
+		const targetPriceService = new TargetPriceService(new FakeTargetPriceRepository(documents));
+		const provider = marketDataProvider({ symbol: 'AAPL', price: 80 });
+
+		const response = await setTargetPrice('user-1', 'aapl', 100, targetPriceService, provider);
+		const body = (await response.json()) as TargetPriceMutationResponse;
+
+		expect(body).toEqual({
+			symbol: 'AAPL',
+			targetPrice: 100,
+			distanceToTarget: expect.closeTo(-0.2),
+			warnings: []
+		});
+		expect(Object.keys(documents.get('user-1') as TargetPrices)).toHaveLength(
+			MAX_TARGET_PRICES_PER_USER
+		);
+	});
+});
+
+describe('clearTargetPrice route handler (TASK-068)', () => {
+	it('removes the entry and returns the canonical symbol without targetPrice or distance', async () => {
+		const repository = new FakeTargetPriceRepository(
+			new Map([['user-1', { AAPL: 100, MSFT: 400 }]])
+		);
+		const targetPriceService = new TargetPriceService(repository);
+
+		const response = await clearTargetPrice('user-1', ' aapl ', targetPriceService);
+		const body = (await response.json()) as TargetPriceClearResponse;
+
+		expect(response.status).toBe(200);
+		expect(body).toEqual({ symbol: 'AAPL', warnings: [] });
+		expect(Object.hasOwn(body, 'targetPrice')).toBe(false);
+		expect(Object.hasOwn(body, 'distanceToTarget')).toBe(false);
+		expect(await repository.get('user-1')).toEqual({ MSFT: 400 });
+	});
+
+	it('returns the same success for an absent entry (idempotent)', async () => {
+		const targetPriceService = new TargetPriceService(new FakeTargetPriceRepository());
+
+		const first = await clearTargetPrice('user-1', 'AAPL', targetPriceService);
+		const second = await clearTargetPrice('user-1', 'AAPL', targetPriceService);
+
+		expect(await first.json()).toEqual({ symbol: 'AAPL', warnings: [] });
+		expect(await second.json()).toEqual({ symbol: 'AAPL', warnings: [] });
+	});
+
+	it('rejects an invalid path symbol', async () => {
+		const targetPriceService = new TargetPriceService(new FakeTargetPriceRepository());
+
+		await expect(clearTargetPrice('user-1', 'AAPL!', targetPriceService)).rejects.toThrow(
+			InvalidSymbolError
+		);
+	});
+
+	it('propagates a persistence failure instead of reporting success', async () => {
+		const targetPriceService = new TargetPriceService({
+			get: async () => ({ AAPL: 100 }),
+			save: async () => {
+				throw new Error('simulated KV write failure');
+			}
+		});
+
+		await expect(clearTargetPrice('user-1', 'AAPL', targetPriceService)).rejects.toThrow(
+			'simulated KV write failure'
+		);
 	});
 });

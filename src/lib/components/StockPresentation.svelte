@@ -1,14 +1,15 @@
 <script lang="ts">
-	import { browser } from '$app/environment';
-	import type { StockAllocationResponse, WatchlistStock } from '$lib/client/watchlistApi';
+	import { browser } from '$app/env';
+	import type { StockAllocationResponse, WatchlistStock } from '#lib/client/watchlistApi.js';
 	import {
 		STOCK_CARD_PRESENTATION_BREAKPOINT_PX,
 		stockPresentationModeForWidth
-	} from '$lib/client/watchlistPresentation';
-	import type { WatchlistSort, WatchlistSortColumn } from '$lib/client/watchlistSort';
-	import WatchlistTable from '$lib/components/WatchlistTable.svelte';
-	import WatchlistCards from '$lib/components/WatchlistCards.svelte';
-	import type { TargetPriceSaveResult } from '$lib/components/TargetPriceCell.svelte';
+	} from '#lib/client/watchlistPresentation.js';
+	import type { WatchlistSort, WatchlistSortColumn } from '#lib/client/watchlistSort.js';
+	import WatchlistTable from '#lib/components/WatchlistTable.svelte';
+	import WatchlistCards from '#lib/components/WatchlistCards.svelte';
+	import type { TargetPriceSaveResult } from '#lib/components/TargetPriceCell.svelte';
+	import type { ResearchIndicatorState } from '#lib/client/researchPresentation.js';
 
 	interface Props {
 		stocks: WatchlistStock[];
@@ -18,6 +19,9 @@
 		onSort: (column: WatchlistSortColumn) => void;
 		onRemove: (symbol: string) => void;
 		onSaveTargetPrice: (symbol: string, targetPrice: number) => Promise<TargetPriceSaveResult>;
+		onClearTargetPrice: (symbol: string) => Promise<TargetPriceSaveResult>;
+		researchIndicatorFor: (symbol: string) => ResearchIndicatorState;
+		onOpenResearch: (symbol: string) => void;
 	}
 
 	let {
@@ -27,7 +31,10 @@
 		allocationBySymbol,
 		onSort,
 		onRemove,
-		onSaveTargetPrice
+		onSaveTargetPrice,
+		onClearTargetPrice,
+		researchIndicatorFor,
+		onOpenResearch
 	}: Props = $props();
 
 	// Responsive Table/Card presentation switch (TASK-036, relocated from
@@ -74,6 +81,9 @@
 		{onSort}
 		{onRemove}
 		{onSaveTargetPrice}
+		{onClearTargetPrice}
+		{researchIndicatorFor}
+		{onOpenResearch}
 	/>
 {:else}
 	<WatchlistCards
@@ -84,5 +94,8 @@
 		{onSort}
 		{onRemove}
 		{onSaveTargetPrice}
+		{onClearTargetPrice}
+		{researchIndicatorFor}
+		{onOpenResearch}
 	/>
 {/if}

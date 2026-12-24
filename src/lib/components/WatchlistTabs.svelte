@@ -1,12 +1,12 @@
 <script lang="ts">
-	import { browser } from '$app/environment';
-	import type { WatchlistMetadata } from '$lib/client/watchlistApi';
+	import { browser } from '$app/env';
+	import type { WatchlistMetadata } from '#lib/client/watchlistApi.js';
 	import {
 		MEDIUM_NAVIGATION_BREAKPOINT_PX,
 		WIDE_NAVIGATION_BREAKPOINT_PX,
 		navigationCapacityForWidth,
 		partitionWatchlistsForNavigation
-	} from '$lib/client/watchlistNavigation';
+	} from '#lib/client/watchlistNavigation.js';
 
 	interface Props {
 		watchlists: WatchlistMetadata[];
@@ -59,6 +59,10 @@
 	let partition = $derived(
 		partitionWatchlistsForNavigation(watchlists, activeWatchlistId, capacity)
 	);
+	let activeIndex = $derived(
+		partition.visible.findIndex((watchlist) => watchlist.id === activeWatchlistId)
+	);
+	let activeWatchlist = $derived(activeIndex >= 0 ? partition.visible[activeIndex] : undefined);
 	// "Watchlists" is used whenever only the active Watchlist is directly
 	// visible (the mobile case, TASK-035 §34); "More" otherwise.
 	let overflowLabel = $derived(capacity <= 1 ? 'Watchlists' : 'More');
@@ -107,21 +111,26 @@
 <svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
 <div class="navigation">
-	<div class="tabs" role="tablist" aria-label="Watchlists">
-		{#each partition.visible as watchlist (watchlist.id)}
-			{@const isActive = watchlist.id === activeWatchlistId}
-			<!--
-				The active-tab delete control is a sibling of the `role="tab"` button
-				rather than nested inside it (TASK-034 §64): a button cannot legally
-				contain another interactive button, and nesting one would also make
-				the delete click also select the tab.
-			-->
-			<span class="tab-item" class:active={isActive}>
+	<!--
+		The tablist owns only `role="tab"` elements (TASK-075, axe
+		`aria-required-children`), so the active-tab delete control is a sibling
+		of the tablist, never a descendant, and never nested inside a tab
+		(TASK-034 §64: a button cannot contain another button, and a nested
+		delete click would also select the tab). The tablist is laid out with
+		`display: contents`, making the tabs and the delete control items of the
+		same `.tabs` flex row; CSS `order` then renders the delete control
+		directly after the active tab, as before.
+	-->
+	<div class="tabs">
+		<div class="tablist" role="tablist" aria-label="Watchlists">
+			{#each partition.visible as watchlist, index (watchlist.id)}
+				{@const isActive = watchlist.id === activeWatchlistId}
 				<button
 					type="button"
 					role="tab"
 					class="tab"
 					class:active={isActive}
+					class:after-active={activeIndex >= 0 && index > activeIndex}
 					aria-selected={isActive}
 					title={watchlist.name}
 					{disabled}
@@ -129,34 +138,34 @@
 				>
 					{watchlist.name}
 				</button>
-				{#if isActive}
-					<button
-						type="button"
-						class="btn btn-destructive btn-icon tab-delete"
-						aria-label={`Remove watchlist "${watchlist.name}"`}
-						aria-busy={deleteBusy}
-						disabled={disabled || deleteBusy}
-						onclick={onDeleteActive}
-					>
-						<svg
-							class="icon-watchlist-remove"
-							viewBox="0 0 24 24"
-							fill="none"
-							xmlns="http://www.w3.org/2000/svg"
-							aria-hidden="true"
-						>
-							<circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.5" />
-							<path
-								d="M14.5 9.5L9.5 14.5M9.5 9.5L14.5 14.5"
-								stroke="currentColor"
-								stroke-width="1.5"
-								stroke-linecap="round"
-							/>
-						</svg>
-					</button>
-				{/if}
-			</span>
-		{/each}
+			{/each}
+		</div>
+		{#if activeWatchlist}
+			<button
+				type="button"
+				class="btn btn-destructive btn-icon tab-delete"
+				aria-label={`Remove watchlist "${activeWatchlist.name}"`}
+				aria-busy={deleteBusy}
+				disabled={disabled || deleteBusy}
+				onclick={onDeleteActive}
+			>
+				<svg
+					class="icon-watchlist-remove"
+					viewBox="0 0 24 24"
+					fill="none"
+					xmlns="http://www.w3.org/2000/svg"
+					aria-hidden="true"
+				>
+					<circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.5" />
+					<path
+						d="M14.5 9.5L9.5 14.5M9.5 9.5L14.5 14.5"
+						stroke="currentColor"
+						stroke-width="1.5"
+						stroke-linecap="round"
+					/>
+				</svg>
+			</button>
+		{/if}
 	</div>
 
 	<!--
@@ -217,11 +226,16 @@
 		min-width: 0;
 	}
 
-	.tab-item {
-		display: flex;
-		align-items: center;
-		flex: 0 0 auto;
-		gap: 0.2rem;
+	/* The tablist generates no box of its own: its tabs are `.tabs` flex items
+	   next to the delete control (TASK-075). Tabs before and including the
+	   active tab keep `order: 0`, the delete control follows with `order: 1`,
+	   and later tabs come after it with `order: 2`. */
+	.tablist {
+		display: contents;
+	}
+
+	.tab.after-active {
+		order: 2;
 	}
 
 	.tab {
@@ -268,7 +282,10 @@
 	   border here would render as a visible double circle, so it is
 	   suppressed and the SVG's own circle is the only ring drawn. */
 	.tab-delete {
+		order: 1;
 		flex: 0 0 auto;
+		/* Keeps the former 0.2rem tab-to-delete spacing inside the 0.25rem row gap. */
+		margin-inline-start: -0.05rem;
 		margin-inline-end: 0.35rem;
 		border-radius: 999px;
 		border-color: transparent;

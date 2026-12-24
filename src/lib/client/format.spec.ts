@@ -62,6 +62,20 @@ describe('formatPercentage', () => {
 	});
 });
 
+describe('formatPercentage — dividend yield availability (TASK-060)', () => {
+	it('keeps a confirmed zero yield distinct from an unavailable one in both locales', () => {
+		expect(formatPercentage(0, LOCALE)).toBe('0.00%');
+		expect(formatPercentage(0, GERMAN_LOCALE)).toBe('0,00\u00a0%');
+		expect(formatPercentage(undefined, GERMAN_LOCALE)).toBe(MISSING_VALUE_PLACEHOLDER);
+		expect(isDisplayableNumber(0)).toBe(true);
+		expect(isDisplayableNumber(undefined)).toBe(false);
+	});
+
+	it('formats a positive yield with the German decimal comma', () => {
+		expect(formatPercentage(0.0325, GERMAN_LOCALE)).toBe('3,25\u00a0%');
+	});
+});
+
 describe('formatSignedPercentage', () => {
 	it('adds an explicit + sign for a positive distance', () => {
 		expect(formatSignedPercentage(0.152, LOCALE)).toBe('+15.20%');

@@ -1,8 +1,13 @@
-import type { Handle } from '@sveltejs/kit';
-import { dev } from '$app/environment';
-import { DevelopmentAuthenticationContext } from '$lib/server/auth/DevelopmentAuthenticationContext';
-import { createCloudflareAccessJwtAuthenticationContext } from '$lib/server/auth/CloudflareAccessJwtAuthenticationContext';
-import type { AuthenticationContext } from '$lib/server/auth/AuthenticationContext';
+import type { Handle } from '@sveltejs/kit/hooks';
+import { env } from 'cloudflare:workers';
+import { dev } from '$app/env';
+import { DevelopmentAuthenticationContext } from '#lib/server/auth/DevelopmentAuthenticationContext.js';
+import { createCloudflareAccessJwtAuthenticationContext } from '#lib/server/auth/CloudflareAccessJwtAuthenticationContext.js';
+import type { AuthenticationContext } from '#lib/server/auth/AuthenticationContext.js';
+import type { AuthenticatedUser } from '#lib/server/auth/AuthenticatedUser.js';
+import { requireUserId } from '#lib/server/api/auth.js';
+import { mapErrorToResponse } from '#lib/server/api/errorMapping.js';
+import { isApiRequest, withSecurityHeaders } from '#lib/server/api/responseSecurity.js';
 
 /**
  * `dev` is a build-time constant (true only for `npm run dev`'s Vite dev
@@ -16,14 +21,45 @@ export function selectAuthenticationContext(
 	if (dev) {
 		return new DevelopmentAuthenticationContext();
 	}
-	return createCloudflareAccessJwtAuthenticationContext(event.request, event.platform?.env);
+	// The Worker's own configuration (`cloudflare:workers`), never request data.
+	return createCloudflareAccessJwtAuthenticationContext(event.request, env);
 }
 
+/** Verifies the request exactly once; any unexpected failure fails closed. */
+async function authenticate(
+	event: Parameters<Handle>[0]['event']
+): Promise<AuthenticatedUser | undefined> {
+	try {
+		const result = await selectAuthenticationContext(event).getAuthenticatedUser();
+		return result.status === 'authenticated' ? result.user : undefined;
+	} catch {
+		console.error('Authentication failed unexpectedly. Failing closed.');
+		return undefined;
+	}
+}
+
+/**
+ * Default-deny API boundary (TASK-072, SDI-06): every `/api` request, including one for a route
+ * that does not exist and any future handler, is rejected with the standard
+ * `401 UNAUTHENTICATED` before routing, method dispatch, services, storage or providers unless
+ * the verified identity satisfies `requireUserId`. Handlers keep their own `requireUserId` call
+ * as defense in depth; it only reads `locals`, so the token is verified once per request.
+ *
+ * SvelteKit's CSRF origin check (`403`) and trailing-slash redirects (`308`) run before this
+ * hook and are framework-generated, so they precede authentication and carry none of the
+ * headers below.
+ */
 export const handle: Handle = async ({ event, resolve }) => {
-	const authenticationContext = selectAuthenticationContext(event);
-	const result = await authenticationContext.getAuthenticatedUser();
+	const apiRequest = isApiRequest(event.url, event.route.id);
+	event.locals.user = await authenticate(event);
 
-	event.locals.user = result.status === 'authenticated' ? result.user : undefined;
+	if (apiRequest) {
+		try {
+			requireUserId(event.locals);
+		} catch (error) {
+			return withSecurityHeaders(mapErrorToResponse(error), true);
+		}
+	}
 
-	return resolve(event);
+	return withSecurityHeaders(await resolve(event), apiRequest);
 };

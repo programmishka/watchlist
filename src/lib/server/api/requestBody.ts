@@ -14,6 +14,14 @@ import { InvalidRequestError, PayloadTooLargeError } from './errors';
 export const MAX_JSON_REQUEST_BODY_BYTES = 4096;
 
 /**
+ * Raw request-body byte limit of the Research write endpoints only (decision
+ * O11, ADR-016, TASK-050). The largest legal canonical append or edit body,
+ * including retry key and version preconditions, measures well under it (see
+ * `researchRequests.spec.ts`); every other endpoint keeps the 4 KiB limit above.
+ */
+export const MAX_RESEARCH_REQUEST_BODY_BYTES = 8192;
+
+/**
  * Reads at most `maxBytes` from `source`'s body, counting raw bytes as they
  * arrive rather than decoding first, so multi-byte UTF-8 content is measured
  * correctly and an oversized body is never fully buffered. A `Content-Length`
@@ -60,8 +68,16 @@ export async function readBoundedRequestBytes(
 	return bytes;
 }
 
-export async function parseJsonBody(request: Request): Promise<unknown> {
-	const bytes = await readBoundedRequestBytes(request, MAX_JSON_REQUEST_BODY_BYTES);
+/**
+ * Reads and parses a JSON body of at most `maxBytes` (default
+ * `MAX_JSON_REQUEST_BODY_BYTES`). The limit is enforced on the raw bytes before
+ * any decoding or parsing.
+ */
+export async function parseJsonBody(
+	request: Request,
+	maxBytes: number = MAX_JSON_REQUEST_BODY_BYTES
+): Promise<unknown> {
+	const bytes = await readBoundedRequestBytes(request, maxBytes);
 	const text = new TextDecoder().decode(bytes);
 	try {
 		return JSON.parse(text);

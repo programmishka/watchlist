@@ -232,16 +232,67 @@ describe('CloudflareKvWatchlistRepository user isolation', () => {
 });
 
 describe('CloudflareKvWatchlistRepository user ID validation', () => {
-	it.each(['', '   '])('rejects %j as a user ID', async (userId) => {
-		const repository = new CloudflareKvWatchlistRepository(new FakeKvNamespace());
+	it.each(['', '   ', 'a'.repeat(494), '😀'.repeat(124), 'user-\ud800'])(
+		'rejects invalid user ID %#',
+		async (userId) => {
+			const repository = new CloudflareKvWatchlistRepository(new FakeKvNamespace());
 
-		await expect(repository.get(userId)).rejects.toThrow(InvalidUserIdError);
-		await expect(repository.save(userId, { watchlists: [] })).rejects.toThrow(InvalidUserIdError);
-	});
+			await expect(repository.get(userId)).rejects.toThrow(InvalidUserIdError);
+			await expect(repository.save(userId, { watchlists: [] })).rejects.toThrow(InvalidUserIdError);
+		}
+	);
 
 	it('accepts a simple non-empty user ID', async () => {
 		const repository = new CloudflareKvWatchlistRepository(new FakeKvNamespace());
 
 		await expect(repository.get('user-1')).resolves.toBeDefined();
+	});
+});
+
+describe('CloudflareKvWatchlistRepository identity short-circuit and key bounds', () => {
+	it('never touches KV for an invalid identity', async () => {
+		const kv = new FakeKvNamespace();
+		const calls: string[] = [];
+		const spyingKv = {
+			get: async (key: string) => {
+				calls.push(`get ${key}`);
+				return kv.get(key);
+			},
+			put: async (key: string, value: string) => {
+				calls.push(`put ${key}`);
+				return kv.put(key, value);
+			}
+		};
+		const repository = new CloudflareKvWatchlistRepository(spyingKv);
+
+		await expect(repository.get('a'.repeat(494))).rejects.toThrow(InvalidUserIdError);
+		await expect(repository.save('a'.repeat(494), { watchlists: [] })).rejects.toThrow(
+			InvalidUserIdError
+		);
+		await expect(repository.get('')).rejects.toThrow(InvalidUserIdError);
+
+		expect(calls).toEqual([]);
+	});
+
+	it('uses a KV key of at most 512 bytes for a maximum-length identity', async () => {
+		const keys: string[] = [];
+		const repository = new CloudflareKvWatchlistRepository({
+			get: async (key: string) => {
+				keys.push(key);
+				return null;
+			},
+			put: async (key: string) => {
+				keys.push(key);
+			}
+		});
+		const id = 'é'.repeat(246) + 'a';
+
+		await repository.get(id);
+		await repository.save(id, { watchlists: [] });
+
+		expect(keys).toHaveLength(2);
+		for (const key of keys) {
+			expect(new TextEncoder().encode(key).length).toBeLessThanOrEqual(512);
+		}
 	});
 });

@@ -1,0 +1,306 @@
+# Continuous integration (TASK-063, quality and security gates TASK-064): verification only.
+#
+# - No deployment, no secrets, no Cloudflare credentials, no remote Cloudflare resources and no
+#   production data. Every job uses the repository's own npm scripts with local fixtures only.
+# - Isolated verification jobs (own runner, checkout and node_modules; nothing is shared between
+#   jobs except the read-only npm download cache) and one aggregate gate, "CI Gate". Dependency
+#   Review runs for pull requests only; every other job runs for every event.
+# - Native GitHub security features (Dependabot, secret scanning, push protection, CodeQL default
+#   setup) are repository settings, not jobs here (development guide, "Quality and security gates").
+# - Pull-request runs verify the merge candidate (refs/pull/<n>/merge); push runs verify the
+#   commit that actually landed on the branch. Both are intended (development guide,
+#   "Continuous integration").
+# - Actions are pinned to full commit SHAs verified against the upstream release tags.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One active run per event type and ref: a newer push to the same pull request
+  # (refs/pull/<n>/merge) or branch cancels the superseded run, and nothing else.
+  # PR runs and post-merge push runs never cancel each other.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Node.js 24 LTS: satisfies every engines range in package-lock.json (on the 22 line they need
+  # at least 22.17) and matches @types/node ^24. Change deliberately, never by floating.
+  NODE_VERSION: 24.24.0
+  # Wrangler only generates types and bundles in --dry-run mode here; no usage telemetry.
+  WRANGLER_SEND_METRICS: 'false'
+
+defaults:
+  run:
+    # Explicit bash runs as `bash --noprofile --norc -eo pipefail {0}`.
+    shell: bash
+
+jobs:
+  static-analysis:
+    name: Static Analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        id: install
+        run: npm ci
+      # worker-configuration.d.ts is git-ignored, so a clean checkout has none; `check` verifies
+      # it with `wrangler types --check`. Generation is local and needs no authentication.
+      - name: Generate Cloudflare Worker types
+        run: npm run gen
+      - name: Type and Svelte checks
+        run: npm run check
+      - name: Lint
+        # Also runs when the type check failed, so one run reports both.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run lint
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # One run: the unit and application tests with V8 coverage (vite.config.ts). The percentages
+      # are informational; there is no coverage threshold. Integration and browser tests are not
+      # included in this coverage.
+      - name: Unit and application tests with coverage
+        run: npm run test:coverage
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-test-coverage-attempt-${{ github.run_attempt }}
+          path: coverage/
+          retention-days: 7
+          if-no-files-found: warn
+
+  storage-integration:
+    name: Storage Integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # Real local workerd and SQLite through @cloudflare/vitest-plugin; the pre-script bundles
+      # the storage Worker with `wrangler deploy --dry-run`, which contacts nothing.
+      - name: Research storage integration tests
+        run: npm run test:integration
+
+  browser-tests:
+    name: Browser Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # The repository-pinned Playwright CLI installs its matching Chromium build and the
+      # Linux system libraries it needs. Browsers are not cached.
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      # Unchanged test runtime: playwright.config.ts starts `npm run dev:valuation` and, because
+      # CI=true, applies its own CI settings (retries 2, trace on first retry, forbidOnly, no
+      # server reuse). CI only adds reporters and forwards the dev server's output, including
+      # Vite reload messages (TASK-062 evidence). Logs are written outside the workspace so the
+      # Vite file watcher cannot see them.
+      - name: Browser tests
+        id: e2e
+        timeout-minutes: 20
+        env:
+          DEBUG: pw:webserver
+          E2E_LOG_DIR: ${{ runner.temp }}/e2e-diagnostics/logs
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/e2e-diagnostics/logs/results.json
+        run: |
+          mkdir -p "$E2E_LOG_DIR"
+          npm run test:e2e -- --reporter=list,html,json 2>&1 | tee "$E2E_LOG_DIR/playwright-and-dev-server.log"
+      - name: Summarize browser test results
+        id: e2e-summary
+        if: ${{ !cancelled() }}
+        env:
+          RESULTS: ${{ runner.temp }}/e2e-diagnostics/logs/results.json
+        run: |
+          if [ ! -f "$RESULTS" ]; then
+            echo "No Playwright JSON results: the test run did not complete."
+            echo "flaky=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "### Browser tests"
+            echo
+            jq -r '.stats | "| Passed | Failed | Flaky (passed on retry) | Skipped | Duration |\n| ---: | ---: | ---: | ---: | ---: |\n| \(.expected) | \(.unexpected) | \(.flaky) | \(.skipped) | \(.duration / 1000 | floor) s |"' "$RESULTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "flaky=$(jq '.stats.flaky' "$RESULTS")" >> "$GITHUB_OUTPUT"
+      # Diagnostics are kept only for a failed run or a run with flaky tests: the HTML report,
+      # traces, failure screenshots, the JSON results and the combined log. Fixtures are synthetic;
+      # Playwright's git metadata capture is disabled in playwright.config.ts.
+      - name: Collect browser test diagnostics
+        if: ${{ failure() || fromJSON(steps.e2e-summary.outputs.flaky || '0') > 0 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/e2e-diagnostics"
+          for directory in playwright-report test-results; do
+            if [ -d "$directory" ]; then cp -R "$directory" "$RUNNER_TEMP/e2e-diagnostics/"; fi
+          done
+      - name: Upload browser test diagnostics
+        if: ${{ failure() || fromJSON(steps.e2e-summary.outputs.flaky || '0') > 0 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-tests-diagnostics-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e-diagnostics/
+          retention-days: 7
+          if-no-files-found: warn
+
+  build-verification:
+    name: Build Verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Generate Cloudflare Worker types
+        run: npm run gen
+      # Local production build only; the output is discarded with the runner.
+      - name: Production build
+        run: npm run build
+
+  dependency-audit:
+    name: Dependency Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # Every installed package, development dependencies included, against the npm advisory
+      # database. Fails on any high or critical advisory, and on a registry error (fail closed).
+      # No exceptions and no automatic fixes.
+      - name: npm audit (high and critical)
+        run: npm audit --audit-level=high
+
+  dependency-review:
+    name: Dependency Review
+    # Compares the pull request's dependency changes with its base (GitHub dependency graph); it
+    # has nothing to compare on push or manual runs. CI Gate expects it to be skipped there.
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Read-only (contents: read), also for fork pull requests; no PR comment, so no write
+      # permission. Blocks newly introduced high or critical advisories in every dependency scope.
+      - name: Dependency review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime, development, unknown
+
+  ci-gate:
+    name: CI Gate
+    # always(): the gate also runs when a verification job failed, was skipped or was cancelled,
+    # and then fails. A skipped gate would not block anything, so it must never be skipped.
+    if: ${{ always() }}
+    needs:
+      [
+        static-analysis,
+        unit-tests,
+        storage-integration,
+        browser-tests,
+        build-verification,
+        dependency-audit,
+        dependency-review
+      ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every verification job to succeed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          STATIC_ANALYSIS: ${{ needs.static-analysis.result }}
+          UNIT_TESTS: ${{ needs.unit-tests.result }}
+          STORAGE_INTEGRATION: ${{ needs.storage-integration.result }}
+          BROWSER_TESTS: ${{ needs.browser-tests.result }}
+          BUILD_VERIFICATION: ${{ needs.build-verification.result }}
+          DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
+          DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
+        run: |
+          failed=0
+          for job in STATIC_ANALYSIS UNIT_TESTS STORAGE_INTEGRATION BROWSER_TESTS BUILD_VERIFICATION DEPENDENCY_AUDIT; do
+            result="${!job}"
+            echo "$job: ${result:-missing}"
+            if [ "$result" != "success" ]; then
+              failed=1
+            fi
+          done
+          # Dependency Review must succeed on pull requests and must be skipped on every other event.
+          if [ "$EVENT_NAME" = "pull_request" ]; then expected=success; else expected=skipped; fi
+          echo "DEPENDENCY_REVIEW: ${DEPENDENCY_REVIEW:-missing} (expected: $expected)"
+          if [ "$DEPENDENCY_REVIEW" != "$expected" ]; then
+            failed=1
+          fi
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::CI Gate: every verification job must succeed (results above)."
+            exit 1
+          fi
+          echo "CI Gate: all verification jobs succeeded."

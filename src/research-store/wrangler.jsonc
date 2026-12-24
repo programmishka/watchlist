@@ -1,0 +1,24 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "watchlist-research-store",
+	"main": "worker.ts",
+	"compatibility_date": "2026-09-03",
+	"workers_dev": false,
+	"preview_urls": false,
+	"durable_objects": {
+		"bindings": [{ "name": "RESEARCH_STORE", "class_name": "ResearchStore" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ResearchStore"] }],
+	// Recovery gate (ADR-017): both values are Secrets, set before the first deployment.
+	// The recovery plan Secret exists only during a recovery and is not declared here.
+	"secrets": {
+		"required": ["RESEARCH_STORE_RECOVERY_EPOCH", "RESEARCH_STORE_HOLD"]
+	},
+	// No permanent schedule: every deployment removes a temporary recovery Cron Trigger.
+	"triggers": {
+		"crons": []
+	},
+	"observability": {
+		"enabled": true
+	}
+}

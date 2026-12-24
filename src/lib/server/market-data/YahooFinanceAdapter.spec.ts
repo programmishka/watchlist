@@ -66,6 +66,36 @@ describe('YahooFinanceAdapter mapping', () => {
 		});
 	});
 
+	it('reports an explicit Yahoo dividend rate of 0 as unavailable, because Yahoo does not distinguish "no dividend" from "no data" (TASK-060)', async () => {
+		for (const rate of [0, -0]) {
+			const client = fakeClient(async () => ({ ...AAPL_QUOTE, trailingAnnualDividendRate: rate }));
+			const result = await new YahooFinanceAdapter(client).getQuote('AAPL');
+
+			expect(result?.annualDividend).toBeUndefined();
+			expect(result?.price).toBe(324.96);
+		}
+	});
+
+	it('applies the same dividend mapping in batch lookups', async () => {
+		const client = fakeClient(async () => [
+			{ ...AAPL_QUOTE, trailingAnnualDividendRate: 0 },
+			{ ...AAPL_QUOTE, symbol: 'MSFT' }
+		]);
+
+		const { found } = await new YahooFinanceAdapter(client).getQuotes(['AAPL', 'MSFT']);
+
+		expect(found.map((quote) => quote.annualDividend)).toEqual([undefined, 1.05]);
+	});
+
+	it('passes a positive dividend rate through unchanged and leaves invalid rates to the domain function', async () => {
+		for (const rate of [1.05, -1, Number.NaN]) {
+			const client = fakeClient(async () => ({ ...AAPL_QUOTE, trailingAnnualDividendRate: rate }));
+			const result = await new YahooFinanceAdapter(client).getQuote('AAPL');
+
+			expect(result?.annualDividend).toBe(rate);
+		}
+	});
+
 	it('does not apply GBp or dividend-correction business rules to raw values', async () => {
 		const client = fakeClient(async () => ({
 			symbol: 'SHEL.L',
@@ -242,7 +272,9 @@ describe('YahooFinanceAdapter.getQuotes', () => {
 		await adapter.getQuotes(['AAPL', 'SAP.DE', 'TOM.OL']);
 
 		expect(quote).toHaveBeenCalledTimes(1);
-		expect(quote).toHaveBeenCalledWith(['AAPL', 'SAP.DE', 'TOM.OL']);
+		expect(quote).toHaveBeenCalledWith(['AAPL', 'SAP.DE', 'TOM.OL'], undefined, {
+			fetchOptions: { signal: expect.any(AbortSignal) }
+		});
 	});
 
 	it('identifies a symbol Yahoo silently omitted from a batch result', async () => {
@@ -271,7 +303,7 @@ describe('YahooFinanceAdapter.getQuotes', () => {
 
 		const result = await adapter.getQuotes([]);
 
-		expect(result).toEqual({ found: [], missing: [] });
+		expect(result).toEqual({ found: [], missing: [], failed: [] });
 		expect(quote).not.toHaveBeenCalled();
 	});
 
@@ -340,6 +372,7 @@ describe('YahooFinanceAdapter provider-failure diagnostics (TASK-040)', () => {
 				context: {
 					provider: 'yahoo-finance',
 					operation: 'getQuotes',
+					symbolCount: 2,
 					errorCategory: 'Error',
 					errorMessage: 'provider unavailable'
 				}

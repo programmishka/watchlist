@@ -12,16 +12,9 @@ export class WatchlistNotFoundError extends Error {
 	}
 }
 
-export class NoActiveWatchlistError extends Error {
-	constructor() {
-		super('There is no active Watchlist to delete');
-		this.name = 'NoActiveWatchlistError';
-	}
-}
-
 /**
  * Covers both empty/whitespace-only input and, since TASK-029, symbols that
- * fail the stock-symbol syntax grammar (see `$lib/shared/stockSymbol.ts`).
+ * fail the stock-symbol syntax grammar (see `#lib/shared/stockSymbol.ts`).
  */
 export class InvalidSymbolError extends Error {
 	constructor(symbol: string) {
@@ -68,5 +61,17 @@ export class WatchlistStockLimitReachedError extends Error {
 	constructor(watchlistId: string) {
 		super(`Watchlist ${watchlistId} has reached its maximum stock capacity.`);
 		this.name = 'WatchlistStockLimitReachedError';
+	}
+}
+
+/**
+ * Thrown when the user already owns `MAX_WATCHLISTS_PER_USER` or more
+ * Watchlists (TASK-061). Only creation is rejected; existing Watchlists stay
+ * selectable, editable and deletable.
+ */
+export class WatchlistLimitReachedError extends Error {
+	constructor() {
+		super('The user has reached the maximum number of Watchlists.');
+		this.name = 'WatchlistLimitReachedError';
 	}
 }

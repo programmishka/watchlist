@@ -25,7 +25,8 @@ export interface WatchlistStock {
 	 * must be displayed distinctly from a real numeric `0`.
 	 */
 	distanceToTarget?: number;
-	dividendYield: number;
+	/** Undefined when unavailable (TASK-060), displayed as `—`; a real `0` is a confirmed zero yield. */
+	dividendYield?: number;
 	marketCapBillionsUsd?: number;
 }
 
@@ -41,6 +42,15 @@ export interface TargetPriceMutationResponse {
 	symbol: string;
 	targetPrice: number;
 	distanceToTarget?: number;
+	warnings: WatchlistWarning[];
+}
+
+/**
+ * Response shape of `DELETE /api/target-prices/{symbol}` (TASK-068): the PUT
+ * shape without `targetPrice` and `distanceToTarget`, both now unavailable.
+ */
+export interface TargetPriceClearResponse {
+	symbol: string;
 	warnings: WatchlistWarning[];
 }
 
@@ -120,10 +130,16 @@ export function createWatchlist(name: string): Promise<WatchlistsMetadataRespons
 	});
 }
 
-export function deleteActiveWatchlist(): Promise<WatchlistsMetadataResponse> {
-	return requestJson<WatchlistsMetadataResponse>('/api/watchlists/active', {
-		method: 'DELETE'
-	});
+/**
+ * Calls `DELETE /api/watchlists/{watchlistId}` (TASK-069, SDI-01): the caller
+ * names the Watchlist the user confirmed; the server's active selection never
+ * chooses the target.
+ */
+export function deleteWatchlist(watchlistId: string): Promise<WatchlistsMetadataResponse> {
+	return requestJson<WatchlistsMetadataResponse>(
+		`/api/watchlists/${encodeURIComponent(watchlistId)}`,
+		{ method: 'DELETE' }
+	);
 }
 
 export function addStock(watchlistId: string, symbol: string): Promise<WatchlistView> {
@@ -153,6 +169,12 @@ export function setTargetPrice(
 			body: JSON.stringify({ targetPrice })
 		}
 	);
+}
+
+export function clearTargetPrice(symbol: string): Promise<TargetPriceClearResponse> {
+	return requestJson<TargetPriceClearResponse>(`/api/target-prices/${encodeURIComponent(symbol)}`, {
+		method: 'DELETE'
+	});
 }
 
 /**

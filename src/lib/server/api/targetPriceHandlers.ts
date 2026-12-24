@@ -58,3 +58,33 @@ export async function setTargetPrice(
 	};
 	return json(body);
 }
+
+/**
+ * Response of `DELETE /api/target-prices/{symbol}` (TASK-068): the PUT shape
+ * with `targetPrice` and `distanceToTarget` omitted, because both are now
+ * unavailable. `warnings` is always empty: clearing makes no provider call.
+ */
+export interface TargetPriceClearResponse {
+	symbol: string;
+	warnings: ApiWarning[];
+}
+
+/**
+ * Removes the stored Target Price. Needs no market data, so it never calls
+ * the provider and succeeds while quotes are unavailable or the symbol is in
+ * no Watchlist. Persistence failures propagate and are never reported as a
+ * successful clear.
+ */
+export async function clearTargetPrice(
+	userId: string,
+	symbol: string,
+	targetPriceService: TargetPriceService
+): Promise<Response> {
+	await targetPriceService.clearTargetPrice(userId, symbol);
+	// Validated by the service above; the same canonical key it removed.
+	const body: TargetPriceClearResponse = {
+		symbol: parseStockSymbol(symbol).symbol,
+		warnings: []
+	};
+	return json(body);
+}

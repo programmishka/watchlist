@@ -31,10 +31,14 @@ export class WatchlistQueryService {
 	/** Emits `market_data_incomplete` for a missing quote or missing optional fields; never for a complete quote. */
 	private logMarketDataIncompleteIfAny(
 		symbol: string,
-		marketData: StockMarketData | undefined
+		marketData: StockMarketData | undefined,
+		retrievalFailed: boolean
 	): void {
 		if (!marketData) {
-			this.logger.warn('market_data_incomplete', { symbol, reason: 'provider_quote_missing' });
+			this.logger.warn('market_data_incomplete', {
+				symbol,
+				reason: retrievalFailed ? 'provider_request_failed' : 'provider_quote_missing'
+			});
 			return;
 		}
 
@@ -103,8 +107,9 @@ export class WatchlistQueryService {
 			return { id: watchlist.id, name: watchlist.name, stocks: [], warnings: [] };
 		}
 
-		const { found } = await this.marketDataProvider.getQuotes(watchlist.symbols);
+		const { found, failed = [] } = await this.marketDataProvider.getQuotes(watchlist.symbols);
 		const marketDataBySymbol = new Map(found.map((data) => [data.symbol, data]));
+		const failedSymbols = new Set(failed);
 
 		const requiredCurrencies = [
 			...new Set(
@@ -115,6 +120,10 @@ export class WatchlistQueryService {
 		];
 
 		const warnings: WatchlistQueryWarning[] = [];
+		if (failedSymbols.size > 0) {
+			// Partial retrieval (TASK-074): the rows stay, their values unavailable.
+			warnings.push('market-data-incomplete');
+		}
 		let ratesToUsd: Record<string, number> = {};
 		if (requiredCurrencies.length > 0) {
 			try {
@@ -133,7 +142,7 @@ export class WatchlistQueryService {
 
 		const stocks: WatchlistStock[] = watchlist.symbols.map((symbol) => {
 			const marketData = marketDataBySymbol.get(symbol);
-			this.logMarketDataIncompleteIfAny(symbol, marketData);
+			this.logMarketDataIncompleteIfAny(symbol, marketData, failedSymbols.has(symbol));
 
 			const price = marketData?.price;
 			const currency = marketData?.currency;

@@ -1,8 +1,9 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './support/test';
+import { confirmWatchlistDeletion, requestWatchlistDeletion } from './support/confirmation';
 import { AAPL_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
 import {
 	mockCreateWatchlist,
-	mockDeleteActiveWatchlist,
+	mockDeleteWatchlist,
 	mockSelectActiveWatchlist,
 	mockWatchlistView,
 	mockWatchlistsMetadata
@@ -24,7 +25,8 @@ test.describe('Watchlist management', () => {
 		await input.fill('Main');
 		await page.getByRole('button', { name: 'Add watchlist' }).click();
 
-		expect(createCalls.calls).toEqual(['Main']);
+		// click() does not wait for the request; poll until the route handler has recorded it.
+		await expect.poll(() => createCalls.calls).toEqual(['Main']);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
 		await expect(page.getByText('This watchlist is empty.')).toBeVisible();
 		await expect(input).toHaveValue('');
@@ -68,7 +70,7 @@ test.describe('Watchlist management', () => {
 		await page.getByLabel('Watchlist name').fill('Dividend');
 		await page.getByRole('button', { name: 'Add watchlist' }).click();
 
-		expect(createCalls.calls).toEqual(['Dividend']);
+		await expect.poll(() => createCalls.calls).toEqual(['Dividend']);
 		// "Main" remains a direct tab on desktop, or moves into the responsive
 		// overflow menu on mobile (TASK-035) — either way, the important
 		// guarantee here is that the newly created watchlist becomes active.
@@ -189,6 +191,85 @@ test.describe('Watchlist management', () => {
 		await expect(page.getByRole('alert')).toContainText('Unable to create watchlist right now.');
 	});
 
+	test('shows the watchlist limit, keeps state, and still allows deleting and then creating (TASK-061)', async ({
+		page
+	}) => {
+		const limitMessage =
+			'You can have up to 50 watchlists. Existing watchlists can still be edited or deleted.';
+		await mockWatchlistsMetadata(page, {
+			activeWatchlistId: 'wl-2',
+			watchlists: [
+				{ id: 'wl-1', name: 'Main' },
+				{ id: 'wl-2', name: 'Dividend' }
+			]
+		});
+		await mockWatchlistView(page, 'wl-2', {
+			id: 'wl-2',
+			name: 'Dividend',
+			stocks: [SAP_DE_STOCK],
+			warnings: []
+		});
+		await mockWatchlistView(page, 'wl-1', {
+			id: 'wl-1',
+			name: 'Main',
+			stocks: [AAPL_STOCK],
+			warnings: []
+		});
+		let atLimit = true;
+		const createCalls = await mockCreateWatchlist(page, (name) =>
+			atLimit
+				? {
+						status: 409,
+						body: { error: { code: 'WATCHLIST_LIMIT_REACHED', message: limitMessage } }
+					}
+				: {
+						activeWatchlistId: 'wl-3',
+						watchlists: [
+							{ id: 'wl-1', name: 'Main' },
+							{ id: 'wl-3', name }
+						]
+					}
+		);
+		const deleteCalls = await mockDeleteWatchlist(page, 'wl-2', {
+			activeWatchlistId: 'wl-1',
+			watchlists: [{ id: 'wl-1', name: 'Main' }]
+		});
+		await mockWatchlistView(page, 'wl-3', { id: 'wl-3', name: 'Tech', stocks: [], warnings: [] });
+
+		await page.goto('/');
+		const input = page.getByLabel('Watchlist name');
+		await input.fill('Tech');
+		const rejected = page.waitForResponse(
+			(response) =>
+				response.url().endsWith('/api/watchlists') &&
+				response.request().method() === 'POST' &&
+				response.status() === 409
+		);
+		await page.getByRole('button', { name: 'Add watchlist' }).click();
+		await rejected;
+
+		await expect(page.getByRole('alert')).toHaveText(`Couldn't create watchlist: ${limitMessage}`);
+		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await expect(page.getByRole('tab', { name: 'Tech' })).toHaveCount(0);
+		await expect(input).toHaveValue('Tech');
+		await expect(page.getByText('SAP SE')).toBeVisible();
+
+		// Deletion stays possible at the limit.
+		await confirmWatchlistDeletion(page, 'Dividend');
+		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
+		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
+
+		atLimit = false;
+		await input.fill('Tech');
+		await page.getByRole('button', { name: 'Add watchlist' }).click();
+		await expect.poll(() => createCalls.calls).toEqual(['Tech', 'Tech']);
+		await expect(page.getByRole('tab', { name: 'Tech' })).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByText(limitMessage)).toHaveCount(0);
+	});
+
 	test('keeps the new tab active and shows a content error when the load fails after a successful create', async ({
 		page
 	}) => {
@@ -245,14 +326,12 @@ test.describe('Watchlist management', () => {
 			stocks: [AAPL_STOCK],
 			warnings: []
 		});
-		const deleteCalls = await mockDeleteActiveWatchlist(page, { watchlists: [] });
+		const deleteCalls = await mockDeleteWatchlist(page, 'wl-1', { watchlists: [] });
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => {
-			expect(dialog.message()).toContain('Main');
-			void dialog.dismiss();
-		});
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		const confirmation = await requestWatchlistDeletion(page, 'Main');
+		await confirmation.getByRole('button', { name: 'Cancel' }).click();
+		await expect(confirmation).toHaveCount(0);
 
 		expect(deleteCalls.calls).toHaveLength(0);
 		await expect(page.getByRole('tab', { name: 'Main' })).toBeVisible();
@@ -274,7 +353,7 @@ test.describe('Watchlist management', () => {
 			stocks: [SAP_DE_STOCK],
 			warnings: []
 		});
-		const deleteCalls = await mockDeleteActiveWatchlist(page, {
+		const deleteCalls = await mockDeleteWatchlist(page, 'wl-2', {
 			activeWatchlistId: 'wl-1',
 			watchlists: [
 				{ id: 'wl-1', name: 'Main' },
@@ -289,10 +368,9 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Dividend"' }).click();
+		await confirmWatchlistDeletion(page, 'Dividend');
 
-		expect(deleteCalls.calls).toHaveLength(1);
+		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveCount(0);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
 		await expect(page.getByText('AAPL')).toBeVisible();
@@ -314,7 +392,7 @@ test.describe('Watchlist management', () => {
 			stocks: [AAPL_STOCK],
 			warnings: []
 		});
-		const deleteCalls = await mockDeleteActiveWatchlist(page, {
+		const deleteCalls = await mockDeleteWatchlist(page, 'wl-1', {
 			activeWatchlistId: 'wl-2',
 			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
 		});
@@ -326,10 +404,9 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
-		expect(deleteCalls.calls).toHaveLength(1);
+		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveCount(0);
 		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
 			'aria-selected',
@@ -351,13 +428,12 @@ test.describe('Watchlist management', () => {
 			stocks: [AAPL_STOCK],
 			warnings: []
 		});
-		const deleteCalls = await mockDeleteActiveWatchlist(page, { watchlists: [] });
+		const deleteCalls = await mockDeleteWatchlist(page, 'wl-1', { watchlists: [] });
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
-		expect(deleteCalls.calls).toHaveLength(1);
+		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByText('No watchlist has been created yet.')).toBeVisible();
 		await expect(page.getByRole('tablist')).toHaveCount(0);
 		// No watchlists remain, so there is no active tab to attach a delete control to (TASK-034 §15).
@@ -377,18 +453,166 @@ test.describe('Watchlist management', () => {
 			stocks: [AAPL_STOCK],
 			warnings: []
 		});
-		await mockDeleteActiveWatchlist(page, {
+		await mockDeleteWatchlist(page, 'wl-1', {
 			status: 500,
 			body: { error: { code: 'INTERNAL_ERROR', message: 'Unable to delete watchlist right now.' } }
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
 		await expect(page.getByText('AAPL')).toBeVisible();
 		await expect(page.getByRole('alert')).toContainText('Unable to delete watchlist right now.');
+	});
+
+	test('names the confirmed watchlist in the request and follows the server result when another watchlist is active there (SDI-01)', async ({
+		page
+	}) => {
+		// The browser shows Main (wl-1) as active and the user confirms deleting it, while the
+		// server's active selection is Dividend (wl-2): the old implicit route would have deleted wl-2.
+		await mockWatchlistsMetadata(page, {
+			activeWatchlistId: 'wl-1',
+			watchlists: [
+				{ id: 'wl-1', name: 'Main' },
+				{ id: 'wl-2', name: 'Dividend' }
+			]
+		});
+		await mockWatchlistView(page, 'wl-1', {
+			id: 'wl-1',
+			name: 'Main',
+			stocks: [AAPL_STOCK],
+			warnings: []
+		});
+		const deleteCalls = await mockDeleteWatchlist(page, 'wl-1', {
+			activeWatchlistId: 'wl-2',
+			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
+		});
+		await mockWatchlistView(page, 'wl-2', {
+			id: 'wl-2',
+			name: 'Dividend',
+			stocks: [SAP_DE_STOCK],
+			warnings: []
+		});
+		const deleteRequests: string[] = [];
+		page.on('request', (request) => {
+			if (request.method() === 'DELETE') {
+				deleteRequests.push(new URL(request.url()).pathname);
+			}
+		});
+
+		await page.goto('/');
+		await confirmWatchlistDeletion(page, 'Main');
+
+		await expect.poll(() => deleteCalls.calls).toEqual(['wl-1']);
+		await expect(page.getByRole('tab', { name: 'Main' })).toHaveCount(0);
+		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await expect(page.getByText('SAP.DE')).toBeVisible();
+		expect(deleteRequests).toEqual(['/api/watchlists/wl-1']);
+	});
+
+	test('blocks a duplicate deletion while one is in flight and sends a single request', async ({
+		page
+	}) => {
+		await mockWatchlistsMetadata(page, {
+			activeWatchlistId: 'wl-1',
+			watchlists: [
+				{ id: 'wl-1', name: 'Main' },
+				{ id: 'wl-2', name: 'Dividend' }
+			]
+		});
+		await mockWatchlistView(page, 'wl-1', {
+			id: 'wl-1',
+			name: 'Main',
+			stocks: [AAPL_STOCK],
+			warnings: []
+		});
+		await mockWatchlistView(page, 'wl-2', {
+			id: 'wl-2',
+			name: 'Dividend',
+			stocks: [SAP_DE_STOCK],
+			warnings: []
+		});
+		let deleteRequests = 0;
+		let release: (() => void) | undefined;
+		const released = new Promise<void>((resolve) => (release = resolve));
+		await page.route('**/api/watchlists/wl-1', async (route) => {
+			if (route.request().method() !== 'DELETE') {
+				await route.fallback();
+				return;
+			}
+			deleteRequests++;
+			await released;
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					activeWatchlistId: 'wl-2',
+					watchlists: [{ id: 'wl-2', name: 'Dividend' }]
+				})
+			});
+		});
+
+		await page.goto('/');
+		const removeButton = page.getByRole('button', { name: 'Remove watchlist "Main"' });
+		await confirmWatchlistDeletion(page, 'Main');
+
+		await expect(removeButton).toBeDisabled();
+		await expect(removeButton).toHaveAttribute('aria-busy', 'true');
+		release?.();
+
+		await expect(page.getByRole('tab', { name: 'Main' })).toHaveCount(0);
+		await expect(page.getByText('SAP.DE')).toBeVisible();
+		expect(deleteRequests).toBe(1);
+	});
+
+	test('keeps every tab and shows the error when the confirmed watchlist no longer exists', async ({
+		page
+	}, testInfo) => {
+		await mockWatchlistsMetadata(page, {
+			activeWatchlistId: 'wl-1',
+			watchlists: [
+				{ id: 'wl-1', name: 'Main' },
+				{ id: 'wl-2', name: 'Dividend' }
+			]
+		});
+		const viewCalls = await mockWatchlistView(page, 'wl-1', {
+			id: 'wl-1',
+			name: 'Main',
+			stocks: [AAPL_STOCK],
+			warnings: []
+		});
+		const deleteCalls = await mockDeleteWatchlist(page, 'wl-1', {
+			status: 404,
+			body: { error: { code: 'WATCHLIST_NOT_FOUND', message: 'The watchlist was not found.' } }
+		});
+
+		await page.goto('/');
+		await confirmWatchlistDeletion(page, 'Main');
+
+		await expect.poll(() => deleteCalls.calls).toEqual(['wl-1']);
+		await expect(page.getByRole('alert')).toContainText('The watchlist was not found.');
+		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByRole('button', { name: 'Remove watchlist "Main"' })).toBeEnabled();
+		await expect(page.getByText('AAPL')).toBeVisible();
+		expect(viewCalls.calls).toEqual(['wl-1']);
+
+		// Dividend is still listed. The mobile direct-tab capacity is 1 (TASK-035), so there the
+		// inactive Watchlist is an item of the "Watchlists" overflow disclosure, not a tab.
+		if (testInfo.project.name === 'chromium-mobile') {
+			await expect(page.getByRole('tab')).toHaveCount(1);
+			await page.getByRole('button', { name: 'Watchlists' }).click();
+			await expect(page.getByRole('button', { name: 'Dividend', exact: true })).toBeVisible();
+		} else {
+			await expect(page.getByRole('tab')).toHaveCount(2);
+			await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
+				'aria-selected',
+				'false'
+			);
+		}
 	});
 
 	test('keeps the replacement tab active and shows a content error when the replacement load fails', async ({
@@ -407,7 +631,7 @@ test.describe('Watchlist management', () => {
 			stocks: [AAPL_STOCK],
 			warnings: []
 		});
-		await mockDeleteActiveWatchlist(page, {
+		await mockDeleteWatchlist(page, 'wl-1', {
 			activeWatchlistId: 'wl-2',
 			watchlists: [{ id: 'wl-2', name: 'Dividend' }]
 		});
@@ -422,8 +646,7 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveCount(0);
 		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
@@ -510,7 +733,7 @@ test.describe('Watchlist management', () => {
 		await expect(input).toHaveValue('A'.repeat(50));
 		await page.getByRole('button', { name: 'Add watchlist' }).click();
 
-		expect(createCalls.calls).toEqual(['A'.repeat(50)]);
+		await expect.poll(() => createCalls.calls).toEqual(['A'.repeat(50)]);
 	});
 
 	test('mobile layout keeps create/delete controls and tabs usable without page overflow', async ({

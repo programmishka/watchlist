@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { StockAllocationResponse, WatchlistStock } from '$lib/client/watchlistApi';
+	import type { StockAllocationResponse, WatchlistStock } from '#lib/client/watchlistApi.js';
 	import {
 		formatNumber,
 		formatPercentage,
@@ -7,13 +7,15 @@
 		formatSignedPercentage,
 		formatWholeEuro,
 		MISSING_VALUE_PLACEHOLDER
-	} from '$lib/client/format';
-	import { distanceStateFor } from '$lib/client/distancePresentation';
-	import { SORTABLE_STOCK_COLUMNS } from '$lib/client/sortableStockColumns';
-	import type { WatchlistSort, WatchlistSortColumn } from '$lib/client/watchlistSort';
+	} from '#lib/client/format.js';
+	import { distanceStateFor } from '#lib/client/distancePresentation.js';
+	import { SORTABLE_STOCK_COLUMNS } from '#lib/client/sortableStockColumns.js';
+	import type { WatchlistSort, WatchlistSortColumn } from '#lib/client/watchlistSort.js';
 	import TargetPriceCell, {
 		type TargetPriceSaveResult
-	} from '$lib/components/TargetPriceCell.svelte';
+	} from '#lib/components/TargetPriceCell.svelte';
+	import ResearchStatusIndicator from '#lib/components/ResearchStatusIndicator.svelte';
+	import type { ResearchIndicatorState } from '#lib/client/researchPresentation.js';
 
 	interface Props {
 		stocks: WatchlistStock[];
@@ -23,6 +25,9 @@
 		onSort: (column: WatchlistSortColumn) => void;
 		onRemove: (symbol: string) => void;
 		onSaveTargetPrice: (symbol: string, targetPrice: number) => Promise<TargetPriceSaveResult>;
+		onClearTargetPrice: (symbol: string) => Promise<TargetPriceSaveResult>;
+		researchIndicatorFor: (symbol: string) => ResearchIndicatorState;
+		onOpenResearch: (symbol: string) => void;
 	}
 
 	let {
@@ -32,7 +37,10 @@
 		allocationBySymbol,
 		onSort,
 		onRemove,
-		onSaveTargetPrice
+		onSaveTargetPrice,
+		onClearTargetPrice,
+		researchIndicatorFor,
+		onOpenResearch
 	}: Props = $props();
 
 	// Card mode has no sortable column headers (§45), so it exposes an
@@ -85,6 +93,14 @@
 			<div class="card-header">
 				<span class="symbol">{stock.symbol}</span>
 				<span class="card-name">{stock.name ?? MISSING_VALUE_PLACEHOLDER}</span>
+				<span class="card-research">
+					<ResearchStatusIndicator
+						symbol={stock.symbol}
+						state={researchIndicatorFor(stock.symbol)}
+						showLabel
+						onOpen={onOpenResearch}
+					/>
+				</span>
 			</div>
 
 			<div class="card-valuation">
@@ -99,6 +115,7 @@
 						targetPrice={stock.targetPrice}
 						{busy}
 						onSave={onSaveTargetPrice}
+						onClear={onClearTargetPrice}
 					/>
 				</div>
 				<div class="card-field">
@@ -206,14 +223,21 @@
 	.card-header {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 0.5rem;
+		align-items: center;
+		gap: 0.25rem 0.5rem;
 	}
 
 	.card-header .symbol {
 		font-size: 1.1rem;
 		font-weight: 700;
 		overflow-wrap: break-word;
+	}
+
+	/* The written-out status wraps onto its own line when the header is narrow. */
+	.card-research {
+		min-width: 0;
+		max-width: 100%;
+		margin-left: auto;
 	}
 
 	.card-name {

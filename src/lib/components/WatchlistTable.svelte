@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { StockAllocationResponse, WatchlistStock } from '$lib/client/watchlistApi';
+	import type { StockAllocationResponse, WatchlistStock } from '#lib/client/watchlistApi.js';
 	import {
 		formatNumber,
 		formatPercentage,
@@ -7,13 +7,15 @@
 		formatWholeEuro,
 		isDisplayableNumber,
 		MISSING_VALUE_PLACEHOLDER
-	} from '$lib/client/format';
-	import type { WatchlistSort, WatchlistSortColumn } from '$lib/client/watchlistSort';
-	import { distanceStateFor } from '$lib/client/distancePresentation';
-	import { SORTABLE_STOCK_COLUMNS } from '$lib/client/sortableStockColumns';
+	} from '#lib/client/format.js';
+	import type { WatchlistSort, WatchlistSortColumn } from '#lib/client/watchlistSort.js';
+	import { distanceStateFor } from '#lib/client/distancePresentation.js';
+	import { SORTABLE_STOCK_COLUMNS } from '#lib/client/sortableStockColumns.js';
 	import TargetPriceCell, {
 		type TargetPriceSaveResult
-	} from '$lib/components/TargetPriceCell.svelte';
+	} from '#lib/components/TargetPriceCell.svelte';
+	import ResearchStatusIndicator from '#lib/components/ResearchStatusIndicator.svelte';
+	import type { ResearchIndicatorState } from '#lib/client/researchPresentation.js';
 
 	interface Props {
 		stocks: WatchlistStock[];
@@ -23,6 +25,9 @@
 		onSort: (column: WatchlistSortColumn) => void;
 		onRemove: (symbol: string) => void;
 		onSaveTargetPrice: (symbol: string, targetPrice: number) => Promise<TargetPriceSaveResult>;
+		onClearTargetPrice: (symbol: string) => Promise<TargetPriceSaveResult>;
+		researchIndicatorFor: (symbol: string) => ResearchIndicatorState;
+		onOpenResearch: (symbol: string) => void;
 	}
 
 	let {
@@ -32,7 +37,10 @@
 		allocationBySymbol,
 		onSort,
 		onRemove,
-		onSaveTargetPrice
+		onSaveTargetPrice,
+		onClearTargetPrice,
+		researchIndicatorFor,
+		onOpenResearch
 	}: Props = $props();
 
 	function ariaSortFor(column: WatchlistSortColumn): 'ascending' | 'descending' | 'none' {
@@ -95,7 +103,21 @@
 				{@const formattedSavingsAmount = formatWholeEuro(savingsAmount)}
 				<tr class="stock-row">
 					<td class="symbol">{stock.symbol}</td>
-					<td class="name">{stock.name ?? MISSING_VALUE_PLACEHOLDER}</td>
+					<td class="name">
+						<!-- The Research marker sits right after the company name instead of adding a
+						     column, so the Valuation columns keep their measured widths. A long name
+						     is truncated and keeps its full text as a tooltip; the marker never shrinks. -->
+						<div class="identity">
+							<span class="name-text" title={stock.name}
+								>{stock.name ?? MISSING_VALUE_PLACEHOLDER}</span
+							>
+							<ResearchStatusIndicator
+								symbol={stock.symbol}
+								state={researchIndicatorFor(stock.symbol)}
+								onOpen={onOpenResearch}
+							/>
+						</div>
+					</td>
 					<td
 						class="numeric"
 						title={isDisplayableNumber(stock.marketCapBillionsUsd) ? formattedMarketCap : undefined}
@@ -118,6 +140,7 @@
 							targetPrice={stock.targetPrice}
 							{busy}
 							onSave={onSaveTargetPrice}
+							onClear={onClearTargetPrice}
 						/>
 					</td>
 					<td
@@ -239,6 +262,26 @@
 		white-space: normal;
 		word-break: break-word;
 		overflow-wrap: break-word;
+	}
+
+	/* The name and the Research marker form one unit: the marker follows the
+	   visible name instead of sitting at the far end of the cell. Only the name
+	   gives way (one line, then an ellipsis; the full name is its tooltip); the
+	   marker keeps its size and stays operable. */
+	.identity {
+		display: flex;
+		align-items: center;
+		justify-content: flex-start;
+		gap: 0.25rem;
+		min-width: 0;
+	}
+
+	.name-text {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	/* Symbols can exceed the compact column width (e.g. exchange-suffixed

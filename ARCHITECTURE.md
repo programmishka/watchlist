@@ -1,2883 +1,2259 @@
-# Watchlist Architecture
+# Watchlist — Architecture
 
-## 1. Purpose
+This document describes the **currently implemented** architecture of Watchlist: what the
+system does, how it is structured, why it is structured that way, and where its limits are.
+It is written to be read on its own. Architecture Decision Records under
+[`docs/decisions/`](docs/decisions/README.md) give more depth on individual decisions, but
+they are not required to follow this text.
 
-Watchlist is a small web application for maintaining personal stock watchlists and supporting an investment strategy based on target prices, dividend yields, market capitalization, and weighted investment allocation.
+Accepted designs that are not yet implemented are kept out of this document. The only
+exception is a short, clearly labelled pointer in [§16](#16-stock-research-status) to the
+Stock Research target design. Research is implemented locally and not deployed: its storage and REST API
+are described in [§8.3](#83-research-storage-and-api-implemented-not-deployed) and
+[§7.5](#75-research-api), and its user interface (status indicators, the detail drawer and the Research
+Overview) in [§10.6](#106-research-workspace-indicators-and-detail-drawer).
 
-The application originated as a personal single-user tool. The new implementation shall remain lightweight while being designed for multiple users from the beginning.
+Contents:
 
-The project also serves as a learning project. Architectural simplicity, maintainability, and understandable technology choices are preferred over enterprise-scale patterns.
-
----
-
-## 2. Goals
-
-The application shall:
-
-* provide multiple independent stock watchlists per user;
-* retrieve current stock information from an external market-data provider;
-* support stocks from international home exchanges and their respective trading currencies;
-* maintain user-specific target prices independently of individual watchlists;
-* calculate target-price distance;
-* calculate normalized dividend yield;
-* convert market capitalization to USD;
-* distribute an available investment amount across stocks according to their target-price distance;
-* support multiple authenticated users with isolated data;
-* require no application-managed passwords;
-* run with zero infrastructure cost under expected usage;
-* keep business logic on the server;
-* keep the browser focused on presentation and UI-related state;
-* isolate unstable external APIs from application and domain logic;
-* remain small enough to understand and maintain as a personal project.
-
----
-
-## 3. Non-Goals
-
-The initial implementation does not aim to provide:
-
-* real-time or tick-level market data;
-* a trading or brokerage integration;
-* automatic order execution;
-* portfolio accounting;
-* transaction history;
-* collaborative watchlist editing;
-* sharing of watchlists between users;
-* automatic cleanup of unused target prices;
-* automatic recalculation of investment allocation after every relevant change;
-* persistent investment-allocation results;
-* persistent market-data caching;
-* comprehensive account administration;
-* self-managed passwords;
-* automated end-to-end testing against the production infrastructure.
-
-These capabilities may be reconsidered later.
+1. [Introduction and goals](#1-introduction-and-goals)
+2. [Constraints and quality priorities](#2-constraints-and-quality-priorities)
+3. [System context](#3-system-context)
+4. [Solution strategy and technology choices](#4-solution-strategy-and-technology-choices)
+5. [Domain model and business rules](#5-domain-model-and-business-rules)
+6. [Building blocks and dependency direction](#6-building-blocks-and-dependency-direction)
+7. [Backend: request processing, authentication and API](#7-backend-request-processing-authentication-and-api)
+8. [Persistence and data ownership](#8-persistence-and-data-ownership)
+9. [Market data and exchange-rate integration](#9-market-data-and-exchange-rate-integration)
+10. [Frontend architecture](#10-frontend-architecture)
+11. [Representative runtime flows](#11-representative-runtime-flows)
+12. [Security and resource boundaries](#12-security-and-resource-boundaries)
+13. [Error handling and observability](#13-error-handling-and-observability)
+14. [Runtime and deployment topology](#14-runtime-and-deployment-topology)
+15. [Quality attributes, trade-offs and known limitations](#15-quality-attributes-trade-offs-and-known-limitations)
+16. [Stock Research status](#16-stock-research-status)
+17. [Key decisions](#17-key-decisions)
 
 ---
 
-## 4. Architectural Constraints
+## 1. Introduction and goals
 
-### 4.1 Cost
+### 1.1 Product context
 
-The application is a hobby and learning project.
+Watchlist supports an investor who already holds, or closely follows, a portfolio of
+individual stocks and invests new money into it regularly. The central question it answers
+is: **given my own valuation of each stock, where should the next savings amount go?**
 
-The target infrastructure cost is:
+The user records a **Target Price** for each stock: the price against which they judge the
+current market price. The application loads current market data, computes each stock's
+**Distance to Target** and, when asked, distributes a savings amount across the active
+Watchlist so that stocks trading closer to or below their Target Price receive a larger
+share. The same view also works as a decision aid for individual investments, without
+running an allocation.
 
-> **0 EUR per month under normal expected usage.**
+The application is advisory. It never places orders, keeps no transaction history and does
+not persist allocation results.
 
-Services should therefore preferably provide free plans with hard usage limits rather than automatically creating usage-based charges.
+### 1.2 Implemented capabilities
 
-Expected usage is very low. Initially, only one user is expected, with potentially a small number of additional users later.
+- Multiple named Watchlists per user (up to 50), with a persisted active Watchlist.
+- Adding stocks by symbol, restricted to equities the market-data provider recognizes;
+  removing stocks.
+- One Target Price per user and symbol, shared by every Watchlist and kept when a stock is
+  removed until the user explicitly clears it (up to 5,000 retained entries per user).
+- A composed Watchlist view with company name, price, trading currency, dividend yield,
+  market capitalization in billions of USD, Target Price and Distance to Target.
+- An on-demand Investment Allocation of a whole-Euro savings amount across the active
+  Watchlist.
+- Client-side filtering by company name and sorting by the eight market and valuation
+  columns (Savings Amount and row actions are not sortable).
+- A responsive interface: a comparison table on wide screens and stock cards on narrower
+  screens.
+- Per-user isolation, using identities verified from Cloudflare Access.
 
-### 4.2 Simplicity
+Stock Research (implemented locally, not deployed): a compact Research status per stock in the Valuation
+Table and Cards, a detail drawer to read, append and correct documented reviews with fiscal review
+scheduling, and a responsive Research Overview of the active Watchlist (a Valuation / Research view switch,
+a status dashboard, filtering and sorting) and a read-only, lazily loaded review history in the same drawer
+([§10.6](#106-research-workspace-indicators-and-detail-drawer)). What is still missing is operational; see
+[§16](#16-stock-research-status).
 
-The architecture shall avoid unnecessary infrastructure.
+### 1.3 Architectural goals
 
-In particular:
+| Goal | How it shows up in the architecture |
+| --- | --- |
+| Correct, explainable financial rules | Formulas live in small pure server-side functions with explicit edge cases ([§5](#5-domain-model-and-business-rules)). |
+| Strict per-user isolation | Identity comes only from a verified Access token; every repository call is scoped by it ([§7.2](#72-authentication-and-user-identity)). |
+| Resilience to unreliable providers | Partial market data and FX outages degrade single values rather than the whole view ([§9](#9-market-data-and-exchange-rate-integration)). |
+| Small, understandable system | One SvelteKit codebase, one Worker, one KV namespace, no separate backend service ([§4](#4-solution-strategy-and-technology-choices)). |
+| Zero running cost at expected usage | Only platform services with free tiers ([§2](#2-constraints-and-quality-priorities)). |
+| Replaceable external dependencies | Yahoo Finance and Frankfurter sit behind application-owned interfaces ([§9](#9-market-data-and-exchange-rate-integration)). |
 
-* no separate heavyweight backend application;
-* no Java/Spring Boot backend;
-* no relational DBMS;
-* no microservices;
-* no application-managed identity database unless future requirements make one necessary.
+### 1.4 Non-goals
 
-### 4.3 Server-Owned Business Logic
-
-Business logic belongs to the server.
-
-Svelte components and client-side stores MUST NOT contain investment calculations, persistence logic, authentication logic, or external-provider integration logic.
-
----
-
-## 5. Technology Stack
-
-| Concern              | Technology                                                  |
-| -------------------- | ----------------------------------------------------------- |
-| Language             | TypeScript                                                  |
-| Frontend             | Svelte 5                                                    |
-| Full-stack framework | SvelteKit                                                   |
-| Server runtime       | Cloudflare Workers                                          |
-| Deployment           | Cloudflare                                                  |
-| Authentication       | Cloudflare Access                                           |
-| Login mechanism      | Email One-Time PIN                                          |
-| Persistence          | Cloudflare Workers KV                                       |
-| Market data          | Yahoo Finance                                               |
-| Yahoo integration    | `yahoo-finance2`                                            |
-| FX data              | Frankfurter API                                             |
-| API style            | JSON over HTTP / REST-style endpoints                       |
-| Unit testing         | TypeScript test framework selected during project bootstrap |
-| Styling              | Native CSS                                                  |
-| Responsive Design    | CSS Grid, Flexbox, and media/container queries              |
-
-A separate Node.js backend application is not planned.
-
-SvelteKit server functionality provides the backend part of the application.
-
-### 5.1 UI and Styling
-
-The application uses modern native CSS for layout, styling, and responsive
-design.
-
-No general-purpose CSS framework such as Tailwind CSS, Bootstrap, or
-Semantic UI is planned.
-
-Preferred CSS capabilities include:
-
-- CSS Grid;
-- Flexbox;
-- media queries;
-- container queries where appropriate;
-- modern responsive sizing functions such as `min()`, `max()`, and `clamp()`.
-
-Small Svelte-native headless component libraries may be introduced when
-they provide a concrete benefit for complex interactive or accessibility-
-sensitive components.
-
-Bits UI is the preferred candidate if such a library becomes necessary.
-
-Do not introduce a UI component library or CSS framework without a concrete
-requirement.
+Real-time or tick-level data, brokerage integration or order execution, portfolio
+accounting, sharing or collaboration between users, automatic recalculation of allocations,
+persisted allocation results, persistent market-data caching, application-managed accounts
+or passwords, and automated end-to-end testing against production infrastructure.
 
 ---
 
-## 6. High-Level Architecture
+## 2. Constraints and quality priorities
 
-```text
-                         User
-                          |
-                          v
-                 Cloudflare Access
-                  Email One-Time PIN
-                          |
-                          v
-+------------------------------------------------------+
-|                  Cloudflare                         |
-|                                                     |
-|                  SvelteKit                          |
-|                                                     |
-|   +-------------------+     +-------------------+   |
-|   |   Svelte Client   |     |  SvelteKit Server |   |
-|   |                   |     |                   |   |
-|   | Components        | --> | HTTP endpoints    |   |
-|   | UI state          |     | Application logic |   |
-|   | Filtering         |     | Domain logic      |   |
-|   | Sorting           |     | Authorization     |   |
-|   | Dialog state      |     |                   |   |
-|   +-------------------+     +---------+---------+   |
-|                                       |             |
-|                            +----------+----------+  |
-|                            |                     |  |
-|                            v                     v  |
-|                      Workers KV          Provider Adapters
-|                                                |    |
-+------------------------------------------------|----+
-                                                 |
-                                   +-------------+-------------+
-                                   |                           |
-                                   v                           v
-                              Yahoo Finance              Frankfurter
-                              Market Data                 FX Rates
+### 2.1 Constraints
+
+| Constraint | Consequence |
+| --- | --- |
+| **Cost:** 0 EUR per month under normal expected usage (one user initially, a small number later). | Services with free tiers and hard limits are preferred over usage-billed services. |
+| **Simplicity:** a personal and learning project maintained by one person. | No separate backend application, no microservices, no relational database service, no application-managed identity store. The one deliberate exception is the Research storage: a second, private Worker hosting embedded SQLite in a Durable Object ([§8.3](#83-research-storage-and-api-implemented-not-deployed), [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md)). |
+| **Server-authoritative business logic.** | The server validates input and computes every authoritative result. Svelte components and client state hold no investment calculations, persistence, authentication or provider integration. Small pure, dependency-free rules (symbol grammar, input bounds, the Research domain) may be shared with the browser for early validation and non-authoritative previews; the server still applies them independently ([ADR-006](docs/decisions/ADR-006-server-owned-business-logic.md)). |
+| **Unofficial market-data source.** | Yahoo Finance may change without notice, so it is isolated and its failures are treated as expected. |
+| **Secrets never in the repository.** | Access configuration lives only in Cloudflare Worker Secrets. |
+
+### 2.2 Quality priorities
+
+In order of precedence when they conflict:
+
+1. **Correctness of financial results.** A wrong allocation is worse than an unavailable one.
+   Missing price, market cap, Target Price, Distance to Target and dividend yield are
+   represented as unavailable (`undefined`, shown as `—`) rather than as a number
+   ([§5.5](#55-dividend-yield)).
+2. **Security and isolation.** No request can read or change another user's data.
+3. **Maintainability.** Clear boundaries, small modules, pure functions and extensive tests.
+4. **Availability under partial failure.** The Watchlist stays usable when individual quotes
+   or exchange rates are missing.
+5. **Performance.** Request volume is very low; the design favours simplicity over caching
+   or precomputation.
+
+---
+
+## 3. System context
+
+```mermaid
+flowchart LR
+    user(["Investor (browser)"])
+    access["Cloudflare Access<br/>email allowlist + One-Time PIN"]
+    subgraph cloudflare["Cloudflare account"]
+        worker["Watchlist Worker<br/>SvelteKit UI + JSON API"]
+        kv[("Workers KV<br/>WATCHLIST_KV")]
+        logs["Workers Logs"]
+    end
+    yahoo["Yahoo Finance<br/>(unofficial API via yahoo-finance2)"]
+    frankfurter["Frankfurter<br/>exchange-rate API"]
+
+    user -->|HTTPS| access
+    access -->|"request + Cf-Access-Jwt-Assertion"| worker
+    worker -->|"per-user documents"| kv
+    worker -->|"quotes, equity resolution"| yahoo
+    worker -->|"rates to USD"| frankfurter
+    worker -.->|"anomaly diagnostics"| logs
 ```
 
----
-
-## 7. Client / Server Boundary
-
-### 7.1 Client Responsibilities
-
-The browser is responsible for presentation and UI-related state.
-
-Examples include:
-
-* selected tab in the currently rendered UI;
-* filter text;
-* table sorting;
-* new-symbol input;
-* new-watchlist-name input;
-* total-savings input;
-* dialog visibility;
-* loading state;
-* error presentation;
-* formatting values for display;
-* parsing locale-specific numeric input;
-* displaying server-provided stock data.
-
-Filtering and sorting are client-side operations because the complete current watchlist is already available in the browser.
-
-Filtering MUST NOT cause server requests for each keystroke.
-
-### 7.2 Server Responsibilities
-
-The server is responsible for:
-
-* authenticated-user identification;
-* authorization;
-* watchlist management;
-* target-price management;
-* persistence;
-* Yahoo Finance communication;
-* exchange-rate communication;
-* provider-data normalization;
-* target-price-distance calculation;
-* dividend normalization;
-* dividend-yield calculation;
-* market-cap conversion;
-* investment-factor calculation;
-* savings allocation;
-* invested-total calculation;
-* validation of business inputs.
-
-### 7.3 Architectural Rule
-
-Business formulas MUST have a single server-side implementation.
-
-For example, the client MUST NOT independently calculate `distanceToTarget` from `price` and `targetPrice`.
+| External system | Role | Trust and failure model |
+| --- | --- | --- |
+| Cloudflare Access | Authenticates users before any request reaches the Worker and attaches a signed JWT. | The JWT is verified again in the Worker; nothing is accepted on trust. |
+| Workers KV | Stores each user's Watchlists and Target Prices. | Eventually consistent; failures surface as `PERSISTENCE_ERROR`. |
+| Yahoo Finance | Supplies current quotes and identifies whether a symbol is an equity. | Unofficial and unstable; a global failure makes market-data operations unavailable, while a missing symbol degrades one row. |
+| Frankfurter | Supplies exchange rates for converting market capitalization to USD. | Optional input; an outage only hides non-USD market caps. |
+| Workers Logs | Receives structured anomaly diagnostics. | Operational aid only. Application diagnostics use an allowlist that excludes user identity, Target Prices and savings amounts, but they do contain stock symbols ([§13.2](#132-diagnostics)). |
 
 ---
 
-## 8. Authentication and Authorization
+## 4. Solution strategy and technology choices
 
-### 8.1 Authentication
+The system is a **single full-stack SvelteKit application deployed as one Cloudflare
+Worker**. The same codebase serves the browser UI and a small JSON API. Business rules are
+implemented once as pure functions and are authoritative on the server. Infrastructure and external providers
+sit behind narrow interfaces chosen by the application.
 
-Authentication is handled by Cloudflare Access.
+| Concern | Choice | Rationale | Trade-off | ADR |
+| --- | --- | --- | --- | --- |
+| UI and API framework | Svelte 5 (runes), SvelteKit 3, TypeScript | One codebase for UI and API; fine-grained reactivity suits filtering and sorting already-loaded data; no global state library needed. | Coupled to SvelteKit's adapter model, which limits Worker exports (relevant to Research, [§16](#16-stock-research-status)). | [ADR-001](docs/decisions/ADR-001-full-stack-sveltekit.md) |
+| Runtime and hosting | Cloudflare Workers via `@sveltejs/adapter-cloudflare` | Request-driven, serverless, no always-on server, free tier fits the usage. | Workers runtime rather than full Node.js; dependencies must be verified under `workerd`. | [ADR-002](docs/decisions/ADR-002-cloudflare-workers-runtime.md) |
+| Authentication | Cloudflare Access (email One-Time PIN) plus server-side JWT verification with `jose` | No passwords or account management in the application; identity is cryptographically verified in the Worker. Normal local preview has no Access token and is therefore unauthenticated; an authenticated local run needs temporary synthetic test setup. | [ADR-003](docs/decisions/ADR-003-cloudflare-access-jwt-identity.md) |
+| Persistence (Valuation) | Workers KV, two JSON documents per user | Tiny per-user datasets, no joins, no multi-user transactions. | Eventual consistency and no compare-and-swap (last writer wins). | [ADR-004](docs/decisions/ADR-004-kv-per-user-documents.md) |
+| Persistence (Research; implemented, used by the Research drawer through the REST API, not deployed) | One SQLite-backed Durable Object per user in a separate private Worker, reached by typed RPC | A history that must never silently lose an acknowledged review needs an atomic read-check-write, which KV cannot provide. | A second Worker, a two-process local workflow, ordered deployment, additive-only schema and RPC evolution. | [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md), [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) |
+| Market data and FX | `MarketDataProvider` (Yahoo via `yahoo-finance2`) and `ExchangeRateProvider` (Frankfurter) | Providers can be replaced; provider quirks stay in adapters. | An extra mapping layer. | [ADR-005](docs/decisions/ADR-005-provider-abstractions.md) |
+| Business logic placement | Pure server-side functions; small client-safe shared modules for input grammar and bounds | One implementation of each rule; the browser can pre-validate without duplicating logic. | The browser always waits for the server for derived values. | [ADR-006](docs/decisions/ADR-006-server-owned-business-logic.md) |
+| Frontend state | One `WatchlistWorkspace` rune class per page instance | Workflow and reset rules in one unit-testable place; no state leaks between SSR requests. | One more client layer. | [ADR-010](docs/decisions/ADR-010-per-instance-watchlist-workspace.md) |
+| Styling | Native CSS (Grid, Flexbox, media queries, custom properties) | No framework is needed at this size. | Visual conventions are maintained by hand in `src/app.css`. | — |
+| Testing | Vitest for unit and application tests; Vitest with `@cloudflare/vitest-plugin` on real `workerd` and SQLite for the Research storage; Playwright with intercepted `/api/*` | Fast, deterministic tests with no network or cloud dependency; storage guarantees are platform properties that fakes cannot prove. | Real provider and Cloudflare behaviour is verified manually after deployment. | [ADR-011](docs/decisions/ADR-011-test-strategy.md) |
 
-The initial login mechanism is Email One-Time PIN.
-
-This allows users to authenticate using any supported email account, including Proton Mail, without Proton itself acting as an identity provider.
-
-The application MUST NOT:
-
-* store passwords;
-* hash passwords;
-* implement password reset;
-* implement authentication credentials itself.
-
-### 8.2 User Identity
-
-The authenticated Cloudflare Access identity is the source of the application user identity.
-
-**Production (TASK-026, superseding TASK-008's `ctx.access` mechanism):** This Worker deploys with Static Assets (`assets.binding`/`assets.directory` in `wrangler.jsonc`), and current Cloudflare documentation states that Workers with Static Assets execute behind an internal router Worker that does not forward `ctx.access` to the user Worker — Access still protects the deployment, but the native `ctx.access` API is unavailable to application code in this topology. Production authentication therefore derives identity from the `Cf-Access-Jwt-Assertion` header Access attaches to every authenticated request, cryptographically verified with `jose` against Cloudflare's JWKS (`<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, fetched via `createRemoteJWKSet`, never hardcoded keys), with explicit issuer (`ACCESS_TEAM_DOMAIN`) and audience (`ACCESS_AUD`) validation and normal JWT expiration enforcement. The verified `sub` claim is used as the application user ID; the verified `email` claim is optional display metadata only. Any verification failure — missing header, bad signature, wrong issuer/audience, expired token, or JWKS retrieval failure — fails closed to unauthenticated without distinguishing the reason to the client.
-
-**Configuration ownership (TASK-028, superseding TASK-027's dashboard-Text-variable model):** `ACCESS_TEAM_DOMAIN`/`ACCESS_AUD` are managed exclusively as Cloudflare Worker **Secrets** (Settings → Runtime variables and secrets → Type: Secret), never as `wrangler.jsonc` `vars` — real Access values must never be committed to the repository, and placeholder values must never be substituted in `wrangler.jsonc` merely to satisfy tooling. They were originally ordinary dashboard Text variables (TASK-027); that caused Wrangler remote-variable override conflicts on deploy, which is why they were changed to Secrets. Using Secret bindings is a deployment-ownership choice, not a claim that these two values are highly sensitive credentials. `wrangler.jsonc` declares `secrets: { required: ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD"] }` — a names-only declaration (Wrangler 4.128.0), never values — which lets `wrangler types` generate them directly on `Env` as required `string` properties. Ordinary `wrangler deploy` does not delete or prompt to delete Secrets (unlike `vars`), so `keep_vars` is no longer needed and has been removed; there are no other dashboard-managed ordinary variables in this project. A narrow, application-owned `AccessEnvironment` type (`src/lib/server/auth/CloudflareAccessJwtAuthenticationContext.ts`) still declares the two properties (as optional) so the production authentication factory depends only on what it needs, independent of `Env`'s other bindings (`WATCHLIST_KV`/`ASSETS`); `App.Platform.env` (`src/app.d.ts`) now uses the generated `Env` directly since it already includes both properties. Neither the generated required-`string` type nor this narrow type establishes trust — missing/empty configuration is still validated at runtime and fails closed rather than falling back to any identity, exactly as before this task.
-
-**Local development:** `npm run dev` uses a fixed synthetic development identity (`local-development-user`), selected exclusively by the trusted, build-time `dev` flag (`$app/environment`) — never by request-controlled input (headers, cookies, query parameters) — so local development requires no Cloudflare OTP. This is an intentional, documented difference from production, not a security bypass: the same flag can never evaluate to `true` in a deployed Worker.
-
-Application code does not parse or validate Access JWTs itself outside the small `CloudflareAccessJwtAuthenticationContext` boundary described above; the rest of the application only ever consumes the resulting application-owned `AuthenticatedUser` via `event.locals.user`.
-
-Absence of a valid production identity (missing/invalid JWT, missing configuration) MUST be treated as unauthenticated. Production MUST NOT fall back to an anonymous, hard-coded, or development identity. Absence of a valid identity always fails closed.
-
-Email addresses may be used for display purposes but MUST NOT be used as persistent primary identifiers for application data.
-
-### 8.3 Authorization Rule
-
-The client MUST NOT supply the user ID for normal data operations.
-
-For example:
-
-```http
-GET /api/watchlists
-```
-
-is valid.
-
-An API design such as:
-
-```http
-GET /api/users/{userId}/watchlists
-```
-
-shall not be used for ordinary user-owned resources.
-
-The server derives the user ID from the authenticated request.
-
-All persistence access is scoped to that authenticated user.
+Runtime production dependencies are deliberately few: `jose` (JWT verification) and
+`yahoo-finance2` (Yahoo access, including its cookie and crumb handling).
 
 ---
 
-## 9. Domain Model
+## 5. Domain model and business rules
 
-The conceptual domain contains the following major concepts.
+### 5.1 Concepts
 
-### 9.1 User
-
-A user is identified through Cloudflare Access.
-
-The application initially requires no separate persistent User entity.
-
-A user owns:
-
-* zero or more Watchlists;
-* zero or more Target Prices.
-
-### 9.2 Watchlist
-
-A Watchlist contains:
-
-```text
-id
-name
-symbols[]
-```
-
-Properties:
-
-* `id` uniquely identifies the watchlist;
-* `name` is user-defined, 1–50 UTF-16 code units after trimming (TASK-038);
-* duplicate watchlist names are allowed;
-* `symbols` contains stock symbols, at most `MAX_STOCKS_PER_WATCHLIST = 1,000`
-  per Watchlist (TASK-038) — see §12.1.3;
-* a symbol may occur at most once in a particular watchlist;
-* the same symbol may occur in multiple watchlists.
-
-The application additionally persists which watchlist was most recently active.
-
-A user may have zero watchlists.
-
-### 9.3 Target Price
-
-A Target Price belongs to:
-
-```text
-User + Symbol
-```
-
-It explicitly does NOT belong to a Watchlist.
-
-Therefore:
-
-* adding an existing symbol to another watchlist automatically reuses its existing target price;
-* changing a target price affects that symbol wherever it appears for that user;
-* removing a symbol from a watchlist does not delete its target price;
-* deleting a watchlist does not delete any target prices;
-* target prices intentionally survive even when the symbol currently occurs in no watchlist.
-
-Target prices may contain decimal values.
-
-### 9.4 Market Data
-
-Market data is external, transient data.
-
-Required stock market-data fields are:
-
-```ts
-interface StockMarketData {
-  symbol: string;
-  name?: string;
-  price?: number;
-  currency?: string;
-  annualDividend?: number;
-  marketCap?: number;
-}
-```
-
-The exact TypeScript representation may evolve during implementation.
-
-Market data is not persisted in the initial architecture.
-
-### 9.5 Derived Stock Data
-
-The server combines:
-
-```text
-Watchlist membership
-        +
-Target Price
-        +
-Market Data
-        +
-Exchange Rates
-        |
-        v
-Derived Watchlist Stock
-```
-
-This composition is performed by a read-only server-side query/composition
-step. It never mutates Watchlists, Target Prices, market data, or exchange
-rates. Composed stocks preserve the symbol order stored in the Watchlist,
-regardless of the order market data is returned in.
-
-Derived values produced by this query, per stock, include:
-
-* market cap in billions USD;
-* dividend yield;
-* distance to target.
-
-Investment factor and savings amount are explicitly NOT part of this
-per-Watchlist query. They belong to the separate, user-triggered investment-
-allocation workflow described in §22, which operates on the already-composed
-stocks rather than being computed as part of loading a Watchlist.
-
----
-
-## 10. Persistence Model
-
-Cloudflare Workers KV is used as persistence.
-
-The data model intentionally resembles small per-user documents rather than relational records.
-
-Conceptual keys:
-
-```text
-user:<userId>:watchlists
-user:<userId>:target-prices
-```
-
-### 10.1 Watchlists Document
-
-Conceptual example:
-
-```json
-{
-  "activeWatchlistId": "wl-1",
-  "watchlists": [
-    {
-      "id": "wl-1",
-      "name": "Main",
-      "symbols": ["AAPL", "MSFT", "KO"]
-    },
-    {
-      "id": "wl-2",
-      "name": "Dividend",
-      "symbols": ["KO", "PEP"]
+```mermaid
+classDiagram
+    class User {
+      id: verified Access subject
     }
-  ]
-}
+    class Watchlist {
+      id: opaque server-generated ID
+      name: 1 to 50 characters
+      symbols: ordered unique list up to 1000
+    }
+    class TargetPrice {
+      symbol: canonical symbol
+      value: positive up to 1000000
+    }
+    class WatchlistStock {
+      <<derived>>
+      name
+      price
+      currency
+      dividendYield
+      marketCapBillionsUsd
+      distanceToTarget
+    }
+    User "1" --> "0..50" Watchlist : owns
+    User "1" --> "0..5000" TargetPrice : owns
+    Watchlist ..> WatchlistStock : composed per request
+    TargetPrice ..> WatchlistStock : joined by symbol
 ```
 
-### 10.2 Target Prices Document
+- **User.** Identified by the verified Cloudflare Access subject (`sub`), an opaque string that
+  must satisfy the user-identity policy ([§7.2](#72-authentication-and-user-identity)). The
+  application has no stored user entity. Email is optional display metadata and is never used as
+  a key.
+- **Watchlist.** `id` (opaque, server-generated; currently `crypto.randomUUID()`, not a committed format), `name` and an ordered list of `symbols`.
+  Names may repeat. A symbol occurs at most once per Watchlist but may appear in several
+  Watchlists. The user's most recently active Watchlist is persisted alongside the list.
+- **Target Price.** Belongs to **user + symbol**, not to a Watchlist. It is expressed in the
+  stock's trading currency, may have any number of decimals and has no history: setting it
+  replaces the previous value. **Clearing** removes the stored entry entirely (no zero, null or
+  tombstone is stored), for every Watchlist that contains the symbol; afterwards the Target Price
+  and its Distance to Target are unavailable (`undefined`, `—`). Clearing an absent entry is an
+  idempotent success without a write. Removing a stock or deleting a Watchlist never clears a
+  price. A user can retain at most `MAX_TARGET_PRICES_PER_USER = 5,000` entries, counted as stored
+  keys: a price shared by several Watchlists counts once, and a price kept for a removed stock
+  still counts. At the limit, saving a price for a symbol without a stored entry is rejected
+  (`409 TARGET_PRICE_LIMIT_REACHED`) before any write or quote lookup; changing an existing entry
+  stays possible, also above the limit. Clearing is never limited and frees one slot; for a legacy
+  document above the limit, a new entry is admitted only once the count is below 5,000 again. Only
+  canonical symbols can be cleared ([§15.4](#154-known-limitations)).
+- **Market data.** External and transient: name, price, currency, trailing annual dividend
+  and market capitalization. It is never persisted.
+- **Derived Watchlist stock.** Composed per request from membership, Target Price, market
+  data and exchange rates.
 
-Conceptual example:
+### 5.2 Watchlist invariants and behaviour
 
-```json
-{
-  "AAPL": 180,
-  "MSFT": 410.5,
-  "KO": 65
-}
-```
+| Rule | Detail |
+| --- | --- |
+| Creation | The name is trimmed and must be 1–50 UTF-16 code units. The new Watchlist becomes active even when others exist. |
+| Active Watchlist | Persisted on every selection; the server is the source of truth for which Watchlist is active. |
+| Deletion | Deletes only the Watchlist **named by the request** (`DELETE /api/watchlists/{id}`) and its memberships; the stored active selection never chooses the target, and an unknown or foreign ID deletes nothing. Target Prices are unaffected. Deleting the active Watchlist selects the previous one in order, or the new first one if the first was deleted, and deleting the last Watchlist leaves none active; deleting any other Watchlist keeps the stored active selection. |
+| Stock removal | Removes only that membership; other Watchlists and the Target Price are unaffected. |
+| Capacity | At most `MAX_STOCKS_PER_WATCHLIST = 1,000` stocks. A full Watchlist rejects additions before any provider call; an over-full legacy Watchlist stays readable and its stocks stay removable. |
+| Watchlists per user | At most `MAX_WATCHLISTS_PER_USER = 50`, counting every stored Watchlist. At or above the limit, creation is rejected (`409 WATCHLIST_LIMIT_REACHED`) after name validation and before any write; selection, stock changes and deletion stay possible, and a legacy document above the limit is returned in full. |
+| Order | Symbol order is insertion order. Composition preserves it; sorting in the UI is presentation only. |
 
-An entry does not need to exist until a target price has actually been assigned.
+### 5.3 Equity symbol admission
 
-### 10.3 KV Consistency
+A symbol entered by the user passes three steps, in this order:
 
-Cloudflare KV is eventually consistent.
+1. **Normalization.** Trim, then uppercase.
+2. **Syntax.** At most `MAX_STOCK_SYMBOL_LENGTH = 20` characters, matching
+   `^[A-Z0-9]+(?:[.-][A-Z0-9]+)*$`. Dot and hyphen are separators between non-empty
+   alphanumeric parts, so `0700.HK`, `BRK-B` and `SAP.DE` are valid; `SAP..DE`, `.SAP` and
+   `SAP.` are not.
+3. **Equity resolution.** `MarketDataProvider.resolveSymbol()` must confirm that this exact
+   symbol is a supported equity. Unknown symbols and recognized non-equities (ETFs, funds,
+   options, indices, cryptocurrencies, …) are both rejected with the same outcome.
 
-This is accepted because:
+The **normalized input** is what gets stored, never a provider-returned alias. Syntax failure
+never reaches the provider. A provider outage is reported as a distinct failure, not as an
+unknown symbol.
 
-* datasets are small;
-* users modify their own data;
-* concurrent editing is not an expected use case;
-* transactions across multiple users are unnecessary;
-* temporary propagation delays are acceptable for this application.
+The same normalization and grammar apply to **stock addition** and to the **Target Price
+path parameter**, so `aapl` and `AAPL` can never become separate stocks or Target Price
+identities. The rule lives once in `src/lib/shared/stockSymbol.ts`. The browser uses it only
+to give earlier feedback.
 
-This decision MUST be reconsidered if collaborative or strongly consistent workflows are introduced.
+**Exception: stock removal.** `DELETE /api/watchlists/{id}/stocks/{symbol}` keeps legacy
+semantics: the path symbol is only **trimmed** and then removed by **exact** match against the
+stored list, or `404 SYMBOL_NOT_FOUND` is returned. It applies no uppercase normalization, no
+canonical grammar, no equity resolution and makes no provider call. As a consequence, symbols
+stored before canonicalization (for example lowercase ones) remain removable, and `AAPL` never
+removes a stored `aapl`. The only additions are explicit size and well-formedness bounds
+(`src/lib/server/watchlist/removalSymbolBoundary.ts`), enforced in the route before services
+are built: the decoded parameter must be well-formed Unicode and at most **1,024 UTF-8 bytes**
+before trimming (so surrounding whitespace cannot bypass the bound), and the trimmed symbol must
+be non-empty and at most **256 UTF-8 bytes**. Violations return `400 INVALID_STOCK_SYMBOL`, the
+code removal already used for an empty symbol. Values are never truncated or rewritten.
 
----
+The limits are conservative guidance, not measurements of production data. Every symbol persisted
+through the API passed provider resolution at admission (TASK-012 onward; the canonical grammar
+and 20-character bound followed in TASK-029/TASK-038), and real provider symbols are far shorter
+than 256 bytes. The content of production KV was not inspected, so the absence of a stored
+over-limit symbol is an inference, not a verified fact.
 
-## 11. Watchlist Behaviour
+**Why equities only:** the product values companies individually against a Target Price.
+Instruments without a comparable per-company valuation are out of scope. Symbols stored
+before canonicalization existed may still be non-canonical; they are not migrated. Equity
+resolution runs only at admission, not every time a Watchlist loads.
+See [ADR-007](docs/decisions/ADR-007-equity-only-symbol-admission.md).
 
-### 11.1 Creating a Watchlist
-
-The user enters a name and confirms creation using the corresponding UI action.
-
-Rules:
-
-* the name is required;
-* the trimmed name must not exceed 50 UTF-16 code units (TASK-038, §9.2, §29.2);
-* duplicate names are allowed;
-* every watchlist receives a unique ID;
-* the newly created watchlist becomes the active watchlist, even when other watchlists already exist.
-
-### 11.2 Deleting a Watchlist
-
-The currently selected watchlist may be deleted.
-
-Deletion requires a confirmation dialog.
-
-Deleting a watchlist:
-
-* removes the watchlist;
-* removes its symbol memberships;
-* does NOT delete target prices.
-
-If no watchlists remain:
-
-* the application displays an appropriate empty state;
-* the delete-watchlist action is disabled.
-
-If other watchlists remain after deletion, the new active watchlist is selected deterministically:
-
-> Select the previous watchlist in tab order. If the deleted watchlist was the first watchlist, select the new first watchlist.
-
-The relative order of the remaining watchlists is otherwise preserved.
-
-### 11.3 Active Watchlist
-
-The last selected watchlist is persisted.
-
-When the user returns to the application, that watchlist should be selected when it still exists.
-
----
-
-## 12. Stock Membership
-
-### 12.1 Adding a Stock
-
-The user enters a stock symbol and confirms using the add action.
-
-**Normalization and syntax validation (TASK-029, superseding TASK-012's
-casing decision — see §12.1.1 below):** the server normalizes the raw input
-— trim, then uppercase, in that order — and validates the normalized result
-against the stock-symbol grammar:
+### 5.4 Distance to Target
 
 ```text
-^[A-Z0-9]+(?:[.-][A-Z0-9]+)*$
+distanceToTarget = currentPrice / targetPrice − 1
 ```
-
-before ever contacting the market-data provider. `.` and `-` are accepted
-only as separators between non-empty alphanumeric components (numeric
-components are supported, e.g. `0700.HK`, `7203.T`); empty input,
-whitespace-only input, and repeated/mixed/leading/trailing separators
-(`SAP..DE`, `SAP--DE`, `.SAP`, `SAP.`) are rejected. A normalized symbol must
-also be at most 20 characters (`MAX_STOCK_SYMBOL_LENGTH`, TASK-038) —
-enforced before the provider call so an arbitrarily long syntactically-valid
-string can never reach `resolveSymbol()`/`getQuote()`. This rule is
-implemented once, as a small pure/dependency-free module usable from both
-server and browser code (`$lib/shared/`, never `$lib/server/`, so the browser
-can apply the same UX-optimization check — see §26.3), and is authoritative
-only on the server. Every external Stock Symbol boundary in the application —
-stock addition and the Target Price `symbol` path parameter (§20) — applies
-this exact same normalization/length/grammar rule; there is no separate,
-weaker path-symbol parser.
-
-A syntactically invalid symbol is rejected immediately as `InvalidSymbolError`
-(`INVALID_STOCK_SYMBOL` at the HTTP boundary, §24.3) — the market-data
-provider is never called for it. Only a syntactically valid, normalized
-symbol proceeds to provider-backed validation using the configured
-market-data provider's existing `getQuote()` lookup.
-
-If that lookup succeeds, the **normalized** symbol — not the raw input, and
-not the provider-returned symbol — is added to the current watchlist and is
-what gets persisted. The provider-returned symbol remains evidence the
-lookup succeeded, not a canonicalization instruction. The market data
-retrieved for this validation is transient and is not persisted; the next
-watchlist query retrieves current market data normally.
-
-If the provider does not recognize the (syntactically valid) symbol, the
-addition is rejected as `UNKNOWN_STOCK_SYMBOL` — distinct from a syntax
-failure. If the provider itself is unavailable, that is a distinct provider
-failure (`MARKET_DATA_UNAVAILABLE`) from either a syntax failure or an
-unrecognized symbol, and the addition is likewise rejected rather than
-silently succeeding.
-
-Because newly added symbols are now uppercase-canonical, `AAPL`/`aapl`/`AaPl`
-entered as new additions all normalize to the same stored symbol, and a
-second such addition is rejected as a normal duplicate (§12.2) — there is no
-separate case-insensitive duplicate mechanism. TASK-029 introduces no
-migration: Watchlists/documents persisted before TASK-029 may still contain
-non-canonical (e.g. lowercase) symbols, and those are left unchanged until a
-future task explicitly addresses them.
-
-#### 12.1.1 Product Scope: Equities
-
-V2's intended scope is:
-
-> Watchlist manages equities representing companies that can be individually
-> valued.
-
-ETFs, options, funds, cryptocurrencies, and other non-equity instruments are
-outside the intended product scope. TASK-029 establishes only normalization
-and syntax validation; it deliberately does not enforce this at the
-provider/data level (e.g. rejecting a syntactically valid but non-equity
-symbol). Provider-backed equity enforcement is implemented by TASK-030,
-described next.
-
-#### 12.1.2 Provider-Neutral Equity Resolution (TASK-030)
-
-TASK-030 adds the semantic admission step syntax validation alone cannot
-provide:
-
-```text
-TASK-012 (superseded)
-getQuote-based admission validation (symbol exists)
-        ↓
-TASK-029
-normalization + syntax validation
-        ↓
-TASK-030
-provider-neutral equity resolution (symbol exists AND is a supported equity)
-```
-
-> A syntactically valid stock identifier is eligible for addition only when
-> the configured `MarketDataProvider` resolves the exact normalized symbol as
-> a supported equity.
-
-This is expressed as a provider-neutral contract:
-
-```ts
-interface ResolvedMarketSymbol {
-  symbol: string;
-}
-
-interface MarketDataProvider {
-  resolveSymbol(symbol: string): Promise<ResolvedMarketSymbol | undefined>;
-}
-```
-
-`resolveSymbol()` and `getQuote()`/`getQuotes()` serve different purposes and
-are not interchangeable:
-
-```text
-resolveSymbol()
-→ admission/existence/instrument-class check, used only when adding a new
-  stock to a Watchlist
-
-getQuote()/getQuotes()
-→ current market-data retrieval, used for composing an already-persisted
-  Watchlist (§15.3); never re-runs equity resolution
-```
-
-A resolved result means the exact requested symbol is a supported equity. An
-`undefined` result means either that the symbol is unknown to the provider,
-or that the provider recognizes it as a non-equity instrument (ETF, fund,
-option, future, index, cryptocurrency, etc.) — `AddStockToWatchlistService`
-does not distinguish these two cases; both surface as the existing
-`UnknownStockSymbolError` / `UNKNOWN_STOCK_SYMBOL` (§24.3). A genuine
-provider failure remains a distinct `MarketDataProviderError` /
-`MARKET_DATA_UNAVAILABLE` and is never converted to a resolution failure.
-`resolveSymbol()` requires exact symbol identity — it never accepts a
-provider-returned alias or a fuzzy/canonicalized match, and the
-already-normalized input symbol (not any provider-returned symbol) is what
-gets persisted, unchanged from TASK-029.
-
-The Yahoo implementation (`YahooFinanceAdapter.resolveSymbol()`) uses the
-existing `quote()` module — no additional `yahoo-finance2` module and no
-Yahoo Search are used. It checks that the response's `symbol` field exactly
-equals the requested symbol and that its `quoteType` field equals `"EQUITY"`
-(verified against installed `yahoo-finance2@4.0.2`'s `quote.d.ts`/
-`quote.schema.d.ts`, which discriminates quote responses by `quoteType`
-across values including `EQUITY`, `ETF`, `MUTUALFUND`, `OPTION`, `FUTURE`,
-`INDEX`, `CRYPTOCURRENCY`, and `CURRENCY`). Both `quoteType` and the
-exact-match check are internal to the adapter — application/domain code
-never queries `quoteType` itself. Because this reuses the already-verified
-`quote()` module and compatibility flags, no additional Cloudflare/workerd
-verification beyond TASK-002's existing spike was required.
-
-TASK-030 does not migrate or revalidate existing persisted Watchlist
-symbols; it governs new stock additions only.
-
-Adding a stock does not create, update, or load a target price. If a target price already exists for:
-
-```text
-authenticated user + symbol
-```
-
-that target price is automatically used.
-
-#### 12.1.3 Watchlist Stock Capacity (TASK-038)
-
-> A Watchlist may contain at most 1,000 stocks (`MAX_STOCKS_PER_WATCHLIST`).
-
-This bounds provider/application work per addition, keeps per-user
-persistence growth predictable (§10.1), and bounds the composition/
-allocation/rendering workload for a single Watchlist (§9.5, §22). The rule is
-enforced as an admission check before `MarketDataProvider.resolveSymbol()` is
-called: a full Watchlist rejects an additional stock (`WatchlistStockLimitReachedError`
-/ `409 WATCHLIST_STOCK_LIMIT_REACHED`) without any outbound provider request
-and without persisting a partial mutation. A Watchlist already at exactly 999
-stocks may still accept one more, reaching exactly 1,000. A Watchlist that
-somehow already exceeds 1,000 stocks (a defensive/historical state) remains
-fully readable and its stocks remain removable — it is never automatically
-truncated or migrated — but no further stock may be added to it until it
-drops back under the limit. No existing persisted data exceeded this limit at
-the time TASK-038 was implemented, so no migration was required or
-introduced.
-
-### 12.2 Duplicate Symbols
-
-A symbol is unique inside a watchlist.
-
-Attempting to add an already existing symbol to the same watchlist MUST be rejected with an understandable error.
-
-The same symbol may occur in different watchlists.
-
-### 12.3 Removing a Stock
-
-A stock is removed from the current watchlist by symbol.
-
-Removing it:
-
-* removes only the membership in that watchlist;
-* does not remove it from other watchlists;
-* does not remove its target price.
-
-### 12.4 Empty Watchlist
-
-If a watchlist contains no symbols, an empty-state message is displayed instead of rendering an otherwise empty table containing only headers.
-
----
-
-## 13. Watchlist Table
-
-The main application component is a stock table.
-
-The table columns, in their final presentation order (TASK-033, superseding
-TASK-017's original order/labels below), are:
-
-1. Symbol;
-2. Name;
-3. `Market Cap (USD bn)`;
-4. Price;
-5. Currency;
-6. `Dividend Yield`;
-7. Target Price;
-8. Distance to Target;
-9. Savings Amount;
-10. `Actions`.
-
-Currency is positioned directly after Price so the price value and its
-quoting currency are visually associated. `Market Cap (USD bn)` and
-`Dividend Yield` replace the original abbreviated `Cap (USD)`/`Div` labels
-to make the unit (billions of USD) and the percentage-yield nature of the
-value explicit. `Actions` replaces the original `Delete` header — the
-row-level remove control is presentationally one action inside that column,
-not the column's own identity. None of this reorders the underlying
-Watchlist symbol order (§9.5) or changes any server-computed value; it is
-presentation only. See §26.10 for the full presentation/formatting rules.
-
-### 13.1 Sorting
-
-All eight stock-data columns (symbol, name, market cap in billions USD,
-price, currency, dividend yield, target price, distance to target) may be
-sorted through interactive headers, regardless of their display position.
-The `Actions` column is not sortable.
-
-Sorting is a client-side presentation concern operating only on the stock
-data already loaded in the browser; it performs no API request.
-
-**Default sort (TASK-032, superseding TASK-023's "initial state is
-unsorted" rule below only for the reset/default state):** the default
-stock-table presentation sort for every newly active Watchlist is company
-Name ascending. This is a real active sort state, not merely a reordering of
-rows: the Name column reports `aria-sort="ascending"` immediately, and a
-subsequent click on Name therefore toggles to descending rather than
-activating ascending again. Concretely:
-
-```text
-initial active Watchlist load
-→ Name ascending
-
-active Watchlist changes (tab switch, create, delete replacement)
-→ Name ascending
-
-same-Watchlist mutation (add/remove stock, Target Price save, filtering,
-investment allocation)
-→ preserve the current sort, whatever it is
-```
-
-There is no per-Watchlist sort memory: every active-Watchlist transition
-resets to Name ascending regardless of what was manually selected on the
-previously active Watchlist. This default sort is purely a client-side
-presentation concern like the rest of §13.1 — it does not reorder or persist
-the underlying Watchlist symbol order, does not affect the REST
-response/composition order (§9.5), and introduces no server-side sorting.
-
-Activation rules (TASK-023, still authoritative for all manual interaction):
-
-* the first click on a sortable header activates ascending sorting on that
-  column (or, from the Name-ascending default, toggles Name to descending —
-  see above);
-* clicking the currently active column again toggles between ascending and
-  descending; there is no third/unsorted state once a column is active;
-* clicking a different column switches to that column, always starting
-  ascending.
-
-String columns (symbol, name, currency) compare using a locale-aware,
-case-insensitive comparison; the full symbol string is compared, without
-splitting exchange suffixes or punctuation, and currency compares the
-displayed application value (e.g. `GBp` is never converted to `GBP` for
-sorting). Numeric columns compare raw underlying values, never formatted
-display strings; non-finite numeric values are treated as missing for this
-presentation-only purpose. Missing optional values always sort last in both
-directions; `0` is a real value and never treated as missing. Sorting is
-stable, preserving the original relative order of the filtered input for
-equal sort values.
-
-Filtering happens before sorting: the pipeline is
-`activeView.stocks -> filterStocksByCompanyName -> sortWatchlistStocks ->
-visibleStocks`. Sorting never affects `totalStockCount`/`filteredStockCount`,
-which remain derived from `activeView.stocks`/`filteredStocks`. Sort state
-resets to the Name-ascending default (see above) whenever the active
-Watchlist itself changes (tab switch, Watchlist creation, deletion
-transition) but is preserved across same-Watchlist mutations (Target Price
-update, stock add/remove), with affected rows repositioning to their new
-sorted location.
-
-### 13.2 Filtering
-
-A separate filter input filters by company name.
-
-Rules:
-
-* substring / `contains` matching;
-* case-insensitive;
-* applied immediately after input changes;
-* no explicit confirmation;
-* filtering is performed client-side.
-
-Filtering MUST NOT affect investment allocation.
-
-### 13.3 Footer
-
-The table footer displays an explicit `Total: N stock(s)` count of stocks in
-the current Watchlist (TASK-033, superseding TASK-022's original compact
-`N of M stocks` wording), and, only while a company-name filter is active,
-an additional `· Filtered: M stock(s)` count. Both counts pluralize
-independently and are derived directly from `activeView.stocks.length`/
-`filteredStocks.length` (§26.5) — sorting never affects either count. See
-§26.10.
-
----
-
-## 14. Responsive Design
-
-The application must remain usable on desktop and mobile screen sizes.
-
-Responsive behavior is implemented using native CSS rather than a
-responsive UI framework.
-
-### 14.1 General Layout
-
-Toolbars and input groups should adapt to available space using CSS Grid
-or Flexbox.
-
-Controls may wrap or switch from horizontal to vertical layouts on smaller
-viewports.
-
-Responsive behavior should be driven by actual UI requirements rather than
-a large predefined breakpoint system.
-
-### 14.2 Watchlist Table
-
-The watchlist table contains more columns than can reasonably fit on a
-small mobile viewport.
-
-For the initial implementation:
-
-- preserve the tabular representation;
-- allow horizontal scrolling on narrow viewports;
-- keep the table usable without breaking the surrounding page layout;
-- do not introduce a separate mobile card representation.
-
-A dedicated mobile representation or selective column hiding may be
-considered as a future improvement if horizontal scrolling proves
-insufficient.
-
-**Table-overflow strategy evolution (TASK-034, refining the above and
-superseding TASK-025's acceptance that desktop scrolling was unremarkable):**
-
-> Horizontal table scrolling is the fallback for constrained viewport width,
-> not the preferred behavior on a sufficiently wide desktop display.
-
-The table container's horizontal-scroll mechanism itself is unchanged and
-still required for exceptional content (e.g. an unusually long company name)
-on a wide desktop viewport. What changed is that the page and table are now
-sized so the normal, deterministic column set fits within a wide desktop
-viewport without needing that fallback at all. See §14.4 and §26.11 for the
-concrete strategy.
-
-**Superseded by TASK-036 for normal tablet/mobile usage.** The paragraph
-above ("allow horizontal scrolling on narrow viewports... do not introduce a
-separate mobile card representation") described the *original* mobile/tablet
-strategy. TASK-036 replaces it: below an empirically selected breakpoint,
-Stock Cards are the normal presentation instead of a horizontally scrollable
-table. See §14.6 and §26.13 for the current responsive stock-presentation
-rule. Horizontal table scrolling remains only as the wide-desktop exceptional-
-content fallback described immediately above.
-
-### 14.3 Accessibility
-
-Interactive controls must remain keyboard-accessible and usable across
-supported viewport sizes.
-
-For complex interactive controls such as modal confirmation dialogs,
-prefer native platform capabilities or accessible Svelte-native headless
-components over implementing accessibility behavior from scratch.
-
-### 14.4 Compact Data-First Workspace (TASK-034)
-
-The Watchlist UI is a data-first financial workspace: the stock table is the
-primary working surface, and controls exist to manipulate or inspect it, not
-to dominate the viewport. Controls are kept compact and content-aware (sized
-for their expected input, e.g. a ticker symbol vs. a company-name search
-term) so the table receives layout priority rather than being squeezed into
-whatever space forms and management chrome leave behind.
-
-The responsive strategy by viewport class:
-
-```text
-wide desktop
-→ compact, mostly-horizontal controls in one toolbar row
-→ the table normally fits without horizontal scrolling
-
-medium/tablet
-→ toolbar controls wrap into logical groups across more than one row
-→ the table may still need to scroll internally
-
-mobile
-→ toolbar controls stack, each remaining independently reachable
-→ the table always scrolls internally
-→ the page itself never scrolls horizontally
-```
-
-This is achieved without a new breakpoint system (§14.1 still applies): the
-page's usable width, the toolbar's flex-based grouping, and the table's
-column widths (§26.11) all respond continuously to available space rather
-than switching behavior at fixed pixel thresholds, with 375/768/1280/1600px
-used only as representative verification widths.
-
-### 14.5 Responsive Watchlist Navigation (TASK-035, superseding the horizontal tab-scrolling strategy from TASK-016 and TASK-034 described below)
-
-> The active Watchlist is always directly visible in navigation. Inactive
-> Watchlists may move into a responsive overflow menu.
-
-TASK-016 established a horizontally scrollable Watchlist tab strip (§26.1),
-and TASK-034 kept that mechanism while compacting the surrounding chrome
-(§26.11). With enough Watchlists, that strip could scroll the active tab out
-of view — especially right after activating it — with no other indication of
-which Watchlist was active, since TASK-034 had already removed the duplicate
-active-Watchlist heading. Horizontal scrolling is therefore no longer used as
-the Watchlist-navigation overflow strategy:
-
-> Horizontal scrolling is not the primary Watchlist-navigation overflow
-> mechanism. A bounded set of Watchlists is displayed directly; the rest move
-> into an overflow disclosure.
-
-Final responsive direct-tab capacity policy, derived from viewport width via
-`matchMedia` (`src/lib/client/watchlistNavigation.ts`):
-
-```text
-width < 768px    -> 1 direct tab  (mobile: active Watchlist only)
-768px-1279px     -> 5 direct tabs (medium desktop/tablet)
-width >= 1280px  -> 8 direct tabs (wide desktop)
-```
-
-These breakpoints intentionally align with the project's existing
-375/768/1280/1600px representative verification widths (§14.4) rather than
-introducing a new breakpoint system.
-
-The active Watchlist always consumes one of the direct slots; when necessary,
-the earliest otherwise-visible inactive Watchlist moves to overflow to make
-room for it. The direct/overflow split is computed by a pure, dependency-free
-helper, `partitionWatchlistsForNavigation(watchlists, activeWatchlistId,
-capacity)`, that preserves the server-supplied Watchlist order (§9.2) in both
-the returned `visible` and `overflow` arrays, is deterministic, and performs
-no DOM measurement. This is client presentation state only: it does not
-reorder or persist Watchlists, and a viewport resize that crosses a capacity
-breakpoint recomputes the split locally without any server request.
-
-### 14.6 Responsive Stock Presentation (TASK-036)
-
-> Wide viewports use the stock table for efficient cross-stock comparison.
-> Constrained viewports use Stock Cards to avoid horizontal data scrolling.
-
-This supersedes §14.2's original mobile/tablet strategy ("allow horizontal
-scrolling on narrow viewports... do not introduce a separate mobile card
-representation") for normal tablet/mobile usage, and completes the
-responsive stock-presentation evolution started by TASK-034 (§14.4, §26.11):
-
-```text
-wide desktop
-→ table (unchanged from TASK-033/TASK-034)
-
-constrained (tablet/mobile)
-→ Stock Cards (TASK-036), not a horizontally scrolling table
-```
-
-**Breakpoint.** The switch happens at a single, empirically selected width:
-
-```text
-< 1120px  -> Stock Cards
->= 1120px -> stock table
-```
-
-This value was measured, not guessed: the table's `table-layout: fixed`
-column set has a `min-width: 68rem` (1088px, TASK-034 §42-45), and the page
-reserves `2rem` (32px) of horizontal inset around it (§26.11), so the table
-stops requiring horizontal scrolling only once the viewport reaches
-`68rem + 2rem = 70rem` (1120px) — confirmed by measuring the table
-container's `scrollWidth`/`clientWidth` across widths from 768px to 1600px
-before choosing this value, rather than reusing an arbitrary framework
-breakpoint or the existing 768/1280px Watchlist-navigation breakpoints
-(§14.5). The pure mapping lives in `stockPresentationModeForWidth()`
-(`src/lib/client/watchlistPresentation.ts`), independent of any DOM/browser
-API and unit-tested directly.
-
-**Shared pipeline, presentation-only fork.** Table and Cards consume the
-exact same derived stock collection:
-
-```text
-activeView.stocks
-        -> filterStocksByCompanyName
-        -> sortWatchlistStocks
-        -> visibleStocks
-                /       \
-            table      cards
-```
-
-`WatchlistCards.svelte` (`src/lib/components/`) is a new, dedicated
-presentational component. It receives `visibleStocks` exactly like
-`WatchlistTable.svelte` and renders it in the same order (no independent
-sort/filter). Both components share the same client `WatchlistStock`
-representation, key rows/cards by `symbol`, reuse `TargetPriceCell` verbatim
-for Target Price editing, reuse the existing formatters (`formatNumber`,
-`formatPercentage`, `formatSignedPercentage`, `formatWholeEuro`, plus a new
-`formatPriceWithCurrency` that combines Price/Currency into one Card value),
-and reuse a newly extracted shared `distanceStateFor()`
-(`src/lib/client/distancePresentation.ts`) for the favorable/unfavorable/
-neutral Distance-to-Target classification that previously lived only inside
-`WatchlistTable.svelte` — extracted specifically so Table and Cards cannot
-drift apart on this value-oriented rule (§26.10). A shared
-`SORTABLE_STOCK_COLUMNS` constant (`src/lib/client/sortableStockColumns.ts`)
-is the single source of the eight sortable columns/labels used by both the
-table's sortable headers and the Card sort control below.
-
-**Card sorting.** Sortable table headers don't exist in Card mode, so
-`WatchlistCards` renders an explicit compact sort control (a labelled
-`<select>` of the same eight sortable columns, plus a direction toggle
-button with an accessible name reporting current state, e.g. `Sort
-direction: ascending`) instead. Both controls manipulate the *same*
-`WatchlistSort` client state and the *same* `toggleWatchlistSort()`/
-`sortWatchlistStocks()` functions as the table (§26.6) via one `onSort`
-callback prop — selecting a different column always starts ascending, and
-the direction button re-invokes `onSort` with the *already-active* column,
-which `toggleWatchlistSort` reverses. There is no separate `cardSort` state,
-no second sort implementation, and sorting remains strictly raw-value based
-(never formatted strings) in both presentations. The Name-ascending default
-(TASK-032) and missing-last semantics (TASK-023) apply identically.
-
-**Presentation switch is local-only.** `+page.svelte` derives which
-component to render from the real browser viewport width via
-`stockPresentationModeForWidth(window.innerWidth)`, guarded by `$app/
-environment`'s `browser` flag so it never touches `window` during SSR
-(defaulting to the table, matching pre-TASK-036 behavior) — the same
-SSR-safety pattern already used by `WatchlistTabs`' capacity computation
-(§26.12). A `matchMedia` listener at the single breakpoint recomputes this
-on resize. Unlike Watchlist-navigation capacity, this cannot be left to CSS
-alone: `WatchlistTable` and `WatchlistCards` each mount their own per-stock
-`TargetPriceCell`/remove-button instances, so having both simultaneously
-present (even with one hidden via `display:none`) would risk duplicate
-interactive controls being discoverable in the accessibility tree. `+page
-.svelte` therefore renders the two components through a single mutually
-exclusive `{#if}`, so exactly one presentation — and exactly one set of
-per-stock interactive controls — is ever mounted at a time. Crossing the
-breakpoint on resize preserves the active Watchlist, filter text, sort
-column/direction, allocation result, and Target Price state, and never
-issues a Watchlist/stock/Target-Price/allocation request — it is exactly as
-local as the existing Watchlist-navigation capacity recomputation (§14.5).
-
-**No horizontal stock-scrolling in Card mode.** Cards flow vertically in a
-CSS grid (one column at narrow widths, two once the Card-mode range is wide
-enough for each to remain comfortably readable, per a `min-width: 56rem`
-media query — never forced at Card mode's own narrower end, e.g. 768px, and
-never more than two), preserving the supplied order (`{#each stocks as stock
-(stock.symbol)}` with no reordering). The table's existing defensive
-horizontal-scroll container (§14.2) is retained for wide-desktop exceptional
-content; it is irrelevant to Card mode, which never renders it.
-
-**Ownership note (TASK-043).** The `+page.svelte`-owned mechanics described above (`presentationMode`,
-the SSR guard, the `matchMedia` listener, the mutually exclusive `{#if}`) later moved verbatim into
-a dedicated `StockPresentation.svelte` component; the 1120px breakpoint and every rule in this
-section are unchanged. See §26.16.
-
-## 15. Market Data
-
-### 15.1 Provider
-
-Yahoo Finance is initially used as the market-data source.
-
-Yahoo Finance is an unofficial and potentially unstable dependency.
-
-The application therefore MUST isolate Yahoo-specific behavior behind a market-data adapter/provider boundary.
-
-Domain and application code MUST NOT depend directly on Yahoo response structures.
-
-### 15.2 Required Yahoo Fields
-
-Currently required Yahoo information is:
-
-```text
-symbol
-longName
-regularMarketPrice
-currency
-trailingAnnualDividendRate
-marketCap
-```
-
-The Yahoo adapter maps these fields into application-owned types.
-
-### 15.3 Data Loading
-
-Market data is loaded:
-
-* during initial application/watchlist loading;
-* when switching to another watchlist.
-
-All symbols of the selected watchlist should be requested as a batch where the provider permits it.
-
-Ordinary Watchlist loading uses only `getQuote()`/`getQuotes()`. It never
-calls `resolveSymbol()` (§12.1.2), which is exclusively the admission check
-for adding a new stock; persisted symbols are not re-validated as equities
-on every load.
-
-The initial architecture does not persist or explicitly cache market data.
-
-Caching may be introduced later if necessary.
-
----
-
-## 16. Market-Data Error Handling
-
-Market-data retrieval should support partial success.
-
-If Yahoo successfully returns data for some but not all requested symbols:
-
-* the watchlist remains usable;
-* successful stocks are displayed normally;
-* unavailable fields for failed symbols are represented using UI placeholders.
-
-If Yahoo Finance itself cannot be reached or the request fails globally:
-
-* the user receives an understandable error message;
-* raw provider errors MUST NOT be exposed directly as user-facing messages.
-
----
-
-## 17. Currency and Exchange Rates
-
-### 17.1 FX Provider
-
-Frankfurter is used as the initial exchange-rate provider.
-
-FX access MUST be isolated behind an application-owned abstraction such as:
-
-```text
-ExchangeRateProvider
-```
-
-Domain logic MUST NOT depend directly on Frankfurter response structures.
-
-### 17.2 Currency Normalization
-
-Provider-specific currency units must be normalized before generic FX conversion.
-
-A known example is Yahoo's `GBp` representation.
-
-`GBp` represents British pence rather than GBP.
-
-Therefore:
-
-```text
-100 GBp = 1 GBP
-```
-
-This is a unit-normalization rule, not an exchange-rate rule.
-
-This value-scaling rule applies to price/dividend-like fields. It does
-**not** apply uniformly to every Yahoo numeric field: TASK-002 empirically
-established that Yahoo's `marketCap` is not pence-scaled even when
-`currency = GBp`. Market-cap FX conversion instead uses only a currency
-*code* mapping (`GBp` -> `GBP`), with no value scaling — see §18.
-
-### 17.3 FX Failure
-
-Failure of the FX provider should not make all Yahoo market data unusable.
-
-If exchange-rate data cannot be retrieved:
-
-* data not requiring FX conversion may still be displayed;
-* derived values requiring conversion may be unavailable;
-* the UI shall display an understandable indication that currency conversion is currently unavailable.
-
-Specifically, when the FX provider fails globally, stocks whose market
-capitalization is already in USD remain calculable (USD -> USD requires no
-external rate), while non-USD market caps become unavailable. Other
-Yahoo/Target-Price-derived fields (price, currency, dividend yield, distance
-to target) remain available regardless of FX provider status. The composed
-query result carries an explicit warning/status distinguishing "the FX
-provider failed globally" from "an individual market cap is unavailable",
-so the UI indication above is driven by real query-level state rather than
-being inferred solely on the client.
-
----
-
-## 18. Market Capitalization
-
-Yahoo market capitalization is treated as being expressed in the stock's corresponding market currency.
-
-The application displays market capitalization as:
-
-> billions of USD
-
-Conceptually:
-
-```text
-Yahoo marketCap
-      |
-      v
-map market currency to FX currency code
-      |
-      v
-convert to USD (no value scaling)
-      |
-      v
-divide by 1,000,000,000
-      |
-      v
-cap (USD billions)
-```
-
-Formula:
-
-```text
-capInBillionsUsd =
-    convertToUsd(marketCap, currency) / 1_000_000_000
-```
-
-The "map market currency to FX currency code" step is a currency-*code*
-mapping only (e.g. `GBp` -> `GBP` for the exchange-rate lookup). It MUST
-NOT scale `marketCap` itself — in particular, `marketCap` MUST NOT be
-divided by 100 when `currency = GBp`. This differs from the price/dividend
-`GBp` unit normalization described in §17.2, which does scale the value.
-TASK-002 confirmed Yahoo already reports `marketCap` in major-currency-unit
-scale even when `currency = GBp`.
-
-Exact presentation rounding is a UI concern and may be defined during implementation.
-
----
-
-## 19. Dividend Yield
-
-Yahoo's `trailingAnnualDividendRate` cannot always be consumed without normalization.
-
-The production implementation intentionally contains exactly one
-normalization rule (`GBp`, see §19.1). It is a fixed unit relationship, not
-an exchange-rate conversion, and does not depend on `ExchangeRateProvider`.
-
-Conceptually:
-
-```text
-Yahoo trailingAnnualDividendRate
-             |
-             v
-GBp unit normalization (only when currency = GBp)
-             |
-             v
-normalized annual dividend
-             |
-             v
-normalizedDividend / regularMarketPrice
-             |
-             v
-dividend yield
-```
-
-Normal case:
-
-```text
-dividendYield =
-    annualDividend / regularMarketPrice
-```
-
-GBp case:
-
-```text
-dividendYield =
-    (annualDividend * 100) / regularMarketPrice
-```
-
-The `GBp` adjustment exists because Yahoo expresses `regularMarketPrice` in
-pence for `GBp`-quoted stocks while `annualDividend` is treated as GBP for
-this calculation; multiplying by 100 puts both values in pence before
-dividing.
-
-If dividend or market price is absent, invalid, or non-positive, dividend yield is `0`.
-
-### 19.1 GBp Unit Normalization
-
-The only current production dividend-normalization rule is:
-
-```text
-currency GBp -> annualDividend * 100 (before dividing by price)
-```
-
-This rule applies solely to dividend-yield calculation. It MUST NOT be
-applied to `StockMarketData.marketCap`, which uses a separate, FX-based
-rule (§18): `GBp` maps to the FX currency code `GBP` with no `* 100` or
-`/ 100` scaling of the market-cap value. Keep these two `GBp` rules
-distinct.
-
-The legacy application also applied an `INR -> dividend * 100` correction
-and symbol-specific corrections for `LISP.SW`, `HEXA-B.ST`, and `TOM.OL`.
-These were intentionally discarded during TASK-006: current evidence does
-not justify retaining them, and they are not part of the production
-implementation. If Yahoo data for a specific stock or currency is later
-demonstrated to require correction, it must be introduced through a
-separate explicit requirement with current evidence and corresponding
-tests, not reinstated from the legacy source.
-
----
-
-## 20. Target Price
-
-Target price is user-editable.
-
-Target prices:
-
-* are persisted;
-* belong to User + Symbol;
-* may contain decimal values;
-* are expressed in the corresponding stock's trading currency.
-
-Setting a target price for a `User + Symbol` that already has one replaces
-the existing value; there is exactly one current target price per
-`User + Symbol`, and no target-price history is kept.
-
-There is currently no target-price delete use case. A target price can be
-created or replaced, but not explicitly deleted by the user.
-
-The UI should accept locale-friendly decimal input, including comma-based decimal notation where appropriate.
-
-The REST API communicates numeric values as JSON numbers using standard JSON numeric syntax.
-
-The server MUST validate target-price input.
-
-**Bound (TASK-038):** a target price must be finite, strictly greater than 0,
-and at most `1,000,000` (a generous per-share ceiling for this application's
-supported equities, §12.1.1). There is deliberately no decimal-place/precision
-restriction — a value such as `123.456789` remains valid provided it satisfies
-the finite/positive/maximum rule; the existing two-decimal display formatting
-(§26.10) is presentation only and does not constrain the persisted value. The
-Target Price `symbol` path parameter (`PUT /api/target-prices/{symbol}`) uses
-the same normalization/length/grammar rule as every other Stock Symbol
-boundary (§12.1), so case differences (`AAPL`/`aapl`) cannot produce separate
-Target Price identities.
-
----
-
-## 21. Distance to Target
-
-Changing a target price causes `distanceToTarget` to be recalculated.
-
-The calculation is server-side.
-
-Formula:
-
-```text
-distanceToTarget =
-    regularMarketPrice / targetPrice - 1
-```
-
-Examples:
 
 | Price | Target | Distance |
 | ----: | -----: | -------: |
-|    80 |    100 |     -20% |
-|   100 |    100 |       0% |
-|   120 |    100 |     +20% |
+|    80 |    100 |   −20 % |
+|   100 |    100 |     0 % |
+|   120 |    100 |   +20 % |
 
-A negative distance means the current market price is below the target price.
+A negative distance means the stock trades below the user's Target Price.
 
-### 21.1 Distance Availability (TASK-031, superseding TASK-003's use of `0` as a missing-data sentinel)
+**Availability is explicit.** A distance exists only when price and Target Price are both
+present, finite and strictly positive, and the result is finite. Otherwise it is
+`undefined`, shown as `—`. The value is never replaced by `0`.
 
-> Target Price distance is optional derived data. It exists only when both current market price and Target Price are valid positive finite values and the resulting calculation is finite.
+**Zero is a real value.** `distanceToTarget = 0` means the price exactly equals the Target
+Price. It is never used as a "missing" marker. Every layer (domain function, composition,
+JSON, client model, formatting) keeps `undefined` and `0` distinct.
 
-```ts
-type DistanceToTarget = number | undefined;
+Implementation: `calculateTargetPriceDistance` in `src/lib/server/domain/investmentAllocation.ts`.
+
+### 5.5 Dividend yield
+
+```text
+dividendYield = normalizedAnnualDividend / currentPrice
+normalizedAnnualDividend = annualDividend × 100   if currency = "GBp"
+                         = annualDividend         otherwise
 ```
 
-A numeric distance is produced only when `regularMarketPrice` and `targetPrice` are both present, finite, and strictly greater than zero, and the division itself produces a finite result. Missing, zero, negative, non-finite, or otherwise invalid inputs — or a non-finite result — produce `distanceToTarget = undefined`, never a fabricated `0`. This is a correctness fix for a production defect: a stock with no current market price previously composed a spurious, sometimes very large, `distanceToTarget` percentage; it must instead compose `undefined`, displayed as `—` (§30).
+Yahoo quotes London-listed stocks in pence (`GBp`) while the trailing annual dividend is
+treated as pounds for this calculation, so the dividend is scaled into pence first. This is
+a fixed unit relationship, not an exchange-rate conversion, and it is the **only**
+dividend-normalization rule. Symbol-specific and other currency corrections from the
+previous application were intentionally not carried over without current evidence.
 
-> `distanceToTarget = 0` is a real calculated value meaning current market price equals Target Price. It is never used as a missing-data sentinel.
+**Availability is explicit.** A yield exists only when the dividend is present, finite and not
+negative, the price is present, finite and strictly positive, and the result is finite and not
+negative. Otherwise `calculateDividendYield` returns `undefined`: the API omits the field, the
+client model leaves it `undefined`, and the UI shows `—` without a tooltip. Invalid inputs are
+rejected, never clamped. The value is never replaced by `0`.
 
-Nullable semantics are established once, in the pure `calculateTargetPriceDistance` domain function, and survive unchanged through Watchlist composition, the REST response, the client model, and the UI — no layer along that path converts an unavailable distance back to `0` (§24.6, §26.4).
+**Zero is a real value.** An explicit zero dividend with a valid price gives a numeric `0`,
+which is kept through composition, JSON and the client model, is sorted as a number and is
+displayed as `0.00%` (`0,00 %` in de-DE). Unavailable yields sort after available ones in both
+directions.
 
-**Correction (TASK-046, superseding the paragraph below).** `calculateInvestmentFactor` (§22.2)
-previously treated both `0` and `undefined` as "does not participate," per legacy semantics
-predating TASK-031 (TASK-003's original implementation, explicitly preserved by TASK-031). That was
-a real defect, not a documented permanent exception: a stock whose current price exactly equals its
-Target Price is a valid valuation (distance `0`), not missing data, and was wrongly excluded from
-allocation — the Product Owner observed exactly this (Savings Amount `0 €` for a stock correctly
-showing `0,00 %` Distance). TASK-046 corrects `calculateInvestmentFactor` to evaluate an exact
-numeric zero (including `-0`) with the regular formula; only a genuinely missing/non-finite distance
-now yields factor `0`. See §22.2 for the corrected formula and the historical paragraph it
-supersedes.
+**Provider ambiguity.** Yahoo documents `trailingAnnualDividendRate` only as the "Trailing
+12-month annual dividend rate" and does not say whether `0` means "no dividend" or "no data".
+The TASK-002 spike observed `0` for `RELIANCE.NS` (together with a missing `marketCap`), which
+conflicts with that company's real dividend history ([spike](docs/spikes/002-yahoo-finance.md)).
+`YahooFinanceAdapter` therefore reports an explicit `0` as an unavailable dividend
+(`annualDividend: undefined`), and only there; no further request, heuristic or fallback
+calculation is used. As a consequence a Yahoo-sourced yield is never a confirmed zero today,
+and stocks that genuinely pay no dividend also show `—`. The domain, API, sorting and UI still
+distinguish a confirmed zero, should a reliable source provide one. A missing dividend is a
+normal availability state and is not diagnosed ([ADR-009](docs/decisions/ADR-009-anomaly-only-diagnostics.md)).
+No persisted or cached representation contains the dividend yield, so no migration applies.
+
+### 5.6 Market capitalization in billions of USD
+
+```text
+marketCapBillionsUsd = marketCap × rateToUsd(fxCurrency(currency)) / 1,000,000,000
+fxCurrency("GBp") = "GBP"; fxCurrency(c) = c otherwise
+```
+
+Yahoo already reports market capitalization in major currency units, even for `GBp` stocks.
+Only the currency **code** is mapped; the value is **not** divided by 100. Keep the two
+`GBp` rules apart: dividend yield scales the value, market cap only maps the code.
+
+The result is unavailable (`undefined`) when the market cap or currency is missing, no valid
+rate exists, or the arithmetic is non-finite. USD needs no external rate. The original
+trading currency and price are always kept for display.
+
+### 5.7 Investment Allocation
+
+Allocation is an explicit, user-triggered use case over **all** stocks of one Watchlist. It
+does not depend on the current filter or sort.
+
+```text
+factor_i        = 1 / (1 + distanceToTarget_i)       (equivalently targetPrice / price)
+                = 0   if distanceToTarget_i is undefined or non-finite
+factorSum       = Σ factor_i                          (non-finite or non-positive factors count as 0)
+savingsAmount_i = floor(factor_i / factorSum × totalSavings)   (0 if factorSum ≤ 0)
+invested        = Σ savingsAmount_i ≤ totalSavings
+```
+
+- A stock **exactly at its Target Price** (distance `0`, including `-0`) has factor `1` and
+  takes part normally.
+- A stock **without a usable distance** has factor `0`, receives nothing and does not block
+  the others.
+- Amounts are whole Euros and are rounded **down**. The remainder is deliberately left
+  unallocated. Each participating stock loses less than 1 € to rounding, so the remainder is
+  less than the number of stocks with a positive factor (up to 999 € for a full Watchlist of
+  1,000 stocks), apart from floating-point effects. If **no** stock has a usable factor,
+  nothing is allocated and the remainder is the whole `totalSavings`.
+- `totalSavings` must be a safe integer in `0..10,000,000`. `0` is valid and allocates
+  nothing. Invalid input is rejected, never coerced.
+- Allocation reuses the `distanceToTarget` computed by Watchlist composition and does not
+  recompute it. It depends neither on market cap nor on FX, so an FX outage does not affect
+  it. A global market-data failure, or market data that could only partly be retrieved
+  ([§9.3](#93-partial-failure-semantics)), makes allocation fail rather than return a partial
+  result. A symbol the provider simply does not return gets factor `0`, as before.
+- Results (`totalSavings`, per-stock `factor` and `savingsAmount`, `invested`) are never
+  persisted and never recalculated automatically. The UI labels `invested` as
+  **"Allocated savings"**, because nothing has actually been invested.
+
+Implementation: `src/lib/server/domain/investmentAllocation.ts` (pure formulas) and
+`InvestmentAllocationService` (use case).
+
+### 5.8 Where each rule is enforced
+
+| Rule | Authoritative implementation | Client use |
+| --- | --- | --- |
+| Distance, factor, allocation, invested | `server/domain/investmentAllocation.ts` | Display only |
+| Dividend yield | `server/domain/dividendYield.ts` | Display only |
+| Market-cap conversion | `server/exchange-rates/marketCapConversion.ts` | Display only |
+| Symbol grammar and length | `shared/stockSymbol.ts` | Pre-validation for faster feedback |
+| Removal-symbol size bound | `server/watchlist/removalSymbolBoundary.ts` | None (server only) |
+| User identity (non-blank, well-formed, ≤ 493 UTF-8 bytes) | `server/persistence/UserId.ts` | None (server only) |
+| Watchlist name length | `shared/watchlistName.ts` | Pre-validation and `maxlength` |
+| Target Price bound | `shared/targetPrice.ts` (bound); `TargetPriceService` (validation) | Pre-validation and `maxlength` |
+| Total Savings bound | `shared/investmentSavings.ts` (bound); `assertValidTotalSavings` | Pre-validation and `maxlength` |
 
 ---
 
-## 22. Investment Allocation
+## 6. Building blocks and dependency direction
 
-Investment allocation is explicitly triggered by the user.
+### 6.1 Overview
 
-The user enters the total available savings amount as a whole-Euro amount and starts the calculation.
+```mermaid
+flowchart TB
+    subgraph browser["Browser"]
+        page["+page.svelte<br/>composition"]
+        components["Presentation components"]
+        workspace["WatchlistWorkspace<br/>per page instance"]
+        shell["watchlistShell<br/>async orchestration"]
+        clientApi["watchlistApi<br/>HTTP client"]
+        helpers["Pure client helpers<br/>filter, sort, format, input parsing"]
+    end
+    shared["src/lib/shared<br/>client-safe pure rules"]
+    subgraph worker["Worker (server)"]
+        hook["hooks.server.ts<br/>authentication"]
+        routes["src/routes/api<br/>+ api handlers"]
+        root["createApplicationServices<br/>per-request composition root"]
+        services["Application services"]
+        domain["Pure domain functions"]
+        ports["Repository and provider interfaces"]
+        adapters["KV repositories<br/>YahooFinanceAdapter<br/>FrankfurterAdapter"]
+    end
 
-The calculation uses **all stocks in the currently selected watchlist**.
-
-The current table filter MUST NOT influence investment allocation.
-
-Investment allocation is implemented as an explicit, server-side application
-use case, not merely a set of pure formulas. It obtains the current
-Watchlist by consuming the existing read-only Watchlist composition
-(§9.5) rather than independently loading Watchlist membership, Target
-Prices, market data, or exchange rates. It reuses the `distanceToTarget`
-already produced by that composition as the input to the factor formula
-below; it does not recompute target-price distance itself. Because the
-pure factor/allocation/invested formulas operate positionally, the
-application layer is responsible for associating each resulting factor and
-savings amount back to its stock symbol, in the same order the Watchlist
-composition already returns.
-
-Investment allocation depends only on `distanceToTarget`, not on market
-capitalization or currency conversion. A global FX-provider outage — which
-leaves `marketCapBillionsUsd` unavailable but does not affect
-`distanceToTarget` (§17.3) — therefore does not prevent investment
-allocation from completing normally.
-
-### 22.1 Total Savings Validation
-
-`totalSavings` must be a safe integer (`Number.isSafeInteger`, TASK-038 —
-supersedes an earlier `Number.isInteger` check that silently accepted values
-above `Number.MAX_SAFE_INTEGER` after floating-point rounding), non-negative,
-and at most `10,000,000`.
-
-- `0` is valid and results in zero allocation for all stocks.
-- `10,000,000` is the largest valid value;
-- negative values are invalid;
-- fractional values are invalid;
-- `NaN` and infinite values are invalid;
-- unsafe integers are invalid.
-
-Invalid total-savings input must be rejected rather than coerced.
-
-### 22.2 Factor
-
-For every stock:
-
-```text
-factor = 1 / (1 + distanceToTarget)
+    page --> components
+    page --> workspace
+    workspace --> shell --> clientApi
+    workspace --> helpers
+    components --> helpers
+    helpers --> shared
+    clientApi -->|"JSON over HTTPS"| routes
+    hook --> routes
+    routes --> root --> services
+    services --> domain
+    services --> ports
+    services --> shared
+    adapters -.->|implement| ports
+    root --> adapters
 ```
 
-**Current semantics (TASK-046, superseding the historical paragraphs/snippet below).** Only a
-genuinely unavailable distance (`undefined`, §21.1) or a non-finite distance produces factor `0`. An
-exact numeric zero distance — including JavaScript negative zero, which is
-`Number.isFinite(-0) === true` — is a real valuation (current price exactly equals Target Price, not
-missing data) and is evaluated by the regular formula above, giving `factor = 1 / (1 + 0) = 1`:
+### 6.2 Server modules
+
+```text
+src/hooks.server.ts                 authentication (once per request) → event.locals.user;
+                                    default-deny for /api; response security headers
+src/routes/api/**/+server.ts        HTTP entry points (thin; delegate to handlers)
+src/lib/server/api/                 auth guard, bounded JSON body reading, DTO mapping,
+                                    error/warning mapping, handlers, response header and
+                                    document CSP policy (see §12.3)
+src/lib/server/composition/         createApplicationServices (composition root)
+src/lib/server/watchlist/           WatchlistService, AddStockToWatchlistService,
+                                    WatchlistQueryService, ID boundary
+src/lib/server/target-price/        TargetPriceService
+src/lib/server/investment-allocation/ InvestmentAllocationService
+src/lib/server/domain/              pure financial formulas
+src/lib/server/persistence/         repository interfaces, KV implementations, key layout
+src/lib/server/research/            Research repository contract, Durable Object adapter,
+                                    jurisdiction/identity factory, query and mutation services,
+                                    error, outcome and diagnostic helpers (see §7.5, §8.3)
+src/research-store/                 the separate storage Worker: Durable Object class, schema,
+                                    SQL access, transactions (see §8.3)
+src/lib/server/market-data/         MarketDataProvider + YahooFinanceAdapter
+src/lib/server/exchange-rates/      ExchangeRateProvider + FrankfurterAdapter, market-cap conversion
+src/lib/server/auth/                AuthenticationContext implementations
+src/lib/server/diagnostics/         DiagnosticLogger
+src/lib/shared/                     client-safe pure modules (symbol grammar, bounds,
+                                    Research domain — see §16)
+```
+
+### 6.3 Dependency rules
+
+- Routes deal with HTTP only: authentication guard, body and path parsing, mapping results
+  and errors to responses. They contain no business rules.
+- Services coordinate use cases and depend on **interfaces**
+  (`WatchlistRepository`, `TargetPriceRepository`, `MarketDataProvider`,
+  `ExchangeRateProvider`, `DiagnosticLogger`), never on KV, Yahoo or Frankfurter types.
+- Pure domain functions depend on nothing but their arguments.
+- `src/lib/shared/` never imports from `src/lib/server/`, Svelte or SvelteKit, so it is safe
+  to bundle for the browser.
+- Provider-specific field names (`regularMarketPrice`, `quoteType`, Frankfurter's `base`, …)
+  never leave their adapter.
+- The storage Worker (`src/research-store/`) depends only on the pure shared Research modules and on
+  the application-owned store contract. Only `DurableObjectResearchRepository` knows that a Durable
+  Object exists; Cloudflare bindings, RPC and SQL appear nowhere else.
+- Interfaces exist where they mark a real boundary (persistence, providers, authentication,
+  diagnostics). Layers are not added for the sake of a pattern.
+
+### 6.4 Application services
+
+| Service | Responsibility |
+| --- | --- |
+| `WatchlistService` | Create, select and delete Watchlists; add and remove symbols in the stored document; enforce name, duplicate and capacity rules. |
+| `AddStockToWatchlistService` | Normalize and validate the symbol, check capacity and duplicates, call `resolveSymbol`, then persist through `WatchlistService`, which reads the document again and rechecks before writing ([§8.2](#82-consistency-and-concurrency)). |
+| `TargetPriceService` | Validate symbol and value; read-modify-write the user's Target Price document to set or clear one entry; enforce the retained-entry capacity for new entries. |
+| `WatchlistQueryService` | Read-only composition of one Watchlist: loads both documents in parallel, batches quotes, batches FX rates for the required currencies only, derives values and emits anomaly diagnostics. |
+| `InvestmentAllocationService` | Uses `WatchlistQueryService` and the pure allocation formulas; associates results with symbols. |
+| `ResearchQueryService` | Research reads: batch summaries for a stored Watchlist membership, authoritative detail, one history page. Depends on `ResearchRepository` and, for membership lookup only, `WatchlistRepository`. |
+| `ResearchMutationService` | Research writes: append and correct the current review. Adds the injected server clock (O10b future-date policy, creation instant) and the server-generated review ID; scheduling, retry and capacity rules stay in the shared lifecycle and the storage transaction. |
+
+### 6.5 Repository and provider contracts
 
 ```ts
-function calculateFactor(targetPriceDistance: number | undefined): number {
-  if (targetPriceDistance === undefined || !Number.isFinite(targetPriceDistance)) {
-    return 0;
-  }
-
-  return 1 / (1 + targetPriceDistance);
+interface WatchlistRepository {
+  get(userId: string): Promise<WatchlistsDocument>;      // { activeWatchlistId?, watchlists[] }
+  save(userId: string, document: WatchlistsDocument): Promise<void>;
+}
+interface TargetPriceRepository {                         // { [symbol]: number }
+  get(userId: string): Promise<TargetPrices>;
+  save(userId: string, targetPrices: TargetPrices): Promise<void>;
+}
+interface MarketDataProvider {
+  getQuote(symbol: string): Promise<StockMarketData | undefined>;  // undefined = unknown
+  // failed ⊆ missing: not retrieved (request failed or out of time), unknown rather than absent
+  getQuotes(symbols: string[]): Promise<{ found: StockMarketData[]; missing: string[]; failed?: string[] }>;
+  resolveSymbol(symbol: string): Promise<{ symbol: string } | undefined>; // admission only
+}
+interface ExchangeRateProvider {
+  getRatesToUsd(currencies: string[]): Promise<{ ratesToUsd: Record<string, number>; missing: string[] }>;
 }
 ```
 
-A stock exactly at its Target Price therefore receives the same proportional share as any other
-stock whose distance happens to also produce a `1` factor — it is no longer automatically excluded
-from allocation. An unavailable Target Price distance (`undefined`) still results in investment
-factor `0` and therefore no savings allocation for that stock, without preventing other valid stocks
-from participating.
+The contracts share some conventions:
 
-Mathematically invalid or non-finite factor results do not participate in
-the allocation and are treated as factor `0`.
+- Repositories reject any user ID that violates the user-identity policy
+  ([§7.2](#72-authentication-and-user-identity)) before touching KV.
+- On read, repositories validate the shape of the stored document. A corrupt document raises
+  `PersistenceError` rather than being repaired silently.
+- Providers return "unknown" or "missing" as normal values and throw a provider-specific
+  error (`MarketDataProviderError`, `ExchangeRateProviderError`) only when the provider
+  itself fails. A batch provider that retrieved part of its data reports the rest as `failed`
+  instead of throwing.
 
-Factors that are non-finite or non-positive are treated as `0` during
-factor summation and allocation.
+### 6.6 Composition root
 
-**Historical behavior (TASK-003/TASK-031, corrected by TASK-046 above).** The original
-implementation used `!targetPriceDistance` as its guard, which is `true` both for a real zero
-distance and for an unavailable (`undefined`) distance, so both yielded `factor = 0`. This was
-treated as pre-existing, intentional legacy behavior (TASK-003/TASK-014), explicitly preserved by
-TASK-031 when it introduced nullable `distanceToTarget` (§21.1) — not a reintroduction of the
-`0`/unavailable ambiguity upstream, since `distanceToTarget` itself kept the two states distinct
-everywhere above this formula. The Product Owner subsequently observed the concrete consequence — a
-stock exactly at its Target Price receiving `0 €` Savings Amount — which TASK-046 corrects. This
-historical snippet is kept for record only and no longer describes current behavior:
-
-```ts
-function calculateFactor(targetPriceDistance?: number) {
-  if (!targetPriceDistance) {
-    return 0; // also true for a real zero distance — this was the defect
-  }
-
-  return 1 / (1 + targetPriceDistance);
-}
-```
-
-### 22.3 Factor Sum
-
-```text
-factorSum = sum(stock.factor)
-```
-
-over all stocks of the current watchlist.
-
-### 22.4 Savings Amount
-
-For every stock:
-
-```text
-savingsAmount =
-    floor((factor / factorSum) * totalSavings)
-```
-
-If the stock has no usable factor or the factor sum cannot be used, its savings amount is `0`.
-
-Savings amounts are always whole-Euro values.
-
-### 22.5 Invested
-
-The UI additionally displays:
-
-```text
-invested: <amount>
-```
-
-where:
-
-```text
-invested = sum(savingsAmount)
-```
-
-Because every individual savings amount is rounded down:
-
-```text
-invested <= totalSavings
-```
-
-Any remainder is intentionally left undistributed.
-
-**UI terminology (TASK-034):** the UI presents this value under the label
-`Allocated savings` rather than `Invested`, since the application has not
-executed an actual investment — the label was potentially misleading. This
-is a presentation-only rename: the REST field name (`invested`), the
-formula above, and the client model type are unchanged; only the rendered
-UI text differs from the field name it displays.
-
-### 22.6 Persistence
-
-The following values are NOT persisted:
-
-```text
-totalSavings
-factor
-savingsAmount
-invested
-```
-
-They represent a temporary calculation.
+`createApplicationServices(env)` builds a fresh object graph for each request from the Worker's
+Cloudflare bindings, which routes import as `env` from `cloudflare:workers` (`@sveltejs/adapter-cloudflare` 8
+provides no `event.platform`): the KV repositories, both adapters, one `ConsoleDiagnosticLogger`
+and all Valuation services. Research has its **own** composition function, `createResearchServices`
+(see [§7.5](#75-research-api)): it builds the Research repository (`createResearchRepository`), the query service
+and the mutation service, and never a market-data or exchange-rate provider. The two are separate on purpose, so
+Valuation routes never need a Research binding and a Research misconfiguration cannot break them. There is no
+mutable global service state. If the `WATCHLIST_KV` binding is
+missing, construction fails instead of falling back to an in-memory substitute. Routes that
+can reject a request early (oversized or malformed body, over-long Watchlist ID, invalid
+`totalSavings`, invalid removal symbol) do so before building services. Field validation inside the services (name,
+symbol, Target Price) also runs before any repository access. Checks that depend on stored
+state (Watchlist existence, duplicates, capacity) necessarily run after reading the user's
+document, but before any provider call or write.
 
 ---
 
-## 23. Recalculation Behaviour
+## 7. Backend: request processing, authentication and API
 
-The initial version retains the explicit investment-calculation workflow.
-
-Changing a target price immediately causes the server to return an updated target-price distance.
-
-It does NOT automatically recalculate previously calculated savings allocations.
-
-Similarly, adding or removing stocks does not automatically trigger a new savings allocation.
-
-Automatic recalculation after:
-
-* target-price changes;
-* stock additions;
-* stock removals;
-* market-price updates
-
-is considered a future improvement.
-
----
-
-## 24. REST API Principles
-
-The server exposes a small JSON/HTTP API through SvelteKit server routes.
-
-Principles:
-
-* use simple resource-oriented endpoints;
-* use JSON request/response bodies;
-* do not introduce GraphQL;
-* do not introduce an additional RPC framework without a demonstrated need;
-* never expose persistence implementation details;
-* never require a client-provided user ID for user-owned resources;
-* validate all mutation input server-side;
-* return understandable application errors rather than raw provider or infrastructure exceptions.
-
-### 24.1 Implemented Endpoints
+### 7.1 Request pipeline
 
 ```text
-GET    /api/watchlists
-POST   /api/watchlists
-PUT    /api/watchlists/active
-DELETE /api/watchlists/active
-GET    /api/watchlists/{watchlistId}
-POST   /api/watchlists/{watchlistId}/stocks
-DELETE /api/watchlists/{watchlistId}/stocks/{symbol}
-PUT    /api/target-prices/{symbol}
-POST   /api/watchlists/{watchlistId}/investment-allocation
+HTTPS request (already admitted by Cloudflare Access)
+→ SvelteKit: CSRF origin check (403), trailing-slash redirect (308)   (before the hook)
+→ hooks.server.ts: verify the Access JWT once, set event.locals.user (or leave it unset)
+→ hooks.server.ts, /api only: requireUserId(locals)    → 401 before routing, 404 or 405
+→ route: requireUserId(locals) again (defense in depth; reads locals only)
+→ route: bounded body read + JSON parse (JSON-body requests only) → 413 / 400
+→ route: field and path validation                     → 400
+→ createApplicationServices(env)   (env: the Worker's bindings from cloudflare:workers)
+→ application service(s) → domain functions, repositories, providers
+→ DTO mapping → JSON response
+   (any thrown error → mapErrorToResponse → stable { error: { code, message } })
+→ hooks.server.ts: security headers on every response; Cache-Control: no-store on /api and HTML documents (§12.3)
 ```
 
-There is intentionally no `GET /api/target-prices` or `GET /api/target-prices/{symbol}`. Target Prices are only ever observed as part of a composed Watchlist (`GET /api/watchlists/{watchlistId}`); the Target Price service otherwise remains an internal application capability.
+### 7.2 Authentication and user identity
 
-Mutation endpoints return the resulting UI-useful state (updated Watchlist metadata, or the updated composed Watchlist) so the client does not need an immediate follow-up `GET`.
+**Production.** The Worker is deployed with Static Assets. In that topology Cloudflare's asset
+router does not forward the native `ctx.access` identity to the application Worker. The
+application therefore verifies the `Cf-Access-Jwt-Assertion` header itself
+(`CloudflareAccessJwtAuthenticationContext`):
 
-### 24.2 Authentication
+- the signature is checked against the team's JWKS (`<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`,
+  loaded with `jose`'s `createRemoteJWKSet` and cached per isolate);
+- only **RS256**, the algorithm Cloudflare Access documents for its tokens, is accepted. The
+  allowlist is fixed in code (`ACCESS_JWT_ALGORITHMS`) and never derived from the token header;
+- the issuer must equal `ACCESS_TEAM_DOMAIN` (a full `https://…` URL) and the audience must
+  equal `ACCESS_AUD`;
+- an `exp` claim is **required** and must be a finite number in the future; `nbf`, when present,
+  must not be in the future. `jose`'s default clock tolerance (none) applies;
+- the verified `sub` becomes the user ID, and `email` is optional display metadata.
 
-Every endpoint above requires an authenticated user, derived exclusively from `event.locals.user.id` (populated by the server hook introduced in TASK-008 and updated by TASK-026 — see §8.2 — from Cloudflare Access in production, or the synthetic development identity locally). A request with no authenticated user receives `401 UNAUTHENTICATED`. The user ID is never accepted from a query parameter, request body, or URL path segment.
+Every failure (missing or malformed header, bad signature, another algorithm including `none`,
+wrong issuer or audience, a missing, non-numeric, non-finite or past expiration, JWKS failure,
+missing or unacceptable `sub`) results in **unauthenticated**, without telling the client why. The
+token, the subject and claim values are never logged.
+Missing or unusable configuration also fails closed and logs a fixed server-side message that does
+not contain the configured values. There is no fallback identity. The hook verifies a request at
+most once ([§12.3](#123-authentication-boundary-and-http-response-policy)); an unexpected error during
+verification is treated as unauthenticated.
 
-### 24.3 API Error and Warning Shape
+**User-identity policy.** The verified `sub` is an opaque identifier, used exactly as issued:
+never trimmed, case-folded, Unicode-normalized, truncated, hashed or replaced. It is accepted only
+if it is a string that is not empty or whitespace-only, is well-formed Unicode and is at most
+**493 UTF-8 bytes**. Lone surrogates are rejected because UTF-8 encoding would replace each with
+U+FFFD and so merge distinct identities. No other format is required (for example no UUID shape).
 
-Errors use a stable JSON shape independent of internal exception class names:
+The limit is derived, not chosen: Workers KV keys are limited to 512 bytes
+([Cloudflare KV limits](https://developers.cloudflare.com/kv/platform/limits/)), and the longest
+user-scoped key layout (`user:<id>:target-prices`) adds 19 fixed bytes, giving 512 − 19 = 493.
+`src/lib/server/persistence/kvKeyLayout.ts` holds the layout constants and the derived limit; a
+new user-scoped key layout must be added there. The policy itself is implemented once, in
+`src/lib/server/persistence/UserId.ts`, and applied at three points:
+
+1. **Authentication.** After the JWT signature, algorithm, issuer, audience and expiry are verified, a
+   subject outside the policy yields no identity. The hook then leaves the user unset and the
+   protected API answers `401 UNAUTHENTICATED`, indistinguishable from any other authentication
+   failure. Nothing reaches services, KV or providers.
+2. **Request guard.** `requireUserId` re-checks the identity and treats a violation as
+   unauthenticated, so an invalid ID can never be passed to application services.
+3. **Key construction and repositories.** `watchlistsKey` and `targetPricesKey` (and therefore both
+   KV repositories) throw `InvalidUserIdError` before any KV call. This is an internal invariant
+   violation, not an authentication outcome: it maps to `500 INTERNAL_ERROR`, never to a provider
+   or persistence error, and its message carries only a bounded reason code
+   (`blank`, `malformed-unicode`, `too-long`, `not-a-string`), never the identity.
+
+Accepted identities produce exactly the same key bytes as before; no data was migrated. The Research
+object factory applies the same policy before deriving an object identity and then uses the identity
+exactly as issued ([§8.3](#83-research-storage-and-api-implemented-not-deployed)); any further
+user-scoped storage must do the same.
+
+**Local development.** `npm run dev` authenticates every request as the fixed synthetic user
+`local-development-user`. This context is selected only by SvelteKit's build-time `dev`
+flag, which no header, cookie or query parameter can influence, and which is never true in
+a deployed Worker.
+
+**Local verification of the production path.** The production verifier is unit-tested with
+genuinely signed JWTs checked against a locally generated JWKS (valid RS256 tokens, wrong
+issuer or audience, expiry, missing and malformed `exp`, other algorithms, bad signature, missing
+`sub`, key-resolution failure). Under
+`npm run preview`, the built Worker uses the production path; with no Access token, every API
+request is unauthenticated (`401`), which verifies the fail-closed behaviour. An authenticated
+local `workerd` round trip is possible only with temporary test setup: synthetic signed JWTs
+and a temporary JWKS mock that the local configuration points to. Such runs were reported
+during earlier work but are not recorded or scripted in the repository. This mechanism is a
+test technique only. Production verifies tokens solely against the Cloudflare Access JWKS
+named by the configured Secrets, so synthetic tokens cannot authenticate there. Real Access
+behaviour (login, allowlist, token issuance) can only be observed after deployment.
+
+**Authorization.** All user-owned data is addressed implicitly through the authenticated
+user (`GET /api/watchlists`), never through a client-supplied user ID
+(`/api/users/{id}/…` does not exist). Every repository call receives the verified ID.
+A Watchlist ID that does not belong to the user returns `404 WATCHLIST_NOT_FOUND`.
+
+See [ADR-003](docs/decisions/ADR-003-cloudflare-access-jwt-identity.md).
+
+### 7.3 REST API
+
+All endpoints require authentication and exchange JSON. Authentication is enforced centrally for
+`/api` and every path below it, so an unauthenticated request is answered `401 UNAUTHENTICATED`
+before routing, method dispatch or any handler, including for paths and methods that do not exist;
+an authenticated request receives the framework's `404` or `405` as before
+([§12.3](#123-authentication-boundary-and-http-response-policy)). Every API response the
+application produces carries `Cache-Control: no-store`. Numbers are plain JSON numbers; locale formatting happens in the client.
+
+| Method and path | Purpose | Response |
+| --- | --- | --- |
+| `GET /api/watchlists` | Watchlist metadata | `{ activeWatchlistId?, watchlists: [{ id, name }] }` |
+| `POST /api/watchlists` `{ name }` | Create and activate a Watchlist | metadata |
+| `PUT /api/watchlists/active` `{ watchlistId }` | Select the active Watchlist | metadata |
+| `DELETE /api/watchlists/{id}` | Delete the named Watchlist (never the active one implicitly) | metadata (with the resulting active ID) |
+| `GET /api/watchlists/{id}` | Composed Watchlist | `{ id, name, stocks[], warnings[] }` |
+| `POST /api/watchlists/{id}/stocks` `{ symbol }` | Add a stock | composed Watchlist |
+| `DELETE /api/watchlists/{id}/stocks/{symbol}` | Remove a stock | composed Watchlist |
+| `PUT /api/target-prices/{symbol}` `{ targetPrice }` | Set a Target Price | `{ symbol, targetPrice, distanceToTarget?, warnings[] }` |
+| `DELETE /api/target-prices/{symbol}` | Clear a Target Price | `{ symbol, warnings: [] }` |
+| `POST /api/watchlists/{id}/investment-allocation` `{ totalSavings }` | Calculate an allocation | `{ totalSavings, invested, allocations: [{ symbol, factor, savingsAmount }] }` |
+
+Design choices:
+
+- Mutations return the state the UI needs next (metadata or the composed Watchlist), so no
+  follow-up `GET` is required.
+- There is no `GET` for Target Prices. They are only ever observed inside a composed Watchlist.
+- Watchlist metadata and the composed Watchlist are separate requests, so navigation renders
+  without waiting for provider-backed composition.
+- `PUT /api/target-prices/{symbol}` saves first and then tries a quote lookup to return a
+  fresh distance. If the lookup fails, the save is **not** rolled back: the response carries
+  the saved value, omits the distance and includes a `MARKET_DATA_UNAVAILABLE` warning.
+- `DELETE /api/watchlists/{id}` makes no provider call. The ID is length-bounded like every Watchlist ID
+  (`400 INVALID_REQUEST` above 64 characters, before any persistence access) and resolved only inside the
+  authenticated user's document; an unknown or another user's ID is `404 WATCHLIST_NOT_FOUND` without a
+  write, and the ID is never replaced by the active selection. The former `DELETE /api/watchlists/active`
+  no longer exists: that route answers only `PUT`, so the old request is a `405` when authenticated
+  (`401` otherwise) and deletes nothing.
+  A failed KV write is `500 PERSISTENCE_ERROR`, never a success. Like every mutation it is a whole-document
+  read-modify-write without compare-and-swap ([§8.2](#82-consistency-and-concurrency)): addressing the
+  target removes the wrong-target defect, not a concurrent-write loss.
+- `DELETE /api/target-prices/{symbol}` has no request body. It applies the same canonical symbol
+  rule as `PUT` (`400 INVALID_SYMBOL`), removes the entry and returns the PUT shape with
+  `targetPrice` and `distanceToTarget` omitted, both now unavailable; `symbol` is the canonical
+  key, which the client uses to update the row. It makes no provider call, so it succeeds while
+  quotes are unavailable and for a symbol in no Watchlist. An absent entry gives the same `200`
+  without a write. A failed KV write is `500 PERSISTENCE_ERROR`, never a success.
+
+### 7.4 Errors and warnings
+
+Errors use one stable shape that does not depend on internal class names:
 
 ```json
 { "error": { "code": "DUPLICATE_SYMBOL", "message": "The symbol already exists in this watchlist." } }
 ```
 
-Supported codes: `UNAUTHENTICATED`, `INVALID_REQUEST`, `WATCHLIST_NOT_FOUND`, `NO_ACTIVE_WATCHLIST`, `INVALID_WATCHLIST_NAME`, `INVALID_SYMBOL`, `INVALID_STOCK_SYMBOL`, `UNKNOWN_STOCK_SYMBOL`, `DUPLICATE_SYMBOL`, `SYMBOL_NOT_FOUND`, `INVALID_TARGET_PRICE`, `INVALID_TOTAL_SAVINGS`, `WATCHLIST_STOCK_LIMIT_REACHED`, `PAYLOAD_TOO_LARGE`, `MARKET_DATA_UNAVAILABLE`, `PERSISTENCE_ERROR`, `INTERNAL_ERROR`. `WATCHLIST_STOCK_LIMIT_REACHED` (409, TASK-038) is returned when a Watchlist already at its `MAX_STOCKS_PER_WATCHLIST` capacity (§12.1.3) is sent an additional stock. `PAYLOAD_TOO_LARGE` (413, TASK-039) is returned when a JSON request body exceeds `MAX_JSON_REQUEST_BODY_BYTES` — see §29.3. Business/domain/provider exception classes remain independent of HTTP; one small server-side mapping helper centralizes the translation to status + code + message, so routes never expose raw Yahoo/Frankfurter/Cloudflare errors or reproduce this mapping themselves.
-
-`INVALID_STOCK_SYMBOL` (TASK-029) is specifically the stock-add syntax-validation failure (§12.1) and is distinct from `UNKNOWN_STOCK_SYMBOL` (syntactically valid, provider does not recognize it) and `MARKET_DATA_UNAVAILABLE` (provider itself failed). `INVALID_SYMBOL` remains a separate, narrower code used only by the Target Price `symbol` path parameter (empty/whitespace-only check, §20) — it does not apply the stock-symbol grammar and was intentionally left unchanged by TASK-029.
-
-Non-fatal degraded conditions (e.g. the FX provider being globally unavailable, or a post-save market-data refresh failing) are represented as warnings on an otherwise-successful response, using the same stable-code principle: `FX_PROVIDER_UNAVAILABLE`, `MARKET_DATA_UNAVAILABLE`.
-
-### 24.4 Composition Root
-
-Concrete infrastructure (Cloudflare KV repositories, the Yahoo adapter, the Frankfurter adapter) is wired server-side by a small per-request composition root/factory, constructed from the current request's Cloudflare platform bindings (`event.platform.env.WATCHLIST_KV`). Routes depend on this factory rather than instantiating infrastructure themselves or duplicating KV/Yahoo/Frankfurter logic. If the required platform binding is unavailable, service construction fails rather than silently falling back to an in-memory substitute.
-
-### 24.5 Target Price Mutation and Market-Data Refresh
-
-`PUT /api/target-prices/{symbol}` persists the Target Price first. It then attempts a market-data lookup to compute `distanceToTarget` for the response. A failed or unavailable lookup at this stage does **not** roll back or fail the already-successful save — the response still reflects the persisted Target Price, omits `distanceToTarget`, and carries a `MARKET_DATA_UNAVAILABLE` warning instead.
-
-### 24.6 Numeric Representation
-
-API numeric values (`price`, `targetPrice`, `distanceToTarget`, `dividendYield`, `marketCapBillionsUsd`) are plain JSON numbers, never locale-formatted strings. Locale-specific parsing and display formatting belong to the client.
-
-### 24.7 Investment Allocation Endpoint
-
-`POST /api/watchlists/{watchlistId}/investment-allocation` requires authentication like every other endpoint. The request body carries `totalSavings`, a non-negative whole-Euro JSON number; zero is valid. An invalid `totalSavings` is rejected with `400 INVALID_TOTAL_SAVINGS` before the request composes application services or contacts Yahoo/Frankfurter, avoiding unnecessary provider work.
-
-The allocation itself is calculated entirely server-side. The response contains `totalSavings`, `invested`, and an `allocations` array of per-symbol `factor` and `savingsAmount` values. The result is computed on demand and is not persisted; it is not recalculated automatically and only reflects the Watchlist state at the moment of the request.
-
-Market-data unavailability prevents the allocation entirely (the endpoint fails rather than returning a partial result), while an FX-provider failure does not — this is inherited unchanged from the underlying Investment Allocation domain service and is not re-implemented at the HTTP layer.
-
----
-
-## 25. Server-Side Structure
-
-The implementation should maintain clear boundaries without introducing unnecessary Clean Architecture ceremony.
-
-Conceptually:
-
-```text
-SvelteKit Routes
-      |
-      v
-Application / Domain Services
-      |
-      +----------------------+
-      |                      |
-      v                      v
-Repositories            Provider Interfaces
-      |                      |
-      v              +-------+-------+
-Cloudflare KV          |               |
-                       v               v
-                 Yahoo Adapter   Frankfurter Adapter
-```
-
-Responsibilities should be separated so that:
-
-* routes handle HTTP concerns;
-* services coordinate use cases and business rules;
-* repositories hide persistence;
-* provider adapters hide external APIs;
-* pure calculations remain independently unit-testable.
-
-Interfaces should be introduced where they provide a meaningful boundary, especially for external providers and persistence.
-
-The project MUST NOT introduce layers or abstractions solely to imitate enterprise architecture patterns.
-
----
-
-## 26. Client-Side State
-
-Client-side state should remain close to presentation concerns.
-
-Examples:
-
-```text
-selectedTab
-filterText
-sortColumn
-sortDirection
-newSymbolInput
-newWatchlistNameInput
-totalSavingsInput
-deleteConfirmationOpen
-loadingState
-errorState
-```
-
-Server-returned data may naturally be held by the client for rendering.
-
-Holding server data in client state does not make the client responsible for deriving business values from it.
-
-### 26.1 Application Shell (TASK-016)
-
-The application is currently a single Svelte page (`src/routes/+page.svelte`) rather than a multi-route SPA. It establishes the production application shell: a title/header, a Watchlist tab strip, and an active-Watchlist content area.
-
-Watchlist metadata (`GET /api/watchlists`) and the composed active Watchlist (`GET /api/watchlists/{id}`) are loaded as two separate requests, not one combined payload. Metadata drives tab rendering; the composed Watchlist drives the content area. This keeps the tab strip renderable/interactive independently of how long the (potentially Yahoo/FX-backed) composed Watchlist query takes.
-
-Tabs are identified and keyed by Watchlist `id`, never by `name`, because Watchlist names may be duplicated (§9.2).
-
-The server remains the source of truth for the active Watchlist. Switching tabs first persists the selection (`PUT /api/watchlists/active`) and only loads the newly selected composed Watchlist after that mutation succeeds — the client never optimistically treats an unpersisted tab as active. If the `PUT` fails, the previously active tab and its already-loaded content are kept and an inline error is shown. If the `PUT` succeeds but the subsequent composed-Watchlist `GET` fails, the newly selected tab remains active (persistence already succeeded) while the content area shows a load error.
-
-Client-side Watchlist HTTP access is centralized behind a small client API module (`src/lib/client/watchlistApi.ts`), which owns endpoint URLs, HTTP methods, JSON parsing, and mapping the stable API error shape (`error.code`/`error.message`/HTTP status) into a `WatchlistApiError`. A separate, framework-agnostic orchestration module (`src/lib/client/watchlistShell.ts`) implements the initial-load and tab-switch flows described above as plain async functions over injected API calls and state-transition callbacks, independent of Svelte's reactivity so this orchestration logic is unit-testable without rendering a component. The Svelte page itself only holds UI-oriented `$state` (loading/error status, the current tab, the loaded views) and wires it to that orchestration module.
-
-Tab controls are disabled while a Watchlist load (initial or tab-switch) is in flight, which also prevents out-of-order network responses from a superseded request from overwriting newer state.
-
-Tab overflow on narrow viewports was originally handled with simple horizontal scrolling on the tab strip rather than a dropdown or other overflow menu. TASK-035 (§14.5, §26.12) later replaced this with responsive direct-tab-plus-overflow navigation once many-Watchlist testing showed the active tab could scroll out of view; the tab identity/keying, disabled-while-loading, and server-authoritative-selection rules described above are otherwise unchanged. No general-purpose CSS framework or component library was introduced; layout uses native Flexbox and a responsive content-width container.
-
-### 26.2 Watchlist Management UI (TASK-019)
-
-Creating and deleting Watchlists reuses the shell established in §26.1 rather than introducing a separate state-management layer. `src/lib/client/watchlistApi.ts` gains `createWatchlist(name)` (`POST /api/watchlists`) and `deleteActiveWatchlist()` (`DELETE /api/watchlists/active`); `src/lib/client/watchlistShell.ts` gains `createWatchlistAndActivate` and `deleteActiveWatchlistAndTransition`, following the same pattern as `switchActiveWatchlist`.
-
-Both mutations treat the server response as the sole source of truth: the client never invents which Watchlist becomes active after creation, nor which Watchlist replaces the deleted one — it simply follows the returned `activeWatchlistId` and loads that composed Watchlist. No client-side replacement-selection algorithm exists. Deleting the last Watchlist (`watchlists = []`) stops after updating metadata and does not issue a composed-Watchlist `GET`.
-
-`createWatchlistAndActivate` refuses an empty/whitespace-only name before calling the API, so the client never sends an obviously meaningless create request; the backend remains authoritative for all other name validation, including allowing duplicate names (tabs stay keyed by `id`, per §26.1).
-
-Watchlist deletion requires confirmation. The UI uses a native `window.confirm()` dialog naming the active Watchlist rather than a custom modal/dialog library, per the project's preference for the smallest workable accessible implementation (§14.3). Cancelling sends no request and leaves existing state untouched.
-
-A single derived "management busy" flag in `+page.svelte` — true while the active Watchlist content is loading, or a create/delete mutation is in flight — disables the create input/button, the delete button, and the tab strip together. This reuses the existing tab-disabling mechanism from §26.1 rather than introducing a generic request queue or separate concurrency-control abstraction.
-
-### 26.3 Stock Management UI (TASK-020)
-
-Adding and removing stocks on the active Watchlist follows the same shell pattern as §26.1/§26.2 rather than introducing a new state-management layer. `src/lib/client/watchlistApi.ts` gains `addStock(watchlistId, symbol)` (`POST /api/watchlists/{watchlistId}/stocks`) and `removeStock(watchlistId, symbol)` (`DELETE /api/watchlists/{watchlistId}/stocks/{symbol}`, with the symbol path segment `encodeURIComponent`-encoded); `src/lib/client/watchlistShell.ts` gains `addStockToActiveWatchlist` and `removeStockFromActiveWatchlist`.
-
-Both mutation endpoints already return the complete updated composed Watchlist (§24.1), so both shell functions replace `activeView` directly from the mutation response and never issue a follow-up `GET /api/watchlists/{watchlistId}` — including when removal empties the Watchlist (`stocks = []`), which the existing empty-Watchlist UI (§12.4) already renders once `activeView` is replaced. A failed add or remove leaves the previous `activeView` untouched; a failed add additionally preserves the entered symbol input so the user can correct or retry it. `addStockToActiveWatchlist` refuses an empty/whitespace-only symbol before calling the API, trimming the symbol it does send; it performs no case normalization, canonicalization, or Yahoo-specific validation client-side — that remains entirely server-owned (§12.1).
-
-Stock removal requires no confirmation, unlike Watchlist deletion (§11.2) — it is easily reversible (re-adding the symbol) and does not touch Target Price or broader Watchlist structure. Removing a stock never invokes any Target Price endpoint; Target Price persistence is untouched by Watchlist-membership mutation (§12.3), so a symbol removed and later re-added is composed with its existing Target Price again.
-
-`WatchlistTable.svelte` gains a final `Delete` column and an `onRemove(symbol)` callback prop plus a `busy` prop; it remains presentational and still performs no API calls or knowledge of the active Watchlist ID. `+page.svelte` extends the existing `managementBusy` flag (§26.2) to also cover an in-flight stock mutation, so a stock add/remove disables the Watchlist create/delete controls and the tab strip, and conversely tab switching or Watchlist create/delete disables the add-stock form and row-removal buttons — reusing the single-busy-flag strategy rather than a generic request queue.
-
-### 26.4 Target Price Editing UI (TASK-021)
-
-Target Price is edited inline in the stock table rather than through a separate page or modal. The read-only Target Price cell in `WatchlistTable.svelte` is replaced by a small `TargetPriceCell.svelte` child component (one per row, keyed by symbol) that owns the row's transient editable text, a local parse/validation error, a market-data-unavailable warning, and a per-row saving/busy flag. It renders `<input type="text" inputmode="decimal">` rather than `<input type="number">`, because native numeric inputs have inconsistent locale handling of comma decimals; a missing Target Price renders as an empty input, never the `—` placeholder used elsewhere for non-editable missing values.
-
-Locale input parsing is a client-side input-handling concern, not a business calculation: `src/lib/client/targetPriceInput.ts` exports a pure `parseTargetPriceInput(value): number | undefined` that trims whitespace, accepts `.` or `,` (but not both together) as the decimal separator, and rejects anything else — including bare `.`/`,`, non-numeric text, and zero/negative values — returning `undefined` for all of these. This mirrors the server's `finite && > 0` rule (§20) without introducing different client-side semantics.
-
-The Target Price input commits on blur; Enter blurs the input (there is no separate keydown-triggered save path), so a single commit handler runs exactly once even when Enter is immediately followed by blur. A commit is skipped entirely (no API call) when the parsed value equals the last server-confirmed value, or when the input was and remains empty. Clearing an existing Target Price and attempting to commit does not call the API and does not delete anything — there is no Target Price delete endpoint or semantics; local validation feedback is shown instead and the previously persisted value stays represented in `activeView`.
-
-`src/lib/client/watchlistApi.ts` gains `setTargetPrice(symbol, targetPrice)` (`PUT /api/target-prices/{symbol}`, symbol path-segment `encodeURIComponent`-encoded, numeric JSON body) and a `TargetPriceMutationResponse` type matching the existing TASK-013 response (`symbol`, `targetPrice`, optional `distanceToTarget`, `warnings`). `src/lib/client/watchlistShell.ts` gains `setTargetPriceForActiveStock`, which calls the API and merges only the matching symbol's `targetPrice`/`distanceToTarget` into the given active Watchlist view — preserving every other stock, field, and the existing stock order — with no follow-up composed-Watchlist `GET`. A `MARKET_DATA_UNAVAILABLE` warning on an otherwise-successful response (§24.5) is treated as a successful save: the Target Price still updates, and the warning message is surfaced back to the caller separately rather than as a failure.
-
-Because a Target Price mutation can report a successful save with an unavailable refreshed distance (§24.5), `WatchlistStock.distanceToTarget` in the client DTO (`watchlistApi.ts`) is `number | undefined`, unlike the composed-Watchlist query's always-numeric `distanceToTarget` (§9.5). `formatPercentage` already renders `undefined` as the `—` placeholder, so an unavailable refreshed distance is visually distinct from a genuine numeric `0%` without any client-side calculation — the client never computes `price / targetPrice - 1` itself.
-
-`+page.svelte` wires `TargetPriceCell`'s save callback to `setTargetPriceForActiveStock`, replacing `activeView` with the merged result on success and folding a `targetPriceMutationBusy` flag into the existing `managementBusy` flag (§26.2/§26.3), so a Target Price save temporarily disables tab switching, Watchlist create/delete, and stock add/remove — the same simple serialized-mutation strategy as TASK-019/TASK-020, rather than a per-row concurrency model. A per-row `saving` flag (owned by `TargetPriceCell`) additionally prevents a duplicate save for the same row.
-
-### 26.5 Watchlist Filtering and Counts UI (TASK-022)
-
-Company-name filtering is a purely client-side, UI-local concern layered over the already-loaded `activeView.stocks` — it never issues an API request and is never persisted, added to Watchlist metadata, or reflected in the URL. `src/lib/client/watchlistFilter.ts` exports two pure, independently unit-tested functions: `filterStocksByCompanyName(stocks, filter)`, which trims and lowercases the filter and keeps a stock only when `stock.name` (lowercased) contains it as a substring — a stock with no `name` can never match a non-empty filter, and an empty/whitespace-only filter returns the input array unchanged, preserving order — and `formatStockCount(totalCount, filteredCount, isFiltered)`, which renders the `N stock`/`N stocks` singular/plural footer text and, when filtered, the `X of N stocks` form. Neither function mutates its input.
-
-`+page.svelte` holds `companyNameFilter` as local `$state`, alongside `$derived` values (`filteredStocks`, `isFiltered`, `stockCountText`) computed from it and `activeView`. `WatchlistTable.svelte` continues to only receive and render the stocks it is given — it receives `filteredStocks` rather than `activeView.stocks` and owns no filtering rule itself. The filter input (labelled "Filter by company name") and the count footer are only rendered once the active Watchlist has at least one stock, matching the existing empty-Watchlist state (§12.4); when the Watchlist has stocks but none match the filter, a distinct "No stocks match the current filter." message is shown instead of either the table or the empty-Watchlist message, and the count footer (`0 of N stocks`) remains visible.
-
-`companyNameFilter` is reset to `''` at the three points where the active Watchlist itself changes — a successful tab switch, a successful Watchlist creation, and a successful Watchlist deletion/replacement transition (§26.1/§26.2) — but is left untouched by same-Watchlist mutations (stock add/remove via §26.3, Target Price save via this section), so a filter survives those and continues to apply to the updated `activeView.stocks` on the next render.
-
-### 26.6 Watchlist Table Sorting UI (TASK-023)
-
-Table sorting is a purely client-side, UI-local concern layered over
-`filteredStocks` (§26.5) — it never issues an API request and is never
-persisted, added to Watchlist metadata, or reflected in the URL.
-`src/lib/client/watchlistSort.ts` exports `sortWatchlistStocks(stocks, sort)`,
-a pure, independently unit-tested function that returns a new array (the
-input is never mutated, nor is `activeView.stocks`/`filteredStocks`) and
-implements the comparison, missing-value, and stability rules of §13.1, and
-`toggleWatchlistSort(current, column)`, a pure function implementing the
-ascending/toggle/switch-column activation rules of §13.1.
-
-`+page.svelte` holds `sort` as local `$state<WatchlistSort | undefined>`,
-alongside a `$derived` `visibleStocks = sortWatchlistStocks(filteredStocks,
-sort)` that is passed to `WatchlistTable` instead of `filteredStocks`;
-`totalStockCount`/`stockCountText` continue to derive from
-`activeView`/`filteredStocks`, unaffected by `sort`. `sort` is reset to
-`undefined` at the same three active-Watchlist transitions where
-`companyNameFilter` is reset (§26.5) — tab switch, Watchlist creation, and
-Watchlist deletion/replacement — and is otherwise left untouched, so it
-survives same-Watchlist mutations and continues to apply reactively as
-`activeView`/`filteredStocks` change (e.g. a Target Price edit moves that row
-to its new sorted position without special-case handling).
-
-`WatchlistTable.svelte` renders each sortable header as a `<th aria-sort="ascending"|"descending"|"none">` containing a `<button aria-label="Sort by {Column}">`, so the accessible name communicates the column independently of the `↑`/`↓` indicator (rendered only for the active column, `aria-hidden`). `WatchlistTable` receives `sort` and an `onSort(column)` callback as presentation-oriented props and owns no persisted sort state itself; `+page.svelte` turns `onSort` into `sort = toggleWatchlistSort(sort, column)`. The `Delete` header remains plain text with no button and no `aria-sort`.
-
-### 26.7 Investment Allocation UI (TASK-024)
-
-The Investment Allocation UI is a Total Savings input, a `<button aria-label="Calculate investment allocation">`, and an Invested display, wired to the existing `POST /api/watchlists/{watchlistId}/investment-allocation` endpoint (§22, §24.7) established by TASK-014/TASK-015. `src/lib/client/watchlistApi.ts` gains `StockAllocationResponse`/`InvestmentAllocationResponse` client-safe types and `calculateInvestmentAllocation(watchlistId, totalSavings)`, sending only `{ totalSavings }` as the JSON body — never symbols, filter text, sort state, or Target Prices. `src/lib/client/watchlistShell.ts` gains `calculateInvestmentAllocationForActiveWatchlist`, which calls that endpoint and reports the result through handlers; it never reads or mutates `activeView.stocks`, matching the page's ownership of the allocation lifecycle (§53 of the task).
-
-Total Savings input parsing is a pure, independently unit-tested function, `parseTotalSavingsInput` (`src/lib/client/investmentSavingsInput.ts`), mirroring the `targetPriceInput.ts` pattern (§26.4) but intentionally rejecting any decimal separator — only a non-negative whole-Euro integer string is accepted. The input renders as `<input type="text" inputmode="numeric">` rather than `type="number"`, for the same locale-input-control reasoning as Target Price (§26.4). The Total Savings input and Calculate button share one `<form onsubmit>` handler, so a native Enter submission and a button click both resolve to the same single code path and cannot produce a duplicate `POST`. Locally invalid input (empty, negative, fractional, non-numeric) is rejected before any request is sent, shown via `aria-invalid`/`aria-describedby` on the input, and never clears an existing successful allocation.
-
-`+page.svelte` owns `investmentAllocation: InvestmentAllocationResponse | undefined` as transient, unpersisted UI state (§22.6) — the most recent successful calculation for the active Watchlist, or `undefined` before any calculation has succeeded. A calculated `totalSavings = 0` / `invested = 0` is a real result and is displayed as `0`, distinct from the `undefined` pre-calculation state; the Invested line itself is only rendered once `investmentAllocation` is set, rather than defaulting to a misleading `0`. Editing the Total Savings input alone never clears `investmentAllocation` — only a new successful calculation (via `onCalculated`) replaces it, so the displayed result always reflects the last successful `totalSavings`/`invested`/`allocations`, independent of whatever the input currently contains.
-
-Association between an allocation result and a table row uses the stock `symbol`, never response array position or row index (§52 of the task), because the allocation response order, the current company-name filter, and the current sort can each independently reorder what is displayed relative to what the server returned. `src/lib/client/investmentAllocation.ts` exports a pure `allocationBySymbol(allocation)` returning a `Map<string, StockAllocationResponse> | undefined`, unit-tested with a response order deliberately different from a representative table order. `+page.svelte` derives `allocationBySymbol` from `investmentAllocation` and passes it to `WatchlistTable` as a lookup-friendly prop (rather than the full response), alongside the existing `stocks`/`sort`/`busy` props; `WatchlistTable` performs no allocation calculation itself, only a `Map.get(stock.symbol)` per row. A `Map.get` miss — either because no allocation exists yet, or because a calculated response unexpectedly omits a displayed symbol — renders the same missing-value placeholder (`—`) as other unavailable table values; a real calculated `0` is rendered as `0`, never conflated with the placeholder. `format.ts` gains `formatWholeEuro`, following the existing `formatNumber`/`formatPercentage` shape (missing → placeholder, real `0` → `0`, browser-native `Intl.NumberFormat` currency formatting).
-
-A new `Savings Amount` column is added to `WatchlistTable.svelte` immediately before `Delete` (§13), rendered as a plain non-interactive `<th>` with no sort button/`aria-sort`, per the fixed eight-sortable-column rule of §13.1 — this column is a transient, calculated, presentation-only value and is never sortable.
-
-Because a calculated allocation reflects the Watchlist's business inputs (membership and each stock's `distanceToTarget`) at the moment it was calculated, `+page.svelte` invalidates it (`investmentAllocation = undefined`) whenever one of those inputs successfully changes afterward: a successful Target Price save (including the MARKET_DATA_UNAVAILABLE-warning case of §26.4/§24.5, because the Target Price itself still changed), a successful stock addition, and a successful stock removal. A *failed* Target Price save, stock addition, or stock removal leaves the previous allocation untouched, since the underlying business state did not actually change. The three existing active-Watchlist-transition points that already reset `companyNameFilter`/`sort` (§26.5/§26.6) — a successful tab switch, Watchlist creation, and Watchlist deletion/replacement — additionally reset `investmentAllocation`, so a temporary allocation never carries over to a different Watchlist. None of these invalidation points trigger an automatic recalculation (§23); the user must explicitly press Calculate again. Filtering and sorting never invalidate or otherwise affect `investmentAllocation` — they remain presentation-only exactly as before (§13.2, §26.5, §26.6) — and the allocation calculation itself always targets the complete active Watchlist via `activeWatchlistId`, never the filtered/sorted/visible subset.
-
-An in-flight calculation sets a local `allocationBusy` flag that is folded into the page's existing single `managementBusy` flag (§26.2-§26.4), so a calculation in progress disables tab switching, Watchlist create/delete, stock add/remove, and Target Price editing, and conversely those other mutations disable the Calculate button/Total Savings input — reusing the established serialized-mutation strategy rather than introducing per-feature concurrency handling or reconciling out-of-order responses.
-
-### 26.8 Final UI Polish Conventions (TASK-025)
-
-TASK-025 introduced no new business behavior; it consolidated the visual language accumulated across TASK-016 through TASK-024 into a small set of durable, global conventions, kept in native CSS (no framework, no design-token system):
-
-* **Shared CSS custom properties** (`:root` in `src/app.css`): `--color-text`, `--color-text-muted`, `--color-border`, `--color-primary`, `--color-danger`, `--color-warning`, and matching `-bg` tints, plus `--radius`. Component-scoped `<style>` blocks reference these instead of repeating hex literals, so a future palette change has one place to happen.
-* **Shared button vocabulary**: global (unscoped) classes `.btn` + one of `.btn-primary` / `.btn-destructive`, optionally combined with `.btn-compact` for table-row actions (e.g. the per-row Delete button). This replaced five near-duplicate component-local button rules (create/add-stock/allocation/delete/remove) with one definition per role.
-* **Shared text-input baseline**: the global `.field-input` class (height, border, radius, disabled/invalid styling) applied to Watchlist name, Stock symbol, Filter by company name, and Total savings. The Target Price input intentionally keeps its own smaller, component-local sizing (§26.4) because it lives inside a table cell.
-* **Warning vs. error, beyond color**: both use a `.status` base plus either `.status-error` or `.status-warning` (left accent border + bold weight, not color alone). Semantically, mutation/load errors keep `role="alert"` (assertive); non-fatal data warnings (`FX_PROVIDER_UNAVAILABLE`, and the Target Price row-level `MARKET_DATA_UNAVAILABLE` case) use `role="status"` (polite) instead of no role, so they are discoverable by assistive technology without interrupting like an alert.
-* **Empty-state presentation**: "No watchlist has been created yet." and "This watchlist is empty." share a bordered `.empty-state` treatment; "No stocks match the current filter." intentionally stays a plain, `font-style: italic` line via `.filtered-empty` so a temporarily-filtered watchlist is never visually confused with a genuinely empty one (§12.4, §24 of the task).
-* **Viewport strategy confirmed**: manual and Playwright verification target 375px (mobile), 768px (intermediate), and 1280px (desktop) as the three representative widths (§14). No additional breakpoints were introduced. The table's existing horizontal-scroll-in-container strategy (§14.2) is unchanged and, by design, can still activate on wider viewports once all ten columns exceed the content width — this is the same accepted mechanism, not a new mobile-only behavior.
-
-### 26.9 Stock Symbol Normalization and Syntax Validation UI (TASK-029)
-
-The Stock symbol input (§26.3) uppercases characters live as the user types, via a plain `oninput` handler (`value.toUpperCase()`) rather than `bind:value` — punctuation (`.`/`-`) is preserved unchanged, and trimming/full grammar validation is deliberately deferred to submission rather than applied per keystroke. The normalization/validation rule itself (`normalizeStockSymbol`, `isValidStockSymbol`, `parseStockSymbol`) lives in `src/lib/shared/stockSymbol.ts` — a new pure, dependency-free module (no provider, network, SvelteKit request object, or persistence dependency) importable from both server application code (`AddStockToWatchlistService`) and browser code, deliberately placed outside `$lib/server` so the browser bundle can include it. This avoids maintaining two separate regex definitions that could drift.
-
-`addStockToActiveWatchlist` (`src/lib/client/watchlistShell.ts`) normalizes and validates the trimmed symbol with `parseStockSymbol` before calling the API; a syntactically invalid symbol short-circuits through a new `onInvalidSymbol(normalizedSymbol)` handler instead of `onAdding`/`onAddFailed`/`onAdded` — no request is sent. `+page.svelte` uses this to redisplay the normalized (uppercased) text in the input for correction and show a local validation message (`INVALID_STOCK_SYMBOL_MESSAGE`, exported alongside), taking precedence over any previous server-reported mutation error. This client check is a UX optimization only (§28 of the task) — the server independently normalizes and validates every request regardless of what the browser sent, so a direct/bypassing API request receives the same `INVALID_STOCK_SYMBOL` rejection.
-
-### 26.10 Table Presentation Refinements (TASK-033)
-
-TASK-033 changed only client-side presentation of the already-composed
-Watchlist stock data (§13, §13.3): column labels/order, decimal
-formatting, a signed/highlighted Distance-to-Target presentation, and the
-footer wording. It introduced no new business calculation, no client-side
-recomputation of a server-owned formula, no API change, and no persistence
-change.
-
-**Numeric formatting.** `formatNumber`/`formatPercentage`
-(`src/lib/client/format.ts`) now always render exactly two decimal places
-(`minimumFractionDigits`/`maximumFractionDigits: 2`), covering Market Cap,
-Price, and Dividend Yield. `formatNumber` and `formatPercentage` continue to
-render `undefined` as the `—` placeholder and a real `0` as `0.00`/`0.00%`
-respectively (§21.1, §24.6) — this task additionally hardens both against
-non-finite (`NaN`, `Infinity`, `-Infinity`) input, treating it the same as
-`undefined` rather than risking a misleading formatted string. Savings
-Amount is intentionally excluded from this two-decimal rule: `formatWholeEuro`
-(§26.7) keeps its existing whole-Euro presentation, because the underlying
-`savingsAmount` value is itself always a whole number (§22.4) and formatting
-it with decimals would misrepresent that.
-
-**Signed Distance to Target.** A new `formatSignedPercentage` renders an
-explicit `+` for a positive distance, keeps the natural `-` for a negative
-distance, and — unlike the generic percentage formatter — renders a real
-zero distance neutrally as `0.00%` rather than `+0.00%`
-(`Intl.NumberFormat`'s `signDisplay: 'exceptZero'`). It is used only for the
-Distance-to-Target cell; Dividend Yield continues to use the unsigned
-`formatPercentage`, since a forced sign is meaningful only for a
-value-oriented distance, not a yield.
-
-**Distance-to-Target visual states.** `WatchlistTable.svelte` classifies
-each row's Distance-to-Target cell into one of three presentation states,
-intentionally named for investment meaning rather than mathematical sign so
-the CSS vocabulary can't be misread as generic positive/negative:
-
-```text
-distanceToTarget < 0   -> "favorable"   (market price below Target Price)
-distanceToTarget > 0   -> "unfavorable" (market price above Target Price)
-distanceToTarget = 0   -> neutral (real equal-price result)
-distanceToTarget = undefined -> neutral (no calculable value)
-```
-
-Two new global CSS custom properties per state
-(`--color-distance-favorable`/`-bg`, `--color-distance-unfavorable`/`-bg` in
-`src/app.css`, following the existing TASK-025 token convention) supply the
-colors. The resulting class is applied only to the Distance-to-Target `<td>`
-— never the surrounding `<tr>` and never any other financial column (Price,
-Target Price, Dividend Yield, Savings Amount, Market Cap) — because the
-visual statement is specific to the price/Target-Price relationship. The
-explicit `+`/`-` sign remains the accessible, non-color-dependent source of
-the same information; no icon or changed accessible name was introduced, and
-the underlying numeric value/`aria`-relevant text never uses subjective
-language (e.g. "good"/"bad"/"buy"/"sell") — the application remains a
-decision aid, not a trading recommendation.
-
-**Footer wording.** `formatStockCount` (§26.5) was reworded from the
-original compact `N of M stocks` form to an explicit `Total: N stock(s)`,
-plus `· Filtered: M stock(s)` whenever a company-name filter is active
-(including when the filter matches every stock, so the UI communicates that
-filtering is in effect even when it changes nothing visible). Singular/
-plural wording for Total and Filtered are computed independently. This is
-the same underlying derived counts and active-filter rule as before
-(§13.3, §26.5) — only the rendered text changed.
-
-### 26.11 Compact Responsive Workspace (TASK-034)
-
-TASK-034 is a layout/interaction refinement of the shell established in
-§26.1-§26.10. It introduces no new business behavior, API call, or piece of
-client-side state beyond what those sections already describe; it changes
-where and how the existing controls are presented so the stock table (§13,
-§14.4) receives layout priority.
-
-**Duplicate Watchlist name removed.** The active Watchlist name was
-previously shown both by the active tab and by a standalone `<h2>` heading
-above the table. The heading is removed; the active tab (`aria-selected`,
-§26.1) remains the sole workspace identification.
-
-**Watchlist creation moved into the tab row.** The Watchlist-name input and
-create button (§26.2) now share one flex row with `WatchlistTabs` instead of
-occupying a separate full-width row above it. The tab strip takes the
-flexible remaining width (scrolling internally when many Watchlists exist,
-per its existing §26.1 mechanism) while the create form keeps a fixed,
-moderate width, so a long tab strip cannot push Watchlist creation off the
-page.
-
-**Active-tab delete control.** The separate, large "Delete current
-watchlist" button is removed. `WatchlistTabs.svelte` now renders a compact
-`×` delete control next to the active tab only, with an accessible name of
-the form `Remove watchlist "<name>"` using the real active Watchlist name.
-Because a `<button>` cannot contain another interactive `<button>`, and
-nesting one inside the `role="tab"` button would also make a delete click
-select the tab, the tab button and the delete button are rendered as
-sibling elements inside a small non-semantic wrapper, preserving
-`tablist`/`tab`/`aria-selected` semantics (§26.1) rather than nesting
-incorrectly. `+page.svelte`'s existing deletion orchestration — the
-`window.confirm()` dialog (§26.2), `managementBusy` gating, and the
-transition to the server-selected replacement Watchlist — is unchanged; only
-which markup triggers it changed. With no Watchlists, `WatchlistTabs` itself
-is not rendered, so no delete control exists, with no extra conditional
-needed beyond the existing one. TASK-035 (§26.12) later corrected this
-control's visual `×` centering and gave it explicit square geometry; the
-sibling-elements structure and accessible name described here are otherwise
-unchanged.
-
-**Consolidated workspace toolbar.** The stock-add form (§26.3), the
-company-name filter (§26.5), and the investment-allocation form (§26.7)
-previously occupied separate rows/sections above the table. They now share
-one flex-wrap toolbar row, grouped into three logical clusters — stock
-mutation, table presentation, allocation — distinguished by spacing rather
-than borders (§14.4). The filter and allocation clusters are only rendered
-once the active Watchlist has at least one stock (matching their existing
-preconditions, §26.5/§26.7); the stock-add cluster remains available
-regardless, so a first stock can still be added to an empty Watchlist. None
-of the underlying mutation handlers, validation, or busy-state logic
-changed — only their shared container and visual grouping.
-
-Each input's visible `<label>` is now visually hidden (a standard
-"screen-reader-only" utility class, clipped but not `display:none`/
-`aria-hidden`) with a `placeholder` attribute supplying the same text as a
-compact visual affordance instead. The label element itself is unchanged
-and remains part of the accessibility tree and available to label-based
-lookups, so this is a visual-density change only, not an accessibility
-regression (§14.3).
-
-**Allocated savings terminology.** See §22.5.
-
-**Wider desktop page.** The page container's width strategy changed from a
-fixed `max-width` centered on a narrow content column to
-`width: min(calc(100% - 2rem), 1600px)`, substantially increasing usable
-width on wide displays while still capping at a sane maximum and leaving a
-small inset on narrower ones.
-
-**Content-aware table column widths.** `WatchlistTable.svelte` now uses
-`table-layout: fixed` with an explicit `<colgroup>`: every column except
-Name has an explicit width sized for its formatted content (e.g. a compact
-width for Symbol/Currency/Price, a wider one for Target Price to
-accommodate its editable input); Name has no explicit width and therefore
-receives the remaining space, per the `table-layout: fixed` column-width
-algorithm. This is what allows the normal deterministic stock set to fit a
-wide desktop viewport without horizontal scrolling (§14.2) while still
-scrolling internally on narrower viewports, per the same
-`table-container`/`overflow-x` mechanism as before. Header labels
-(`white-space: normal`) wrap onto multiple lines rather than truncating
-when a header's text is longer than its column, so a compact column never
-hides its own header text; the same is true of the Symbol/Name cells for
-unusually long values, wrapping rather than clipping.
-
-**Compact row actions.** The per-row stock-removal control (§26.3) changed
-from a `Delete`-labeled button to a compact icon-only button (a trash-can
-glyph), keeping its existing accessible name (`Remove <symbol>`) and
-no-confirmation removal semantics unchanged.
-
-### 26.12 Responsive Watchlist Navigation (TASK-035)
-
-TASK-035 replaces the horizontally scrollable Watchlist tab strip (§26.1,
-§26.11) with the responsive direct-tab-plus-overflow navigation model
-described in §14.5, while otherwise reusing the existing shell: `+page.svelte`
-still owns `watchlists`/`activeWatchlistId` and the tab-switch/create/delete
-orchestration (§26.1-§26.2); only how the navigation is presented changed.
-`WatchlistTabs.svelte` kept its filename (its responsibility — direct tabs
-plus overflow navigation — remains the same component boundary described by
-the task; see the task's §55 for why no rename was needed) but now owns the
-capacity-driven visibility split.
-
-**Visibility algorithm.** `partitionWatchlistsForNavigation` (§14.5,
-`src/lib/client/watchlistNavigation.ts`) is a pure function with no DOM
-dependency: given the full Watchlist list, the active id, and a capacity, it
-returns `{ visible, overflow }`, each preserving source order. The rule is
-"always include the active Watchlist, then take the earliest inactive
-Watchlists that fit" — implemented by seeding a selected-id set with the
-active Watchlist (if present) before filling remaining capacity from the
-front of the list, then partitioning the original array by membership in
-that set. This guarantees the active Watchlist is never overflow-only,
-avoids unnecessary reshuffling of already-visible inactive Watchlists, and
-keeps duplicate-named Watchlists distinct (identity is by `id` throughout,
-consistent with §26.1). `navigationCapacityForWidth` (same module) is the
-pure width-to-capacity mapping documented in §14.5; the component computes
-its live capacity from `window.innerWidth`, guarded by `$app/environment`'s
-`browser` flag so it never touches `window`/`matchMedia` during SSR, and
-recomputes only on `matchMedia` `change` events at the two capacity
-breakpoints — never on every resize pixel, and never via a server request.
-
-**Overflow disclosure.** Overflow Watchlists render inside a native
-`<details>`/`<summary>` disclosure (no icon library, no menu component
-introduced), kept as a sibling of the `role="tablist"` div rather than
-inside it, so it is never mistaken for a Watchlist tab. Its label is
-`Watchlists` when the direct capacity is 1 (mobile — only the active
-Watchlist is ever directly visible) and `More` otherwise. Overflow items are
-plain `<button>`s inside a `<ul>`, not `role="tab"`; selecting one calls the
-same `onSelect(watchlistId)` callback a direct tab uses, so overflow
-selection reuses TASK-016's existing PUT-then-load flow, error handling, and
-`managementBusy` gating verbatim — there is no separate overflow-specific
-selection or error path. The menu closes as soon as a selection is
-initiated (before the network call resolves, so a failed selection doesn't
-leave a stale menu open) and on Escape or an outside click.
-
-Two mechanisms intentionally do not read the same signal for "is the
-overflow open": the declarative `open={overflowOpen}` binding (backed by a
-`$state` variable, synced from the native `<details>` via an explicit
-`ontoggle` handler rather than Svelte's `bind:open`) drives rendering, while
-the Escape-key and outside-click dismissal handlers read `detailsEl.open`
-(the live DOM property) directly instead of `overflowOpen`. This is a
-deliberate fix for a real timing bug found during implementation: a
-keyboard-triggered (Space/Enter) native toggle flips the DOM `open` property
-synchronously, but the `toggle` event that updates `overflowOpen` fires on a
-separately queued task shortly after (per the HTML `<details>` spec); gating
-dismissal on `overflowOpen` occasionally raced that delay and left a
-just-opened menu unclosable by Escape. Reading `detailsEl.open` directly has
-no such race, since it reflects the browser's own synchronous state.
-
-**Active-delete `×` centering fix.** The compact delete control introduced
-by TASK-034 (§26.11) is now `display: inline-grid; place-items: center` with
-an explicit equal `width`/`height` and `padding: 0`, rather than relying on
-line-height/padding to visually center the glyph — a scoped override local
-to `WatchlistTabs.svelte`, not a change to the shared `.btn-icon` class also
-used by the per-row stock-removal control (§26.11), so that control's
-appearance is unaffected. The `×` glyph, accessible name
-(`Remove watchlist "<name>"`), and confirmation workflow are unchanged from
-TASK-034.
-
-**No business/persistence change.** Direct-vs-overflow placement is
-client-only presentation state, recomputed from already-loaded Watchlist
-metadata; it does not reorder or persist Watchlists (§9.2, §11.3) and issues
-no additional API requests beyond the existing tab-switch/create/delete
-flows.
-
-### 26.13 Responsive Stock Presentation (TASK-036)
-
-See §14.6 for the full rule, breakpoint, and rationale. This section records
-only the client-state-specific consequences.
-
-`+page.svelte` gains one additional derived-from-viewport piece of UI state,
-`presentationMode: 'table' | 'cards'`, following the exact SSR-guard pattern
-`WatchlistTabs` already established for navigation capacity (§26.12):
-computed synchronously from `window.innerWidth` behind the `browser` flag at
-`$state` initialization (so client hydration reflects the real viewport
-immediately, with no post-mount flash), and recomputed only on a
-`matchMedia` `change` event at the single breakpoint — never on every resize
-pixel. This is presentation state exactly like `sort`/`companyNameFilter`
-(§26), not business state: it is never persisted, never sent to the server,
-and does not participate in the three existing active-Watchlist-transition
-resets (tab switch, create, delete) that already reset `sort`/
-`companyNameFilter`/`investmentAllocation` (§26.5-§26.7), because it depends
-only on viewport width, not on which Watchlist is active.
-
-`visibleStocks`, `sort`, `busy`, and `allocationBySymbol` are passed
-identically to whichever of `WatchlistTable`/`WatchlistCards` the current
-`presentationMode` selects; neither component is aware the other exists.
-`WatchlistCards`' own local state is limited to derived display values
-(e.g. the sort-direction accessible-name label) — it owns no persisted state
-of its own, matching `WatchlistTable`.
-
-### 26.14 Frontend Architecture Audit (TASK-041)
-
-TASK-041 audited the responsibility and state-ownership structure that
-accumulated across TASK-016 through TASK-036 (summarized above) and produced
-a justified, incremental refactoring plan without changing any accepted
-architecture described in this section. See
-`docs/architecture/frontend-architecture-audit.md` for the full analysis,
-component/state inventories, and the proposed TASK-042+ sequence.
-
-### 26.15 StockAddForm / InvestmentAllocationControls Extraction (TASK-042)
-
-TASK-042 implemented the first phase of TASK-041's plan: `StockAddForm.svelte`
-and `InvestmentAllocationControls.svelte` (`src/lib/components/`) now render
-the stock-add and investment-allocation form markup previously inline in
-`+page.svelte`. Both are small controlled components — a `value`/`disabled`/
-`busy` prop plus an intent callback (`onAdd(symbol)` /
-`onCalculate(totalSavingsInput)`) — with no owned business state and no
-import of `watchlistShell.ts`/`watchlistApi.ts`. All underlying `$state`
-(`newStockSymbol`, `stockMutationBusy`/`Error`, `stockSymbolValidationError`,
-`totalSavingsInput`, `allocationInputError`, `investmentAllocation`,
-`allocationBusy`/`Error`) remains owned by `+page.svelte` exactly as before,
-including every reset/invalidation rule in this section; only the markup
-boundary changed. The company-name filter (§26.5) remains inline in
-`+page.svelte`, unextracted, per TASK-041's own recommendation. See
-`docs/architecture/frontend-architecture-audit.md` §28 for the concrete
-implementation-status note.
-
-### 26.16 StockPresentation Extraction (TASK-043)
-
-TASK-043 implemented the second phase of TASK-041's plan, relocating the responsive Table/Card
-presentation responsibility described in §14.6 from `+page.svelte` into a new dedicated component:
-
-```text
-StockPresentation.svelte
-  -> owns responsive Table/Card selection (presentationMode, the breakpoint
-     matchMedia listener, and the mutually exclusive {#if})
-
-+page.svelte
-  -> supplies already filtered/sorted stocks (visibleStocks) and the
-     existing workflow callbacks (onSort/onRemove/onSaveTargetPrice), plus
-     sort/busy/allocationBySymbol; it no longer knows or needs to know
-     whether Table or Cards is currently active
-```
-
-`presentationMode`'s own semantics — the 1120px breakpoint, the SSR guard, the `matchMedia`
-`change`-listener pattern, and the "exactly one presentation mounted" accessibility rule — are
-unchanged from §14.6/§26.13; only the component boundary that owns them moved, following the same
-precedent (`WatchlistTabs`' `capacity`) that §26.13 already used to justify component-local
-ownership. Sort state, allocation state/invalidation, the Target Price and stock-removal mutation
-workflows, and `managementBusy` all remain owned by `+page.svelte` exactly as before; only presentation-layer
-composition changed. See `docs/architecture/frontend-architecture-audit.md` §29 for the concrete
-implementation-status note.
-
-### 26.17 `WatchlistWorkspace` (TASK-044)
-
-TASK-044 implemented the third, central phase of TASK-041's plan: it extracted the remaining
-coupled reactive state, operation/error state, derived state, and mutation-workflow lifecycle that
-TASK-042/TASK-043 deliberately left in `+page.svelte` into a dedicated Svelte 5 rune-based
-abstraction, `WatchlistWorkspace` (`src/lib/client/watchlistWorkspace.svelte.ts`). This establishes
-the frontend's final responsibility layering:
-
-```text
-+page.svelte
-  -> composition: creates the Workspace instance, triggers the initial load, composes
-     WatchlistTabs/StockAddForm/InvestmentAllocationControls/StockPresentation, and handles the
-     one remaining genuinely UI-only interaction (the delete-confirmation dialog, §26.2)
-
-WatchlistWorkspace (.svelte.ts, per-page-instance)
-  -> reactive page state (server-derived + workspace UI + operation/error state) and workflow
-     lifecycle: applies each watchlistShell operation's result to that state, including every
-     reset/invalidation rule in §26.5-§26.13
-
-watchlistShell.ts
-  -> unchanged: stateless async orchestration around watchlistApi (§26.1)
-
-watchlistApi.ts
-  -> unchanged: HTTP transport (§26.1)
-
-pure client helpers (watchlistFilter.ts, watchlistSort.ts, investmentAllocation.ts,
-investmentSavingsInput.ts, targetPriceInput.ts, format.ts, distancePresentation.ts, ...)
-  -> unchanged: deterministic calculations/transforms, composed by the Workspace exactly as
-     +page.svelte previously composed them
-
-presentation components (WatchlistTabs, StockPresentation, StockAddForm,
-InvestmentAllocationControls, WatchlistTable/WatchlistCards, TargetPriceCell)
-  -> unchanged prop/callback contracts; none of them import the Workspace directly, preserving
-     +page.svelte as the sole composition boundary (§26.15/§26.16)
-```
-
-**SSR / per-instance rule.** `WatchlistWorkspace` is instantiated with `new WatchlistWorkspace()`
-directly inside `+page.svelte`'s component-scoped `<script>` and MUST NEVER be exported as an
-already-constructed module-level singleton (`export const workspace = $state(...)` or equivalent).
-Every rendered page instance — including separate SSR requests and separate concurrent client
-instances — owns its own Workspace object with its own signals; no reactive state can leak between
-them. This is a hard architectural invariant, not merely an implementation detail.
-
-**State ownership.** `WatchlistWorkspace` owns, as Svelte 5 `$state`/`$derived` class fields:
-
-* server-derived client state — `watchlists`, `activeWatchlistId`, `metadataStatus`/`Error`,
-  `activeView`, `activeViewStatus`/`Error`, `tabSwitchError` (§26.1);
-* workspace UI state — `companyNameFilter` (§26.5), `sort` (§26.6);
-* the transient allocation result — `investmentAllocation` (§26.7);
-* form-draft state whose lifecycle is coupled to workflow success/failure —
-  `newWatchlistName` (§26.2), `newStockSymbol` (§26.3), `totalSavingsInput` (§26.7);
-* one operation-status/error pair per workflow — create/delete/stock-mutation/
-  target-price-mutation/allocation, plus the local `stockSymbolValidationError`/
-  `allocationInputError` UX-validation fields (§26.2-§26.4, §26.7);
-* derived values — `managementBusy`, `createDisabled`, `activeWatchlistName`, `isFiltered`,
-  `filteredStocks`, `visibleStocks`, `totalStockCount`, `stockCountText`, `allocationBySymbol` —
-  composed from the pure helpers above, never recomputed with new logic.
-
-**Explicitly not moved**, matching TASK-041/TASK-043's own component-locality findings: Target Price
-per-row draft/save/error/warning state (`TargetPriceCell`, §26.4), `WatchlistTabs`' responsive
-`capacity`/disclosure state (§26.12), and `presentationMode`/the Table-vs-Cards breakpoint switch
-(`StockPresentation`, §26.16) all remain component-owned. The Workspace has no opinion about any of
-these.
-
-**Centralized active-Watchlist transition.** The coupled reset rule already described in
-§26.5-§26.7 (filter reset, sort reset to Name ascending, allocation invalidation, applied only on a
-*successful* transition) is implemented once, as a private `applyActiveWatchlistTransitionReset()`
-method, and invoked from the success paths of `selectWatchlist`/`createWatchlist`/`deleteWatchlist`
-— removing the previous three independent copies of this rule without changing its semantics.
-
-**Workflow methods.** `load()`, `selectWatchlist(id)`, `createWatchlist()`, `deleteWatchlist()`,
-`addStock(symbol)`, `removeStock(symbol)`, `saveTargetPrice(symbol, targetPrice)`,
-`calculateAllocation(rawTotalSavingsInput)`, and `changeSort(column)` are public methods (arrow
-class fields, so they can be passed directly as callback props without page-level wrapper
-functions) that each call the corresponding unchanged `watchlistShell` function and apply its
-result to the Workspace's own state — never calling `fetch`/`watchlistApi` directly, and never
-reimplementing `watchlistShell`'s sequencing. Every existing busy-guard (e.g. "no second selection
-while one is in flight") is preserved inside the relevant method, so `managementBusy`'s serialization
-guarantee (§26.2-§26.7) is unchanged.
-
-**Testability.** Because `WatchlistWorkspace` accepts its `WatchlistShellApi` dependency through its
-constructor (defaulting to `defaultWatchlistShellApi` in production), the reset/invalidation/
-transition rules in §26.5-§26.7 that were previously exercised only through Playwright are now also
-directly unit-tested (`src/lib/client/watchlistWorkspace.spec.ts`) against a fake
-`WatchlistShellApi`, following the same pattern as `watchlistShell.spec.ts` — no DOM, no
-`matchMedia`, no `window.confirm`, and no browser required. The existing Playwright suite is
-unchanged and remains the layer responsible for real DOM/ARIA/browser-event verification (§27).
-
-See `docs/architecture/frontend-architecture-audit.md` §30 for the concrete implementation-status
-note.
-
-### 26.18 Complete Financial Values via Native Titles (TASK-040, extended by TASK-046)
-
-> A compact table column may visually shorten a value with CSS; it must never shorten the
-> underlying DOM text or the value available on hover.
-
-TASK-040 first introduced this for Savings Amount only, as a small UI-polish item alongside that
-task's primary structured-diagnostics work (§33); that earlier addition was not reflected in this
-document. The Product Owner subsequently observed the identical defect for Price (a JPY Price above
-14,000 rendered as `14,310,...` with the digits past the column's visual width unreachable in their
-environment, with hovering not revealing the rest). TASK-046 investigated every numeric display
-column rather than Price alone and extended the existing mechanism — not a new one — to each
-column that can truncate.
-
-**Mechanism.** `WatchlistTable.svelte` renders, per populated numeric cell, a native HTML
-`title` attribute carrying the exact same string produced by the exact same formatter already used
-for the cell's visible text (`formatNumber`/`formatPercentage`/`formatSignedPercentage`/
-`formatWholeEuro`) — never a second, tooltip-specific number format, and never a value computed
-only for the tooltip. The complete formatted value therefore always exists as real DOM text (the
-cell's own text node) independent of whatever the column's `white-space: nowrap`/`text-overflow:
-ellipsis` CSS (§26.10/§26.11) visually does with it; CSS may shorten the rendered glyphs, never the
-underlying text or the `title`.
-
-**Populated columns.** Market Cap (USD bn), Price, Dividend Yield, Distance to Target, and Savings
-Amount each carry this title. Target Price is excluded: it is an editable `<input>` (§26.4), not a
-truncatable text cell, and is addressed instead by §26.19's locale-aware editable-number policy.
-Symbol, Name, Currency, and Actions are non-numeric/non-truncating-in-the-relevant-sense and are
-unaffected.
-
-**Missing vs. real zero.** A cell's `title` is present only when the underlying raw value is
-populated — `value !== undefined && Number.isFinite(value)` (`isDisplayableNumber()`,
-`src/lib/client/format.ts`) — reusing the exact missing/non-finite rule the formatters already apply
-internally rather than a second, potentially diverging rule. A real `0` (e.g. a calculated `€0`
-Savings Amount, or a `0.00%` Distance at exact Target Price, §21.1/§22.2) is populated and receives a
-matching title; the `—` missing-value placeholder never receives one. Using the *formatted* string
-to decide this would be wrong (a tiny nonzero value can itself format as `0.00%`, §22.2) — the check
-is always against the raw numeric value, never the display string.
-
-**Cards need no equivalent.** `WatchlistCards.svelte` already wraps financial values with
-`overflow-wrap: break-word` and no `text-overflow: ellipsis` (§14.6), so Card-mode values never
-truncate in the first place and carry no `title` attribute.
-
-**Supplemental, not the only disclosure.** The full formatted value remains present as ordinary
-accessible DOM text regardless of `title` — screen readers, find-in-page, and copy/paste all see the
-complete value independent of any hover affordance. A native `title` is a desktop mouse-hover
-convenience on top of that, not a replacement for it; it is not a reliable keyboard or touch
-disclosure mechanism (per the HTML specification, not a defect specific to this application), and no
-custom tooltip component is introduced to work around that — see the verification note below.
-
-**Verification note (TASK-046).** Table-cell `title` attributes and their values are identical
-across Chromium and Firefox (verified directly: a headless-Firefox DOM check against a large-Price
-fixture confirmed matching text/`title`). Browser-native tooltip *chrome* itself (the floating
-hover bubble) is an OS/engine-level popup outside the page's own rendering in both browsers and is
-not something Playwright can assert against as page DOM (consistent with this project's existing
-Playwright usage, §27.3) nor something a headless screenshot reliably captures; this is a tooling
-limitation of automated verification, not evidence of a Firefox-specific defect, and no custom
-tooltip was introduced to compensate for it.
-
-### 26.19 Locale-Aware Editable Target Price Formatting (TASK-046, minimum-decimal-places follow-up)
-
-> Editable numeric text and read-only financial display text are two different presentation
-> concerns that happen to share most of a locale policy, not one formatter with two call sites.
-
-The Product Owner observed a decimal-comma locale where Price displayed `149,30` while the
-editable Target Price displayed `149.3` — the same stored value family, rendered with two different
-decimal separators, because `TargetPriceCell.svelte`'s original `formatForInput()` called
-`String(value)`, which always uses `.` regardless of locale. TASK-046 introduced a dedicated
-`formatEditableNumber()` to fix the separator; a follow-up task then observed that its output (e.g.
-`14,3`) was still visually inconsistent with the rest of the application's financial values (e.g.
-`14,00`), since every other numeric column always renders exactly two decimal places (§26.10). The
-rule below is the follow-up's corrected, final behavior; this section no longer describes
-`formatEditableNumber()`'s original no-padding behavior as current (see the historical note at the
-end of this section).
-
-**`formatEditableNumber()`** (`src/lib/client/format.ts`) is dedicated to this one editable input;
-it is not a variant of `formatNumber` and is never used for read-only display. It differs from
-read-only display formatting in exactly the ways this table summarizes:
-
-| Formatting property | Read-only financial values (`formatNumber` etc., §26.10) | Editable Target Price (`formatEditableNumber`) |
-| --- | --- | --- |
-| Locale-aware decimal separator | Yes | Yes |
-| Thousands separators | Yes | No |
-| Decimal places | Exactly two | **At least** two |
-| Additional stored precision preserved | Not required for display | Yes |
-
-* it derives only the locale's **decimal separator** from `Intl.NumberFormat(locale)
-  .formatToParts(1.1)` — the same `Intl`-driven locale policy `formatNumber`/`formatPercentage`/
-  `formatSignedPercentage`/`formatWholeEuro` already use, so editable and display text agree on
-  *which* separator a given locale uses, without hardcoding `,` for German or any other locale;
-* it pads the fractional part up to a **minimum** of two decimal places — `14` renders as `14.00`,
-  `14.3` as `14.30` — but never rounds or truncates a value that already has more: `14.357` stays
-  `14.357`, `123.456789` stays `123.456789` (TASK-038 deliberately allows a Target Price with more
-  than two decimal places, so a maximum-two-decimal formatter like `formatNumber` is never reused
-  here, and `toFixed(2)` is deliberately not used as the general solution — it would silently
-  truncate, e.g. collapsing `0.0025` to `0.00`);
-* it never inserts a thousands-grouping separator — `src/lib/client/targetPriceInput.ts`'s existing
-  parser does not accept one (a second `,`/`.` is rejected, §26.4), so emitting one would make the
-  freshly-rendered value fail to parse back;
-* a missing Target Price still renders as an empty string, matching the existing input behavior
-  (§26.4), never the `—` placeholder and never a misleading `0.00`.
-
-**Scientific-notation expansion.** `Number.prototype.toString()` switches to exponential notation
-(e.g. `1e-7`) for a finite value whose absolute value is below `1e-6`; a private
-`expandExponentialNotation()` helper expands that back into a plain decimal string (e.g.
-`0.0000001`) without rounding or losing any significant digit — only the textual *form* changes,
-digits never do. This expanded, round-trippable form is now preferred over raw scientific notation
-wherever it fits the existing constraint described next.
-
-**Representability limitation (documented, not fixed).** The domain only requires a Target Price to
-be positive, finite, and at most `MAX_TARGET_PRICE` (§29.2) — it documents no minimum — so an
-extremely small pre-existing persisted value could in principle need more digits to expand than fit
-in the existing `TARGET_PRICE_INPUT_MAX_LENGTH` (20 characters, TASK-038). `formatEditableNumber()`
-tries, in order, the padded-and-expanded form, the expanded-but-unpadded form, and finally the
-original (possibly still scientific) `Number.prototype.toString()` text — using the first one that
-fits 20 characters, never silently rounding or truncating digits to force a fit. Concretely, `1e-18`
-expands to exactly 20 characters and is shown as `0.000000000000000001`; `1e-19` would need 21 and
-therefore falls back to the literal `1e-19` text, which the existing parser cannot read back. This
-boundary is a pre-existing limitation of representing a stored number as plain decimal text within a
-fixed-length input (not introduced by either TASK-046 or this follow-up) rather than something
-silently "fixed" by changing the numeric contract, widening the input, or introducing a minimum
-Target Price; no such value is known to exist in current data, and a Product Owner decision would be
-required before this boundary is addressed further.
-
-**No unintended mutation from formatting alone.** `TargetPriceCell.svelte`'s `commit()` treats the
-input as unmodified — a pure no-op, regardless of whether the displayed canonical text happens to be
-parseable — whenever it still exactly equals `formatEditableNumber(committedValue)`. This guards the
-representability edge case above: merely focusing and leaving a Target Price input showing an
-unparseable canonical scientific-notation string (because expansion did not fit) can never produce a
-spurious validation error or an API call, exactly as merely focusing and leaving any other unchanged
-Target Price input does not.
-
-**Unaffected by this task.** Blur/Enter commit semantics, the unchanged-value no-op rule (now
-additionally guarded as above), both accepted decimal separators, `maxlength=20`, the
-`MAX_TARGET_PRICE` bound, and every existing save/error/warning/busy/accessibility behavior (§26.4)
-are unchanged — only how the already-stored numeric value is *rendered into* the input text changed,
-and only Table/Cards' shared `TargetPriceCell` needed updating for both presentations to agree
-(§14.6).
-
-**Historical note.** TASK-046's original `formatEditableNumber()` preserved exact stored precision
-with no minimum padding (e.g. `149.3` rendered as `149,3`), which this follow-up superseded because
-it was still visually inconsistent with every other two-decimal financial column; TASK-046's
-original implementation also could not expand scientific notation, so `1e-7` previously displayed
-literally as `1e-7` rather than `0.0000001`. Both corrections are described as current behavior
-above, not as this historical paragraph.
-
----
-
-## 27. Testing Strategy
-
-### 27.1 Unit Tests
-
-Unit tests are required for business logic.
-
-Important test subjects include:
-
-* target-price-distance calculation;
-* investment-factor calculation;
-* factor summation;
-* savings allocation;
-* invested-total calculation;
-* dividend normalization;
-* dividend-yield calculation;
-* currency-unit normalization;
-* market-cap USD conversion;
-* business validation.
-
-Business calculations should be implemented so they can be tested without:
-
-* Cloudflare;
-* KV;
-* Yahoo Finance;
-* Frankfurter;
-* network access.
-
-New or changed business rules SHOULD be accompanied by corresponding unit tests.
-
-### 27.2 Integration Tests
-
-Integration tests may be added selectively.
-
-External infrastructure should normally be represented by test doubles/mocks/fakes.
-
-A dedicated deployed test environment is not required for the initial project.
-
-### 27.3 End-to-End Tests
-
-Playwright (`@playwright/test`) is the project's browser-level UI/E2E testing framework, established by TASK-018. It is a separate concern from Vitest, which remains the unit/application test framework.
-
-Permanent browser specs live under `tests/e2e/`, organized by user-facing concern (e.g. `watchlist-tabs.spec.ts`, `watchlist-table.spec.ts`) rather than one large undifferentiated spec file.
-
-Normal Playwright UI tests exercise:
-
-```text
-browser UI
-+
-controlled/intercepted application API responses
-```
-
-They use Playwright request routing to return deterministic responses for `/api/*` and therefore do not normally depend on Cloudflare Access, Cloudflare KV, Yahoo Finance, or Frankfurter. `npm run dev` is a sufficient runtime for this suite because every relevant `/api/*` request is intercepted in the browser before it reaches the SvelteKit server.
-
-Real `workerd`/provider verification (Cloudflare Access, KV, Yahoo Finance, Frankfurter) remains a separate, manual deployment smoke-test concern rather than part of the normal Playwright suite. This decision may be revisited as the application grows.
-
-Desktop and narrow/mobile UI behavior (tab strip, Table/Card presentation, page-level overflow) are covered by Playwright projects using distinct viewports rather than relying on a developer's local browser window dimensions. `tests/e2e/ui-polish.spec.ts` (TASK-025) additionally covers cross-feature UI state (a complete populated page, warning/error distinction, an error-recovery flow, a keyboard-only flow, and a 768px intermediate-viewport check) that does not belong to one single focused feature spec. `tests/e2e/stock-cards.spec.ts` (TASK-036) covers Stock Card presentation, content, sorting, and cross-presentation state preservation specifically; `tests/e2e/watchlist-table.spec.ts`/`watchlist-sorting.spec.ts` remain scoped to the desktop Table presentation only, since Card mode has a differently shaped (but state-equivalent) sort control (§14.6, §26.13).
-
-`playwright.config.ts` pins `workers: 4` (TASK-025 §53-54). TASK-023/024 reported intermittent failures under high parallel load; TASK-025 reproduced this against an 8-core development machine (2 of 3 full-suite runs failed a different test at 8 workers, versus 0 failures across 6+ full-suite runs at 4 workers) before pinning the value, so a future change to this number should be similarly evidence-based rather than adjusted on suspicion alone.
-
----
-
-## 28. External Dependency Strategy
-
-External systems must be treated as replaceable infrastructure.
-
-Application and domain logic shall depend on application-owned abstractions rather than provider-specific response models.
-
-In particular:
-
-```text
-MarketDataProvider
-        |
-        v
-YahooFinanceAdapter
-```
-
-and:
-
-```text
-ExchangeRateProvider
-        |
-        v
-FrankfurterAdapter
-```
-
-This allows providers to be replaced later without redesigning investment-domain logic.
-
-Yahoo Finance is considered the highest-risk external dependency because its API is unofficial and may change without notice.
-
----
-
-## 29. Security Principles
-
-The application shall follow these rules:
-
-1. Authentication is performed by Cloudflare Access.
-2. User identity is derived server-side.
-3. Client-supplied user IDs are never trusted.
-4. All persisted user data is scoped by authenticated user ID.
-5. Cloudflare KV is accessed only from server-side code.
-6. Yahoo credentials, cookies, crumbs, or equivalent secrets are never exposed to the browser.
-7. Secrets are never committed to source control.
-8. External input and mutation payloads are validated server-side.
-9. Provider/internal error details are not directly exposed to users.
-
-### 29.1 Input Boundary Validation (TASK-037)
-
-> Browser input constraints are UX only; all externally controlled values
-> require authoritative server-side validation and explicit bounds.
-
-An HTML constraint such as `maxlength` on a client `<input>` never makes a
-value safe — a caller can bypass the browser entirely and call any public
-endpoint directly (e.g. `POST /api/watchlists`) with arbitrary string
-length or numeric magnitude. Every externally controlled string and
-numeric value (request bodies, URL path parameters) must eventually have
-an explicit, justified bound enforced at the server boundary, independent
-of whatever the browser does or does not restrict. TASK-037 audited every
-current input against this rule; see `docs/security/input-boundary-audit.md`
-for the full inventory and gap analysis. TASK-038 (below) implements the
-concrete bounds that audit identified as missing.
-
-### 29.2 Final Input Bounds (TASK-038)
-
-The following bounds are authoritative at the server boundary; the browser
-mirrors each as an HTML `maxlength` purely for UX (§29.1) and independently
-pre-validates locally where practical, but never as a substitute for the
-server check.
-
-| Input | Final rule |
+| Status | Codes |
 | --- | --- |
-| Watchlist name | 1–50 UTF-16 code units after trimming |
-| Stock symbol (all entry points) | ≤ 20 characters after normalization, existing grammar |
-| Target Price | finite, `> 0`, `<= 1,000,000`; no decimal-place limit |
-| Total Savings | safe integer, `0..10,000,000` |
-| Watchlist ID (path/body) | ≤ 64 characters, no format constraint |
-| Company-name filter | ≤ 100 characters, client-only, not a security control |
-| Stocks per Watchlist | ≤ 1,000 (§12.1.3) |
+| 400 | `INVALID_REQUEST`, `INVALID_WATCHLIST_NAME`, `INVALID_STOCK_SYMBOL` (stock addition and removal), `INVALID_SYMBOL` (Target Price and Research path), `INVALID_TARGET_PRICE`, `INVALID_TOTAL_SAVINGS`, `INVALID_RESEARCH_REVIEW` (with field reasons), `INVALID_CURSOR` |
+| 401 | `UNAUTHENTICATED` |
+| 404 | `WATCHLIST_NOT_FOUND`, `SYMBOL_NOT_FOUND`, `RESEARCH_REVIEW_NOT_FOUND` |
+| 409 | `DUPLICATE_SYMBOL`, `WATCHLIST_STOCK_LIMIT_REACHED`, `WATCHLIST_LIMIT_REACHED`, `TARGET_PRICE_LIMIT_REACHED`, `RESEARCH_CONFLICT` (with the current version), `RESEARCH_REVIEW_NOT_EDITABLE`, `RESEARCH_RETRY_KEY_REUSED`, `RESEARCH_HISTORY_LIMIT_REACHED`, `RESEARCH_SYMBOL_LIMIT_REACHED`, `STORAGE_BUDGET_EXCEEDED` |
+| 413 | `PAYLOAD_TOO_LARGE` |
+| 422 | `UNKNOWN_STOCK_SYMBOL` (unknown or not an equity) |
+| 500 | `PERSISTENCE_ERROR`, `INTERNAL_ERROR` |
+| 503 | `MARKET_DATA_UNAVAILABLE` |
 
-**Watchlist ID.** Every route accepting a `watchlistId` (path parameter or,
-for `PUT /api/watchlists/active`, request-body field) rejects one exceeding
-64 characters as `400 INVALID_REQUEST` before any repository/provider work —
-generous headroom over the 36-character UUIDs the ID generator produces
-(§7), with no stricter format imposed since the generator remains an
-injectable seam. This is distinct from `404 WATCHLIST_NOT_FOUND`: a
-structurally acceptable ID that simply does not belong to the authenticated
-user's Watchlists still resolves to `404`, preserving that code's existing
-meaning.
+The capacity codes carry fixed messages that name the limit, which the UI shows unchanged:
+`WATCHLIST_LIMIT_REACHED` says that existing Watchlists can still be edited or deleted, and
+`TARGET_PRICE_LIMIT_REACHED` says that the count includes stocks removed from Watchlists and that
+existing Target Prices can still be changed, or cleared to free up space.
 
-No request-body-size/transport-level hardening is included here — TASK-037
-identified that `request.json()` runs before any field-level check and that
-Cloudflare's platform body-size limits are much larger than legitimate
-application requests; that gap is closed by TASK-039 (§29.3 below).
+The error body may carry a narrowly typed `details` object, only for Research: field reasons
+(`INVALID_RESEARCH_REVIEW`) or the requesting user's current version (conflicts). The Research codes are
+specified in [`docs/development/research-api.md`](docs/development/research-api.md).
 
-### 29.3 Request Body Size Hardening (TASK-039)
+Domain, provider and persistence errors know nothing about HTTP. One function,
+`mapErrorToResponse`, translates them, so raw Yahoo, Frankfurter or Cloudflare error text
+never reaches the client.
 
-> JSON mutation endpoints accept only small bounded request bodies. Oversized
-> bodies are rejected before JSON parsing and before application services,
-> persistence, or external providers are reached.
+Non-fatal degradations appear as `warnings` on successful responses:
+`FX_PROVIDER_UNAVAILABLE` (composed Watchlist), and `MARKET_DATA_UNAVAILABLE` (Target Price
+refresh, and a composed Watchlist whose market data could only partly be retrieved,
+[§9.3](#93-partial-failure-semantics)).
 
-TASK-038 (§29.2) bounds individual fields, but those bounds apply only after
-a JSON request body has already been fully read and parsed — an oversized
-`unused` property, for example, could still force the Worker to buffer and
-parse an arbitrarily large body before any field check runs. The final
-request flow for every JSON-body endpoint is:
+### 7.5 Research API
+
+Five authenticated JSON endpoints expose Research. The exact request and response shapes, examples, status
+codes, retry and version semantics, absence semantics and preview context are specified in
+[`docs/development/research-api.md`](docs/development/research-api.md); this section records the architecture.
+
+| Method and path | Purpose | Success |
+| --- | --- | --- |
+| `GET /api/watchlists/{watchlistId}/research-summaries` | Summaries for the stored membership of an owned Watchlist | `200` |
+| `GET /api/research/{symbol}` | Authoritative detail and preview context; confirmed absence is `200 assessed:false` | `200` |
+| `GET /api/research/{symbol}/reviews` | Keyset history page | `200` |
+| `POST /api/research/{symbol}/reviews` | Append a review | `201`; `200` on replay |
+| `PUT /api/research/{symbol}/reviews/{reviewId}` | Correct the current review | `200`, including replay |
+
+- **Request flow.** Authenticate → canonicalize the path symbol with `parseStockSymbol` → parse path, query and
+  body (`researchRequests.ts`, using the shared validators) → build `createResearchServices` → service →
+  repository. Everything structural is rejected before a service or storage is touched; capacity, concurrency and
+  retry checks remain authoritative inside the storage transaction. Handlers are thin: they map a result to a
+  status and a DTO.
+- **Composition.** `createResearchServices(env, { developmentBuild })` is separate from
+  `createApplicationServices`. Missing binding or wrong jurisdiction fails closed as `500 PERSISTENCE_ERROR`
+  before any object is addressed ([ADR-014](docs/decisions/ADR-014-research-eu-jurisdiction.md)). It needs
+  `WATCHLIST_KV` only for the summaries membership lookup.
+- **Server-owned values.** The review ID (`crypto.randomUUID()`) and the creation instant come from the server;
+  the clock is injected and read once per operation. A client cannot set identity, instants, snapshots, counters
+  or revisions, and unknown fields are ignored.
+- **Future-date policy (O10b).** A review date may not be later than the current UTC date plus one day,
+  inclusive (`shared/researchDatePolicy.ts`, applied by `ResearchMutationService` to append and correction after
+  the structural validator). An unusable server clock fails the operation instead of skipping the check.
+- **Versions.** Responses carry the opaque storage generation, the user-wide revision and the per-symbol
+  revision ([ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md)). The generation is compared
+  for equality only; a changed generation invalidates every cached result, cursor and retry intent. A write
+  returns the transaction's own result (no combination of unrelated reads), and a stale precondition is never
+  replaced by a freshly read revision.
+- **Preview context.** The detail response carries the store's correction context
+  (`alternativeCurrent`, `alternativeAnchor`, scheduling fields only). With the current review and the review
+  count it is sufficient for an exact, non-authoritative preview, computed by `shared/researchPreview.ts` over the
+  real shared lifecycle, without loading history. The repository contract did not change.
+- **Request bodies.** Research `POST` and `PUT` are limited to **8,192 bytes** through the same bounded streaming
+  reader (explicit limit parameter); all other JSON endpoints keep 4,096 bytes ([§12.2](#122-input-and-resource-boundaries)).
+- **Errors.** Typed store outcomes (never thrown errors, never message text) map through `mapErrorToResponse` to
+  stable codes ([§7.4](#74-errors-and-warnings)). Thrown storage errors stay a generic `PERSISTENCE_ERROR`.
+- **Independence.** Research requests make no market-data or exchange-rate call and never write Valuation data;
+  Valuation routes work without any Research binding.
+
+---
+
+## 8. Persistence and data ownership
+
+### 8.1 Model
+
+Each user owns exactly two KV values. Key construction is centralized in
+`src/lib/server/persistence/kvKeys.ts`:
 
 ```text
-authenticated JSON request
-→ authenticate (existing first trust boundary, §8/§24.2, unchanged)
-→ bounded byte read (TASK-039)
-→ JSON parse
-→ field validation (TASK-038, §29.2)
-→ application services
+user:<userId>:watchlists      { "activeWatchlistId": "…", "watchlists": [ { "id", "name", "symbols": [] } ] }
+user:<userId>:target-prices   { "AAPL": 180, "MSFT": 410.5 }
 ```
 
-Authentication is checked first, exactly as before this task: every route
-calls `requireUserId(locals)` before reading the request body, so an
-unauthenticated oversized request still receives the existing
-`401 UNAUTHENTICATED` response rather than `413`. This task changes only the
-payload-resource boundary that runs after authentication succeeds, not
-authentication itself.
+- Every key is at most 512 bytes (the Workers KV limit) because the user ID is bounded to 493
+  UTF-8 bytes ([§7.2](#72-authentication-and-user-identity)). Key builders reject an identity
+  outside that policy.
+- A missing value reads as an empty document.
+- Target Prices are independent of Watchlist membership. Removing a stock or deleting a
+  Watchlist never deletes a Target Price, so re-adding a stock restores the user's earlier
+  valuation. Unused Target Prices are never cleaned up automatically, and they count toward the
+  retained-entry limit ([§5.1](#51-concepts)). Only an explicit clear removes one: it rewrites the
+  same key without that symbol, keeping every other entry; clearing the last entry stores `{}`,
+  which reads like a missing value. No key is deleted, and no migration, counter or new key exists.
+- Both documents are bounded by count, not by bytes: at most 50 Watchlists (each with at most
+  1,000 symbols) and 5,000 Target Price entries per user. The largest documents the current
+  admission rules can produce (maximum-length names of six-byte JSON escapes, 20-character
+  symbols, Target Prices with the longest 24-character JSON number) serialize to 1,168,475 bytes
+  (about 1.11 MiB) and 240,001 bytes (about 0.23 MiB). Both stay far below the 25 MiB Workers KV
+  value limit ([Cloudflare KV limits](https://developers.cloudflare.com/kv/platform/limits/));
+  `valuationDocumentSize.spec.ts` measures them through the real repositories. Documents written
+  before the current field bounds were not inspected and are not covered by these figures. The
+  limits need no counter and no extra key.
+- Market data, exchange rates and allocation results are never stored.
+- Repositories are the only code that knows about KV. Callers never build keys.
 
-**Limit.** A single application-wide constant, `MAX_JSON_REQUEST_BODY_BYTES`
-(`src/lib/server/api/requestBody.ts`), bounds every JSON request body at
-**4,096 bytes (4 KiB)**. This was chosen after measuring the actual maximum
-legitimate payload for every JSON-body endpoint (Watchlist name, stock
-symbol, watchlistId, Target Price, Total Savings — all bounded by §29.2's
-field limits): each stays under a few hundred bytes even accounting for
-worst-case UTF-8 expansion and JSON syntax overhead, so 4 KiB leaves an order
-of magnitude of headroom for small future fields while remaining tiny
-relative to Cloudflare's much larger platform-level request-body limit.
-Cloudflare's platform limit is intentionally **not** treated as the
-application's acceptable payload size — it bounds what the platform will
-forward at all, not what this API's legitimate clients ever need to send.
+### 8.2 Consistency and concurrency
 
-**Bounded reading.** `readBoundedRequestBytes()` (same module) is the shared
-byte-counting boundary every JSON route now passes through via the existing
-single `parseJsonBody()` helper (unchanged call sites, TASK-037/038's
-existing pattern):
+Every mutation is a **read-modify-write of a whole document** with no compare-and-swap.
+Workers KV is also eventually consistent across locations. This is accepted because:
 
-1. If `Content-Length` is present and parses as a non-negative integer
-   greater than the limit, the request is rejected immediately as
-   `PayloadTooLargeError` — the body is never touched.
-2. Otherwise (header missing, malformed, or declaring a value at or below the
-   limit — including a value smaller than the actual body), the body is read
-   incrementally from the request's `ReadableStream` via `getReader()`,
-   counting raw bytes per chunk. Once the running total exceeds the limit,
-   the reader is cancelled and `PayloadTooLargeError` is thrown without
-   buffering the remainder or the rest of the stream. `Content-Length` is
-   therefore only ever a fast-path optimization; the streaming byte count is
-   always authoritative.
-3. A body accepted by both stages is decoded once via `TextDecoder` and
-   parsed with `JSON.parse`. Malformed JSON below the limit continues to map
-   to the existing `400 INVALID_REQUEST`, unchanged from TASK-037; an empty
-   body behaves the same way, also unchanged. An oversized body is never
-   parsed as JSON at all, regardless of whether its content would have been
-   valid or malformed.
+- datasets are tiny and owned by a single user;
+- concurrent editing by several people is not a use case;
+- the UI serializes mutations within a page ([§10.4](#104-workflows-and-state-transitions));
+- brief propagation delays are acceptable.
 
-This uses only standard Web Platform APIs (`ReadableStream`,
-`ReadableStreamDefaultReader`, `TextDecoder`, `Uint8Array`) already available
-in the Cloudflare Workers runtime — no Node-specific stream API and no new
-production dependency were required.
+The consequence is that two simultaneous writes to the same document, for example from two
+open browser tabs, can lose one of the updates (the last writer wins). For the same reason the
+per-user Watchlist and Target Price limits are **best-effort admission checks, not atomic quotas**:
+the decision uses whatever snapshot the read returned. A stale read can reject a creation although
+a deletion elsewhere already freed room, or admit one whose write then overwrites newer changes,
+so that a concurrently admitted Watchlist or Target Price is silently lost. Because every write
+stores the snapshot it read plus at most one new entry (a clear stores it minus one), the
+application never writes a document above a limit unless that document was already above it
+(legacy data). A Target Price save and a clear racing on the same document, for example from two
+tabs, can likewise lose one of the changes; a clear is not atomic. Nothing repairs or
+truncates such a document.
 
-**Error shape.** `PayloadTooLargeError` maps to a new stable API code,
-`PAYLOAD_TOO_LARGE` (413, §24.3), with a generic public message
-(`"Request body is too large."`) that never exposes internal buffer sizes,
-Worker memory details, or the exact configured limit.
+**Mutation windows.** No Valuation mutation awaits a provider between its read and its write except
+stock addition, which must confirm the symbol with `resolveSymbol` first. Its earlier read only
+admits the request (no provider call for a missing target, a full Watchlist or a duplicate). After the
+provider answers, `WatchlistService.commitAddSymbol` reads the document again, resolves the **same
+Watchlist ID** (never the active selection), rechecks existence, capacity and duplicates, and writes
+the addition into that newer snapshot with nothing asynchronous in between. A change that this final
+read observes is therefore kept: another Watchlist, the active selection, a concurrent stock change in
+the same Watchlist or a deletion. A target deleted meanwhile is `404 WATCHLIST_NOT_FOUND`, a symbol
+added meanwhile `409 DUPLICATE_SYMBOL` and a Watchlist filled meanwhile
+`409 WATCHLIST_STOCK_LIMIT_REACHED`, each without a write. A successful addition costs one extra KV
+read (two reads and one write before the composed response); rejections keep their earlier cost.
+The Target Price save writes before its quote lookup, and the other mutations make no provider call,
+so their window is one KV read-and-write round trip.
 
-**Short-circuit.** Because the bounded read happens inside the existing
-`parseJsonBody()` call at the top of each route handler, an oversized body
-never reaches `createApplicationServices()`, any repository, or any external
-provider (`MarketDataProvider`/`ExchangeRateProvider`) — verified by route
-tests asserting `413` with `platform` deliberately left undefined (the same
-technique TASK-038's tests already use to prove early-validation ordering).
+This is a **mitigation, not a compare-and-swap**. A write committed between the final read and the
+write, or one the read does not yet observe because KV propagates eventually across locations, is
+still lost; the same holds for every other mutation. No mutation is atomic and lost updates are not
+eliminated. This trade-off must be
+revisited before adding collaborative or strongly consistent workflows. It is also the
+reason the Research feature uses transactional storage instead
+([§8.3](#83-research-storage-and-api-implemented-not-deployed)). See
+[ADR-004](docs/decisions/ADR-004-kv-per-user-documents.md).
 
-TASK-038's field/resource bounds (§29.2) are unchanged and remain necessary:
-body-size protection is a transport/resource boundary that complements those
-field-level checks, not a replacement for them — a well-under-limit body can
-still fail field validation (e.g. an empty Watchlist name), and that
-existing behavior is preserved.
+There is no point-in-time recovery or backup for KV data in this application.
 
----
+### 8.3 Research storage and API (implemented, not deployed)
 
-## 30. Empty and Error States
+> **Status.** Implemented and verified locally on real `workerd` and SQLite (TASK-049), and reachable through
+> the REST API ([§7.5](#75-research-api), TASK-050). The detail drawer and status indicators use it
+> ([§10.6](#106-research-workspace-indicators-and-detail-drawer)), as do the Overview and the read-only review
+> history. **Nothing is deployed**. Watchlists and Target Prices stay in KV and are untouched. This section describes the code; the decisions and their
+> rationale are [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md) to
+> [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md).
 
-The UI should explicitly represent meaningful empty/error states.
-
-Examples:
-
-### No Watchlists
-
-Display an explanatory message such as:
-
-> No watchlist has been created yet.
-
-The delete-watchlist action is disabled.
-
-### Empty Watchlist
-
-Display an explanatory empty state instead of an empty table containing only headers.
-
-### Partial Market Data
-
-Display the stock while unavailable market-data fields use placeholders.
-
-### Yahoo Unavailable
-
-Display an understandable market-data error.
-
-### FX Provider Unavailable
-
-Continue displaying available non-FX-dependent information and indicate that currency-converted values are currently unavailable.
-
----
-
-## 31. Future Improvements
-
-The following ideas are intentionally left open:
-
-* automatic investment recalculation after relevant changes;
-* market-data caching;
-* exchange-rate caching;
-* explicit market-data refresh action;
-* alternative market-data providers;
-* additional authentication mechanisms;
-* more sophisticated account management;
-* watchlist sharing;
-* collaborative features;
-* more advanced investment-allocation strategies;
-* further responsive column selection beyond the Table/Card switch introduced by TASK-036 (§14.6, §26.13).
-
-These are not part of the initial implementation unless introduced through a later architectural decision or task.
-
----
-
-## 32. Yahoo Finance Integration Decision
-
-`yahoo-finance2` is the accepted Yahoo Finance integration.
-
-Version 4.0.2 was validated against representative international stocks
-and successfully executed inside the Cloudflare Workers `workerd` runtime.
-
-The library automatically handles the Yahoo cookie/crumb mechanism. No
-user-provided Yahoo cookie is required.
-
-The integration must observe the following constraints:
-
-- single-symbol lookups may return `undefined` for unknown symbols instead
-  of throwing an error;
-- batch results must be compared with the requested symbols to identify
-  missing results;
-- missing Yahoo fields must be handled explicitly;
-- Yahoo-specific behavior remains isolated behind `MarketDataProvider`;
-- Cloudflare runtime compatibility must be re-evaluated before relying on
-  additional `yahoo-finance2` modules;
-- Yahoo remains an unofficial external dependency and failures or
-  rate-limiting must be handled as provider failures.
-
-The spike and supporting evidence are documented in
-`docs/spikes/002-yahoo-finance.md`.
-
----
-
-## 33. Production Diagnostics (TASK-040)
-
-> Optional provider data remains fail-soft in the product UI, while
-> structured server-side anomaly diagnostics record why data became
-> unavailable.
-
-The Product Owner observed Watchlist stocks with a missing `Market Cap (USD
-bn)` in production (e.g. `2330.TW`, `ASSA-B.ST`, `AZO`) with no way to tell
-whether the cause was the market-data provider, FX conversion, or an
-application composition defect. TASK-040 adds a small, anomaly-oriented
-structured-logging boundary so this can be diagnosed from Cloudflare Workers
-Logs without changing any user-facing behavior (§16/§17.3/§30 remain
-unchanged: unavailable optional values still render as the missing-value
-placeholder, never a fabricated value).
-
-### 33.1 Logging Sink
-
-Cloudflare Workers captures `console.warn`/`console.error` output directly
-into **Workers Logs** — no external logging provider (Datadog, Sentry,
-Grafana, Logtail, ...) is introduced or required. Verified against current
-Cloudflare documentation: an explicit
-`wrangler.jsonc`
-```jsonc
-"observability": { "enabled": true }
-```
-is the authoritative way to guarantee Workers Logs capture for this Worker
-(Cloudflare states new Workers default to this, but an existing project's
-`wrangler.jsonc` predates that default and did not previously declare it), so
-this task adds the smallest possible explicit configuration rather than
-relying on an ambient default. `head_sampling_rate` is left at its default of
-`1` (100%) — this application's request volume is low enough that sampling
-would risk dropping the very diagnostic events this task exists to capture.
-
-### 33.2 Diagnostic Logging Boundary
-
-A small, dependency-free interface — `DiagnosticLogger`
-(`src/lib/server/diagnostics/DiagnosticLogger.ts`) — is the single
-abstraction every diagnostic passes through, so individual services never
-call `console.warn`/`console.error` directly and diagnostics stay
-consistent/testable:
-
-```ts
-interface DiagnosticLogger {
-  warn(event: DiagnosticEventName, context: DiagnosticContext): void;
-  error(event: DiagnosticEventName, context: DiagnosticContext): void;
-}
+```mermaid
+flowchart LR
+    subgraph app["Worker 'watchlist' (SvelteKit)"]
+        future["Research services and routes<br/>(§7.5)"]
+        repo["ResearchRepository (interface)"]
+        adapter["DurableObjectResearchRepository<br/>+ jurisdiction / identity factory"]
+        future -.-> repo
+        adapter -.->|implements| repo
+    end
+    subgraph store["Worker 'watchlist-research-store' (private)"]
+        dobj["ResearchStore<br/>one SQLite Durable Object per user"]
+    end
+    shared["src/lib/shared<br/>pure Research lifecycle"]
+    adapter -->|"typed RPC, script_name binding,<br/>jurisdiction('eu').idFromName(userId)"| dobj
+    dobj --> shared
 ```
 
-`ConsoleDiagnosticLogger` is the production implementation (delegates to
-`console.warn`/`console.error`, passed as a structured object rather than an
-interpolated string, so Workers Logs stays queryable instead of requiring
-log-string parsing); `NoopDiagnosticLogger` is the default used where a
-logger isn't explicitly supplied (existing/unrelated tests). This is
-deliberately not a general-purpose logging framework: no log levels beyond
-warn/error, no transports, no hierarchy, no runtime-configurable log level.
+**Storage Worker** (`src/research-store/`). `worker.ts` exports the `ResearchStore` class, a default
+`fetch` handler that answers every request with an empty `404`, and a `scheduled` handler used only to
+wake a recovery target (below; no schedule is configured, `triggers.crons: []`). Configuration declares
+`workers_dev: false`, `preview_urls: false`, no routes and no custom domains; tests verify this
+configuration, but whether a *deployed* Worker is actually unreachable is not verified. The class
+exposes exactly five RPC methods (`getSummaries`, `getDetail`, `getHistory`, `appendReview`,
+`editCurrentReview`); no recovery, repair, export or administrative method exists, because every public
+method is reachable by any bound Worker. Modules: `ResearchStore.ts` (RPC methods, generic failure
+mapping), `prepare.ts` (strict validation of untrusted input and the intent hash), `mutations.ts` and
+`reads.ts` (transactions and consistent reads), `reviewRows.ts` (row mapping and SQL), `schema.ts`
+(tables and migrations), `sqlRunner.ts`, `requestHash.ts`, `cursor.ts`, `logicalSize.ts`, `limits.ts`,
+`generation.ts` (internal renewal primitive), `integrity.ts` (a consistency checker for tests and the
+recovery gate), and `recovery.ts` with `recoveryConfig.ts` (the recovery gate); none of these is an RPC
+method.
 
-**Anomaly-only.** Normal successful market-data, FX, and composition
-operations are never logged through this boundary — only missing/unavailable/
-anomalous conditions. `warn` is used for expected partial-data conditions
-(a field the provider simply didn't return, an FX rate that isn't available);
-`error` is used for unexpected provider/application failures (a provider
-throwing, or a composition anomaly where all upstream inputs were valid yet
-the result was still unavailable).
+**Application side** (`src/lib/server/research/`). `researchStoreContract.ts` holds the plain-data
+contract: commands, versions, typed outcomes and the five operations. `ResearchRepository` is the
+interface callers will depend on; `DurableObjectResearchRepository` implements it;
+`createResearchRepository` builds it from the Worker bindings; `createResearchServices` ([§6.6](#66-composition-root)) is
+the only caller.
 
-**Wiring.** `createApplicationServices()` constructs one
-`ConsoleDiagnosticLogger` per request and passes it into
-`YahooFinanceAdapter`, `FrankfurterAdapter`, and `WatchlistQueryService` —
-the same per-request instantiation pattern already used for the rest of the
-service graph (§25).
+**Identity and jurisdiction** ([ADR-014](docs/decisions/ADR-014-research-eu-jurisdiction.md)). The verified
+user ID passes the shared identity policy ([§7.2](#72-authentication-and-user-identity)) and is then
+used exactly as issued: `env.RESEARCH_STORE.jurisdiction('eu').idFromName(userId)`. No keyed hash, no
+global fallback. The committed variable `RESEARCH_STORE_JURISDICTION` must be exactly `eu`; anything else
+(or a missing binding) throws a configuration error before any object is addressed. Local `workerd`
+cannot emulate jurisdictions, so local runs use the default namespace through two explicit paths no
+request can select: SvelteKit's build-time `dev` flag, and a visibly named value that only the local
+`npm run preview` script passes. Committed configuration never contains that value (tested).
 
-### 33.3 Diagnostic Events
+**Schema** (`schema.ts`; forward-only, additive migrations in one transaction; a newer schema version is
+rejected, never reset; code rollback does not undo a migration):
 
-The smallest event set that distinguishes the causes the Product Owner
-needs to tell apart:
+| Table | Holds |
+| --- | --- |
+| `meta` | The schema version, the recovery epoch the object last saw, and the recovery markers while a recovery runs. |
+| `store_state` | One row: the opaque **generation**, the user-wide **mutation revision** and the maintained **symbol count**. |
+| `review` | One row per review, key `(symbol, id)`. Domain fields as columns (original period labels, resolved frequency, plan snapshot), `logical_size`, `last_modified_revision`, the immutable **create** retry identity (generation, key, hash) and the latest accepted **edit** retry identity. |
+| `symbol_summary` | One row per researched symbol, **maintained in the mutation transaction** from the shared pure functions and never repaired separately: review counter, symbol state revision, the derived summary and the IDs of the review that would become current and the anchor that would remain if the current review were set aside (the correction context). |
 
-| Event | Emitted by | Level | Meaning |
+Indexes: `review_history (symbol, reviewed_at DESC, created_at DESC, id DESC)` (the domain order; all
+ASCII, so binary collation equals the comparator), unique `review_create_key (create_generation,
+symbol, create_key)` and unique partial `review_edit_key (edit_generation, symbol, edit_key) WHERE
+edit_key IS NOT NULL`. `CHECK` constraints fix the enumerations, the paired nullable columns and the
+single `store_state` row. Scheduling rules are never expressed in SQL.
+
+**Transactions.** Validation and the SHA-256 of the canonical intent happen first. Then each mutation is
+**one synchronous `transactionSync`** with no `await`: it reads the authoritative state, checks
+preconditions and capacity, calls the shared pure lifecycle over the symbol's complete scheduling
+history, writes review, summary, revision, retry identity and counters, and checks the actual database
+size. Every failure leaves through a private sentinel thrown inside and caught outside the transaction
+(returning a rejection after a write would commit it). Unexpected exceptions roll back and surface as one
+generic error; the adapter maps every thrown error to `PersistenceError` (`PERSISTENCE_ERROR`) without a
+cause and never classifies errors by text. Asynchronous requests of one user can interleave; correctness
+comes from the atomic read-check-write.
+
+**Revisions and retries** ([ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md)). Every
+read and write carries `(generation, revision)`. An edit needs the expected generation and the
+expected symbol state revision (so a stale scheduling context is rejected and unrelated symbols never
+conflict); an append needs the generation and may add a symbol revision. Retry keys are bounded, scoped by
+generation, symbol and operation, and compared by intent hash; an identical retry returns the current
+state without writing. After a restore the generation must be renewed before access reopens; the
+recovery gate below does this when the operator changes the recovery epoch, never otherwise.
+
+**Recovery gate** ([ADR-017](docs/decisions/ADR-017-research-recovery-gate.md)). Evaluated in the
+constructor after `ensureSchema`, under `blockConcurrencyWhile`, at every object start; while it is closed
+every RPC method fails generically before touching storage. It reads three storage-Worker Secrets:
+`RESEARCH_STORE_RECOVERY_EPOCH` and `RESEARCH_STORE_HOLD` (required; missing or malformed closes every
+object) and, during a recovery only, `RESEARCH_STORE_RECOVERY_PLAN` (one target, one phase). Order: (1)
+configuration; (2) epoch: if the stored epoch differs, `renewGeneration` and the new epoch are written in
+one transaction (an older configured epoch closes the object instead; a new object only records it); (3)
+plan: only the object whose `ctx.id.name` is the plan's target in the `eu` jurisdiction acts on the phase
+(`quiesce`, `restore`, `open`, `cancel`) using Cloudflare's in-object point-in-time recovery, and any
+other object holding an unfinished recovery marker stays closed; (4) hold: `on` closes every object. A
+restored database carries an older epoch, so it renews before serving even if the plan was removed; the
+hold keeps it closed until the operator has validated (`open` runs `checkIntegrity`) and released it.
+Each epoch change renews every object once, so every Research client reloads once. Outcomes are logged as
+`research_store_recovery` ([§13.2](#132-diagnostics)); the procedure is in the
+[recovery runbook](docs/operations/recovery.md#research).
+
+**Capacity and budget** ([ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md)). 200 reviews per
+symbol and 1,000 symbols per user from maintained counters; 500,000,000 bytes of **actual** database size
+checked after the writes of every append and every logically growing edit (rolled back and rejected if
+exceeded); neutral and reducing corrections stay possible. These checks are exact at the application
+budget but are not a strict physical ceiling for exempt edits.
+
+**Reads and history.** Multi-query reads run in one synchronous `transactionSync` and therefore describe
+one state. Summaries cost one primary-key lookup per requested symbol (at most 1,000) and load no
+history. Detail reads the summary row, the current review and the two correction-context reviews.
+History is keyset-paginated in the domain order, default 20, maximum 25, with a cursor of at most 256
+characters bound to generation, symbol and the symbol's state revision; it is strictly validated and only
+ever bound as a SQL parameter. Pagination is **not** a snapshot: a request after a change returns
+`HISTORY_CHANGED` so the client can reload. A mutation reads the symbol's scheduling fields (at most 200
+rows), which the shared lifecycle needs; measured costs are in the TASK-049 task record.
+
+**Local workflow and tests.** `npm run dev` and `npm run preview` supervise the storage Worker and the
+app together; `npm run test:integration` runs the real-`workerd` suite; `npm run gen` types the binding
+from both Wrangler configurations; `npm run deploy` is an ordered, fail-fast script that was tested with
+mocks and never run remotely ([development guide](docs/development/development-guide.md),
+[deployment](docs/operations/deployment.md)).
+
+---
+
+## 9. Market data and exchange-rate integration
+
+### 9.1 Yahoo Finance adapter
+
+`YahooFinanceAdapter` wraps `yahoo-finance2`'s `quote()` module only. The library handles
+Yahoo's cookie and crumb mechanism; no user-supplied Yahoo credentials exist. The
+integration was verified with international symbols and inside `workerd` before adoption
+([spike record](docs/spikes/002-yahoo-finance.md)).
+
+| Application field | Yahoo field |
+| --- | --- |
+| `symbol` | `symbol` |
+| `name` | `longName` |
+| `price` | `regularMarketPrice` |
+| `currency` | `currency` (e.g. `GBp` preserved) |
+| `annualDividend` | `trailingAnnualDividendRate` |
+| `marketCap` | `marketCap` |
+
+- `getQuotes` partitions the Watchlist's symbols into **bounded batch requests** and reports
+  requested symbols that are absent from the result as `missing`; those it could not retrieve at
+  all are also listed as `failed` (see the bounds below and
+  [§9.3](#93-partial-failure-semantics)).
+- `resolveSymbol` accepts a quote only if its `symbol` exactly equals the request and its
+  `quoteType` is `EQUITY`. Neither `quoteType` nor the exact-match rule leaves the adapter.
+- Any exception from the client becomes `MarketDataProviderError`, plus a
+  `market_data_provider_failure` diagnostic.
+- Adding further `yahoo-finance2` modules requires re-verifying them under `workerd` first.
+
+**Request bounds** (`YAHOO_REQUEST_BOUNDS` in `YahooFinanceAdapter.ts`). Yahoo documents no batch,
+URL or rate limit, so the values are conservative assumptions, not provider guarantees:
+
+| Bound | Value | Rationale |
+| --- | --- | --- |
+| Symbols per request | 200 | A Watchlist of up to 200 stocks keeps the previous single request; 1,000 stocks need 5. |
+| Encoded quote URL | ≤ 8,000 bytes, including the fixed part and a 71-byte reserve for `&crumb=` | Below the common 8 KiB request-line default of HTTP servers (an assumption about Yahoo) and half of Cloudflare's documented 16 KB URL size, whose direction (inbound or outbound) is not documented. Measured with the library's own `URLSearchParams` encoding (`,` is `%2C`); at most 4,678 bytes for 200 symbols of the 20-character grammar maximum. |
+| Requests in flight | 1 for the first request, then ≤ 2 | Below the Free plan's 6 connections waiting for headers per invocation and the library's own per-instance queue of 4. |
+| Requests per `getQuotes` | ≤ 10 (2,000 distinct symbols) | Covers every Watchlist the 1,000-stock limit admits and legacy lists up to 2,000; bounds subrequests. |
+| Timeout per client call | 5 s | Covers the quote request and any cookie, crumb or consent request the same call makes. |
+| Deadline per `getQuotes` | 10 s | No request starts after it; requests in flight are cancelled. |
+
+- **Partitioning** is deterministic: symbols are deduplicated in first-occurrence order and cut
+  by count and by actual encoded size. A symbol that cannot fit even alone (possible only for
+  legacy data) is never sent; it is reported as `missing`, not `failed`, with a
+  `market_data_request_skipped` diagnostic. Symbols are never dropped silently.
+- **The first request runs alone.** If it fails or times out, nothing was retrieved and
+  `getQuotes` throws `MarketDataProviderError`, exactly as a failed single batch did before, and no
+  further request is made; it also establishes the cookie and crumb once for the remaining
+  requests.
+- **Cancellation.** The adapter passes an `AbortSignal` per call through `yahoo-finance2`'s
+  `fetchOptions`, which the library spreads into every `fetch` it makes, so a timeout cancels the
+  transport (verified against the installed 4.0.2 with a fake `fetch`). Independently, the
+  adapter stops waiting at the timeout even for library work the signal does not reach: the
+  library shares one in-flight crumb request between concurrent calls in an isolate.
+- **Identity.** Results are merged by request order and attributed by `symbol` only: a quote is
+  kept only if its `symbol` was requested in that same request; unexpected, malformed or
+  foreign entries are ignored; a response that is not a list counts as a failed request.
+- **No retries.** Neither the adapter nor `yahoo-finance2` retries (verified: one fetch per
+  failed request). There is no backoff, circuit breaker or cache.
+- **Library behaviour outside the application's control:** the cookie and crumb live in a
+  module-level cookie jar per isolate (cold isolate: 2 extra requests, more in an EU consent
+  redirect chain, which the library caps at 5 levels); on a non-OK response the library writes
+  the full request URL, including symbols and the crumb, with `console.error`, outside the
+  diagnostics allowlist ([§13.2](#132-diagnostics)); a quote that fails the library's schema
+  validation fails its whole request.
+
+### 9.2 Frankfurter adapter
+
+`FrankfurterAdapter` calls `https://api.frankfurter.dev/v1/latest` once for all non-USD
+currencies a Watchlist needs and converts the response into rates *to* USD. `USD` always
+resolves to `1` without a request, and an empty or USD-only request makes no call.
+Currencies without a rate are reported as `missing`. The request has a 5 s timeout
+(`FRANKFURTER_REQUEST_TIMEOUT_MS`) covering headers and body; its `AbortSignal` cancels the `fetch`.
+Network errors, timeouts, non-OK statuses and malformed responses become
+`ExchangeRateProviderError`, plus an `fx_provider_failure` diagnostic. There is no retry.
+
+### 9.3 Partial-failure semantics
+
+| Situation | Effect |
+| --- | --- |
+| A symbol has no quote | The row stays, with `—` for name, price, currency, market cap, distance and dividend yield ([§5.5](#55-dividend-yield)); other rows are unaffected. |
+| A later Yahoo batch request fails, times out or is not started before the deadline | The successful requests are kept. The affected rows stay, with values as for a symbol without a quote; Target Prices are unchanged. The composed Watchlist carries `MARKET_DATA_UNAVAILABLE`. An allocation is refused with `503 MARKET_DATA_UNAVAILABLE`, because the allocation response has no warning and would otherwise redistribute the savings over the stocks that happened to load. |
+| A quote lacks price, currency or market cap | The affected values (and distance or market cap derived from them) are `undefined`; a missing, zero (see [§5.5](#55-dividend-yield)) or invalid dividend, or a missing price, makes the dividend yield `undefined`. |
+| FX provider fails globally or times out | The Watchlist still loads; USD market caps are still computed; non-USD market caps become `undefined`; the response carries `FX_PROVIDER_UNAVAILABLE`; price, dividend yield, distance and allocation are unaffected. |
+| A single currency has no rate | Only those market caps become `undefined` (no warning). |
+| Yahoo fails globally (the first or only batch request fails or times out) | Composition, stock admission and allocation fail with `503 MARKET_DATA_UNAVAILABLE`; a Target Price save still succeeds with a warning. |
+
+There is no caching. Provider calls per composed Watchlist request:
+
+- an **empty** Watchlist makes no provider call;
+- otherwise `⌈distinct symbols / 200⌉` Yahoo batch requests (fewer symbols per request only for
+  unusually long legacy symbols), at most 10, plus the library's cookie and crumb requests in a
+  cold isolate;
+- plus one Frankfurter request **only if** at least one *retrieved* quote has a market cap and a
+  non-USD currency. USD-only Watchlists, quotes without market cap or currency, and symbols whose
+  request failed need no FX call.
+
+Worst case per composition (1,000 stocks): 5 quote requests, 1 FX request, 2 KV reads and 2
+cookie/crumb requests in a cold isolate, about 10 subrequests (Free plan: 50 per invocation). A
+legacy list of 2,000 or more stocks: 10 quote requests. The library's consent flow could add up to
+about 30 requests in the pathological case; this was not observed. Provider waiting time is
+bounded by the Yahoo deadline (10 s) plus the FX timeout (5 s); waiting on I/O does not count as
+CPU time.
+
+Stock admission makes one `resolveSymbol` call, and a Target Price save makes one `getQuote`
+call for its distance refresh.
+See [ADR-005](docs/decisions/ADR-005-provider-abstractions.md).
+
+---
+
+## 10. Frontend architecture
+
+### 10.1 Composition
+
+The application is a single SvelteKit page (`src/routes/+page.svelte`). Responsibilities are
+layered as follows:
+
+```text
++page.svelte                 composition only: creates the workspace, triggers the initial load,
+                             wires components to workspace methods, owns the destructive
+                             confirmations (ConfirmDialog) for Watchlist deletion and draft discard
+WatchlistWorkspace           reactive page state, derived values and workflow lifecycle
+  (.svelte.ts)               (one instance per page instance)
+watchlistShell.ts            stateless async orchestration of API sequences
+watchlistApi.ts              HTTP transport: URLs, methods, JSON, mapping to WatchlistApiError
+pure client helpers          filtering, sorting, formatting, locale input parsing, navigation
+                             partitioning, presentation-mode selection, allocation lookup,
+                             deferred confirmation of synchronous questions
+presentation components      WatchlistTabs, StockAddForm, InvestmentAllocationControls,
+                             StockPresentation → WatchlistTable | WatchlistCards, TargetPriceCell,
+                             ConfirmDialog
+ResearchWorkspace            independent Research state and request lifecycles (§10.6);
+  (.svelte.ts)               a second per-page-instance class that knows nothing of Valuation
+researchApi.ts               Research HTTP transport (typed errors, response-shape guards)
+researchState / Draft /      pure Research helpers: confirmed-state merges, form model and validation
+  PlanPreview / Presentation  through the shared validators, preview adapter, labels and wording
+Research components          ResearchStatusIndicator, ResearchDetailDrawer, ResearchReviewDetails,
+                             ResearchReviewForm, ResearchPlanPreview
+Research Overview            WorkspaceViewSwitch, ResearchDashboard, ResearchOverviewControls,
+                             ResearchOverviewPresentation → ResearchOverviewTable | ResearchOverviewCards;
+                             pure model in researchOverview.ts
+```
+
+Presentation components receive props and emit intent callbacks. None of them imports the
+workspace, the shell or the API module, which keeps `+page.svelte` the only composition point.
+
+### 10.2 WatchlistWorkspace
+
+`WatchlistWorkspace` (`src/lib/client/watchlistWorkspace.svelte.ts`) is a Svelte 5 class using
+`$state` and `$derived` fields. It owns:
+
+- **server-derived state:** Watchlist metadata, the active ID and the composed active view,
+  each with load status and error;
+- **workspace UI state:** the company-name filter and the sort;
+- **the transient allocation result;**
+- **form drafts** whose lifecycle depends on workflow outcome: new Watchlist name, new symbol,
+  Total Savings input;
+- **one status/error pair per workflow** (create, delete, stock mutation, Target Price save,
+  allocation), plus local validation messages;
+- **derived values:** `managementBusy`, `filteredStocks`, `visibleStocks`, counts and
+  `allocationBySymbol`.
+
+Workflow methods (`load`, `selectWatchlist`, `createWatchlist`, `deleteWatchlist`, `addStock`,
+`removeStock`, `saveTargetPrice`, `calculateAllocation`, `changeSort`) call the shell and apply
+its result. They never call `fetch` directly.
+
+**Per-instance invariant.** The workspace is constructed inside the component
+(`new WatchlistWorkspace()`) and must never be exported as a module-level singleton. Every SSR
+request and every client page instance owns separate reactive state.
+
+The API dependency is injected through the constructor, so all reset and invalidation rules
+are unit-tested against a fake API without a DOM. See
+[ADR-010](docs/decisions/ADR-010-per-instance-watchlist-workspace.md).
+
+State that is deliberately **not** in the workspace: per-row Target Price draft, save and
+warning state (`TargetPriceCell`); navigation capacity and overflow-menu state
+(`WatchlistTabs`); Table/Card mode (`StockPresentation`).
+
+### 10.3 Data pipeline and presentation
+
+```text
+activeView.stocks → filterStocksByCompanyName → sortWatchlistStocks → visibleStocks → Table | Cards
+```
+
+- **Filtering** is a case-insensitive substring match on the company name. It applies on
+  every keystroke without server requests and is limited to 100 characters (a UX limit, not
+  a security control). It never affects allocation.
+- **Sorting** works on eight columns: symbol, name, market cap, price, currency, dividend
+  yield, Target Price and distance (`SORTABLE_STOCK_COLUMNS`). Savings Amount and row actions
+  are not sortable. Strings compare locale-aware and
+  case-insensitively. Numbers compare raw values, never formatted strings. Missing values
+  sort last in both directions; `0` counts as a value. Sorting is stable. The default is
+  **Name ascending**, a real active sort state: clicking Name toggles it to descending.
+  Clicking a different column starts ascending.
+- **Counts** read `Total: N stock(s)`, followed by `· Filtered: M stock(s)` while a filter is
+  active.
+
+**Formatting** (`src/lib/client/format.ts`) uses `Intl.NumberFormat`:
+
+| Value | Presentation |
+| --- | --- |
+| Market cap, price, dividend yield | exactly two decimals; dividend yield as a percentage |
+| Distance to Target | signed percentage (`+12.30%`, `−4.10%`, zero as `0.00%`) |
+| Savings amount, allocated savings | whole Euro |
+| Missing or non-finite value | `—` (never `0`) |
+| Editable Target Price | locale decimal separator, **at least** two decimals, full stored precision, no grouping separators, empty when unset |
+
+Distance cells are classed **favorable** (below target), **unfavorable** (above target) or
+neutral (zero or unavailable). Only that cell is coloured, and the explicit sign carries the
+same information for users who cannot rely on colour. Labels never say "buy", "sell", "good"
+or "bad". Numeric table cells carry a native `title` with the identical formatted string,
+present only for displayable values, so CSS truncation never hides digits.
+
+### 10.4 Workflows and state transitions
+
+- **Server-authoritative selection.** Switching Watchlists first persists the selection
+  (`PUT /api/watchlists/active`) and loads the composed view only after that succeeds. After
+  a create or delete, the client follows the `activeWatchlistId` returned by the server; it
+  never chooses a replacement itself. Deletion names the Watchlist the user confirmed: its ID is
+  captured when the confirmation opens and sent unchanged, not re-read from the mutable active
+  selection.
+- **Active-Watchlist transition reset.** A *successful* switch, create or delete that changes the
+  active Watchlist resets the filter, resets the sort to Name ascending and discards any allocation
+  result; a deletion whose response leaves the active Watchlist unchanged keeps the loaded view and
+  these states. This is
+  implemented once, in `applyActiveWatchlistTransitionReset()`.
+- **Allocation invalidation.** A successful stock addition, stock removal, Target Price save
+  (including a save that comes back with a market-data warning) or Target Price clear discards the
+  displayed allocation, because its inputs have changed. Failed mutations, filtering and sorting do not.
+  Nothing is recalculated automatically; the user presses **Calculate** again.
+- **Serialization.** While any load or mutation is in flight, a single derived
+  `managementBusy` flag disables conflicting controls. This avoids out-of-order responses
+  without a request queue.
+- **Target Price editing.** Inline `<input type="text" inputmode="decimal">`. It commits on
+  blur, and Enter triggers blur; Escape restores the committed value without a request. `.` or
+  `,` is accepted as the decimal separator, but not both. An unchanged or still-empty input sends
+  nothing. Emptying a committed value (whitespace-only counts as empty, as in input parsing) and
+  committing it sends `DELETE /api/target-prices/{symbol}`; an empty draft deletes nothing before
+  the commit, and invalid non-empty text, including `0`, stays a validation error. While a value
+  is committed, a visually hidden description tells assistive technology how to clear it. Save and
+  clear share one lifecycle: the cell sends one mutation at a time (Enter followed by blur sends
+  once), and the workspace's busy flag disables every other control until it settles. On success
+  the row's Target Price and distance become unavailable; on failure the committed value, the
+  distance and the allocation stay, the empty draft and the server message remain, and leaving the
+  field again retries.
+- **Total Savings.** Accepts only a non-negative whole-number string. Form submission
+  (button or Enter) follows one code path, so one action can never send two requests.
+- **Watchlist deletion** asks for confirmation in the application's `ConfirmDialog` (below), naming
+  the Watchlist. The ID and name are captured when the dialog opens, and only that ID is deleted, and
+  only after the explicit *Delete watchlist* button. Afterwards focus moves to the now active tab (or
+  the Watchlist name input when none remains); after a failure it returns to the delete control.
+  **Stock removal** asks for no confirmation, because it is easily reversible and never touches
+  Target Prices.
+- **Destructive confirmations (`ConfirmDialog`).** Watchlist deletion and discarding an unsaved
+  Research review are confirmed in one application-owned modal `<dialog role="alertdialog">`, named by
+  its title and described by its text. It is mounted only while a confirmation is pending; the page
+  never uses `window.confirm` (whose keys follow the platform: on macOS, Return activates the default
+  *OK* even while *Cancel* is focused). The safe button has the initial focus; Enter and Space
+  activate the focused button; auto-repeated Enter or Space never activates a button, so a held key
+  that opened the dialog cannot confirm it; the dialog handles every Tab and Shift+Tab itself and
+  alternates between its two buttons, so focus stays inside even where the platform does not tab to
+  buttons (macOS without full keyboard access). Escape,
+  the backdrop, the safe button and any other close cancel; only the destructive button confirms, and
+  a confirmation settles once. Focus returns to the control that asked. The Research workspace asks
+  synchronously (`confirmDiscard`): `deferredConfirmation` declines, opens the dialog, and on explicit
+  confirmation re-runs the same user action once with approval, so the action re-checks its own
+  guards.
+- The stock-symbol input uppercases as the user types. Trimming and full validation happen on
+  submit with the shared grammar.
+
+### 10.5 Responsive presentation
+
+The stock table is the main working surface; controls stay compact so the table gets the
+layout space.
+
+| Viewport width | Stock presentation | Direct Watchlist tabs |
+| --- | --- | --- |
+| < 768 px | Cards | 1 (active only; others under "Watchlists") |
+| 768–1119 px | Cards | 5 (others under "More") |
+| 1120–1279 px | Table | 5 |
+| ≥ 1280 px | Table | 8 |
+
+- **Table/Card breakpoint, 1120 px.** The table uses `table-layout: fixed` with a minimum width
+  of `68rem`, and the page reserves `2rem` of inset, so below `70rem` (1120 px) the table would
+  need horizontal scrolling. This value was measured, not borrowed from a framework. Cards
+  avoid horizontal data scrolling on narrower screens. They flow in one column, or two
+  columns from `56rem`, and offer an explicit sort control (column select plus direction
+  toggle) that drives the same sort state as the table headers. The table keeps an internal
+  horizontal-scroll container only as a fallback for unusually long content.
+- **Exactly one presentation is mounted.** `StockPresentation` renders Table or Cards in a
+  mutually exclusive `{#if}`, so per-stock controls (Target Price inputs, remove buttons) are
+  never duplicated in the accessibility tree. Mode and navigation capacity are computed
+  behind the `browser` flag (the table is the SSR default) and recomputed only on
+  `matchMedia` changes at the breakpoints. Crossing a breakpoint makes no request and keeps
+  everything owned by `WatchlistWorkspace`: the active Watchlist and its data, persisted
+  Target Prices, filter, sort, the allocation result and the form drafts for Watchlist name,
+  symbol and Total Savings (filter, sort, allocation and no-request behaviour are covered by
+  E2E tests). State local to the unmounted presentation is **not** kept: because Table and
+  Cards each mount their own `TargetPriceCell`s, an uncommitted Target Price edit and any
+  per-row validation error or save warning are discarded on remount, and the new cell starts
+  from the persisted value. This follows from the component code and is not covered by a
+  test; it is recorded as a limitation ([§15.4](#154-known-limitations)).
+- **Research marker.** The status marker follows the company name directly (Table: inside the Name cell,
+  immediately after the name; Cards: at the end of the card header, with the status written out and wrapping
+  when the header is narrow), so it adds no column and the Valuation columns keep their measured widths: at
+  1120, 1280 and 1600 px the Name cell stays 168, 328 and 648 px, the Target Price input 96 px, and neither the
+  table container nor the page overflows. A long name truncates with an ellipsis and keeps its full text as a
+  tooltip; the 32 px marker never shrinks and cannot overlap the next cell. The marker's native tooltip states
+  the complete status (thesis, last review, next review period and its schedule), its accessible name contains
+  the symbol and the status, and keyboard focus draws an outline. The Research drawer is owned by the page,
+  not by Table or Cards, so it survives a breakpoint change ([§10.6](#106-research-workspace-indicators-and-detail-drawer)).
+- **Navigation.** `partitionWatchlistsForNavigation` (pure) always shows the active Watchlist
+  directly. It fills the remaining slots with the earliest inactive Watchlists and moves the
+  rest into a native `<details>` disclosure. Server order is preserved and identity is by
+  `id`, because names may repeat. The active tab has a compact remove control
+  (`Remove watchlist "<name>"`). It is neither nested inside the tab button nor a descendant of the
+  tablist, which owns only `role="tab"` elements: it follows the tablist in the DOM, the tablist
+  generates no box (`display: contents`), and CSS `order` renders the control directly after the
+  active tab. Its place in the Tab sequence is therefore after the last directly visible tab.
+- **Accessibility.** Native elements are used wherever possible: `<details>`,
+  `<dialog>`, `role="tablist"`, `aria-sort` on sortable headers, and visually hidden
+  but present labels. Errors use `role="alert"`; non-fatal warnings use `role="status"`. The
+  document has one stable title, `Watchlist`, set in the root layout (server-rendered, never user
+  data). The page header is the banner; everything below it, in every loading, empty, populated and
+  error state, is inside the single native `<main>` landmark (the modal Research dialog stays outside).
+  The application version is a plain-text `<footer>` (the contentinfo landmark) after `<main>`: always
+  rendered with the page shell, an ordinary in-flow block with no fixed or sticky region, no tab stop and
+  a visually hidden *Application version* label ([§14](#14-runtime-and-deployment-topology)).
+
+### 10.6 Research workspace, indicators and detail drawer
+
+`ResearchWorkspace` (`src/lib/client/researchWorkspace.svelte.ts`) is the Research counterpart of
+`WatchlistWorkspace`: one instance per page instance, API injected for tests, never a module singleton. The
+two workspaces do not know each other. The page only passes the active Watchlist's **authoritative
+membership** (its identity and stock list, not the filtered or sorted rows) and wires components to
+workspace methods. Research state never enters Valuation's `managementBusy` and never touches the
+allocation.
+
+**What it owns.** Summary state for the shown Watchlist (status, coverage, truncation); the confirmed
+Research state per canonical symbol; the single detail drawer; one draft per symbol with its save
+operation; and transient notices. Pure, immutable merge rules live in `researchState.ts`, the form model and
+its translation to the shared draft types in `researchDraft.ts` (validation is the shared validators, nothing
+is duplicated), the preview adapter in `researchPlanPreview.ts` and labels in `researchPresentation.ts`.
+
+**Indicator states.** *Loading*, *Research unavailable* (a failed request or an `UNAVAILABLE` entry, with a
+Retry), *Research not loaded* (a symbol the authoritative response does not cover, such as beyond a
+truncated membership), *Not assessed* (confirmed absence only) and the three thesis statuses *Intact*,
+*Under observation* and *At risk*. Each has its own glyph and an accessible name such as `Research for AAPL:
+Intact. Open details`, so colour is never the only cue, and the thesis colours belong to a different hue
+family than the Distance to Target colours. Statuses are looked up for the Watchlist the summaries were
+loaded for; another Watchlist is *Loading*, never the previous one's status.
+
+**Loading policy.** Summaries use the one batch endpoint and load when the active Watchlist's rows become
+available. A request is made only when the Watchlist changes or a stock is not yet covered (a removal needs
+none); filtering, sorting, allocation and Target Price saves cause no request. A failed membership is retried
+only by the user. Research failure never blocks Valuation.
+
+**Requests, versions and retries** ([ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md)).
+Summary and detail reads have independent sequence numbers (only the latest applies) and each request
+captures an *epoch*. The storage generation is compared for equality only: a response of another generation
+is discarded, every cached summary, detail and in-flight read is invalidated and everything is reloaded
+(bounded to three automatic reloads); a delayed pre-recovery response belongs to an older epoch and cannot
+switch the generation back. Within one generation a response replaces a symbol's confirmed state only if its
+symbol revision is not older, so a stale read cannot overwrite a newer confirmed save. A save is a server
+mutation and is never cancelled by closing the drawer, switching symbol or Watchlist: its result is merged
+into the originating symbol and draft, and a notice reports it when the drawer is gone. Each logical
+mutation has one frozen payload with its retry key and preconditions (`expectedGeneration`,
+`expectedSymbolRevision`, sent on every append and correction). An unknown outcome is retried with exactly
+that payload, or abandoned explicitly (the draft is read-only until then, with a warning that the attempt may
+have succeeded); a definitive rejection keeps the draft and the next attempt uses a new key; a conflict
+blocks saving until the user reloads and explicitly continues from the current data (no auto-rebase, no
+force-save). A correction whose target is no longer current becomes a visibly labelled new review on
+continuing. Only one save per symbol can be unresolved; saves for different symbols are not serialized.
+
+**Drawer.** One native modal `<dialog>` owned by the page: a right-hand panel from 768 px, full width
+below. Escape, backdrop and Cancel share one close policy (a dirty draft needs the discard confirmation; a
+draft with an unresolved save is kept for its symbol). The application closes the dialog only by unmounting
+it, so a native `close` while it is mounted is browser-initiated (Chrome stops honouring `preventDefault()`
+on `cancel` after repeated Escape without other input). That is never a discard: without a pending
+confirmation it goes through the same close policy; while the discard confirmation is open the dialog stays
+closed beneath it, and after *Keep editing* it is shown again as a modal with focus where it was. Focus moves to the heading on open and returns to the
+opening control, or to the same stock's control if a Table/Card switch replaced it. The dialog is named
+*Research · SYMBOL*. A compact header holds the symbol, the company name, the **one** status of the stock
+(glyph and words) and Close. Below it a read-only strip shows Price, Target Price and Distance, copied from the
+loaded row. The drawer shows loading, *Research unavailable* with Retry (never a blank editable form),
+confirmed *Not assessed* with *Add first review*, or the current review as plain text: a prominent **next
+review period** with its schedule (*Automatic schedule*, *Manual schedule* or *Not scheduled* with the missing
+input named; a fiscal period is never presented as a calendar due date), the last review, review type, the
+current review's reporting period, the effective frequency, the **latest reviewed earnings period** (the
+user-facing name of the earnings anchor, kept apart from the current review's own period) and the review count;
+then monitoring focus, comment (line breaks kept) and the source URL (a link only for http(s), with
+`rel="noopener noreferrer nofollow"`, never fetched). Actions are *Add review* and *Edit current review*;
+historical reviews are not editable. A compact *Current review* / *History (N)* navigation sits below the
+Valuation strip (see *Review history* below). A save is confirmed by a compact
+`role="status"` line (and by the notification region when the drawer was closed meanwhile), not a dismissible
+banner.
+
+**Form and preview.** The form has three sections. *Review details*: date and type, then period and fiscal
+year, then the thesis as three labelled radio options with the status glyphs (none preselected on a first
+review). *Review schedule*: frequency radios, the calculated **next review period** with its schedule, and the
+schedule source. *Research notes*: monitoring focus, comment and source link. The drawer's own width decides
+between one and two columns. Fiscal years are a bounded native `<select>` for both the reporting period and the
+manual next-review period: every year the shared domain accepts (1900–2100, `fiscalPeriod.ts`) stays reachable,
+with a window of nearby years first (`researchFiscalYears.ts`). A new review starts with the reporting year
+**preselected**: the current calendar year for a first review, the last reviewed fiscal year (the latest reviewed
+earnings period, else the current review's own reporting period, else the calendar year) for a later one; a
+correction keeps its stored year. The preselected year is part of the draft's starting values (an untouched form
+is not dirty), is never re-applied over the user's choice, and "Choose…" remains available. Because a year alone is
+not a period, an event-driven review whose period is left unchosen records no reporting period (the optional
+period stays unset); an earnings review still needs one. When the user switches the schedule source to
+*Set period manually* and no manual period is stored, the fiscal year of the automatically calculated next
+period is preselected if one can be calculated (the period itself stays the user's choice); a stored manual
+period is offered instead and an already chosen year is kept.
+
+Frequency and the manual next-review period keep three states (omitted, `null`, value) end to end, and the
+radio wording follows what is stored (`frequencyChoices`, `overrideChoices` in `researchDraft.ts`): on an append
+*Not set* / *Keep existing (Quarterly)* omit the field and *No scheduled review* sends `null`; *Use automatic
+schedule* / *Apply standard handling* omit the override, *Keep existing manual period* sends that period
+explicitly, *Reset to automatic schedule* sends `null` and *Set period manually* sends the chosen period; a
+correction always sends both explicitly and echoes the stored values. Reset and keep choices exist only where a
+manual period is stored. The thesis-based frequency suggestion is offered, never applied. A correction identical
+to the stored review (compared semantically) is not sent. The date defaults to the local calendar date; the
+browser's future-date check is advisory and the server's O10b rule (UTC today + 1 day) decides. An error is
+attached to the one control that is wrong (a bad fiscal year does not mark the period) and the first invalid
+control, or the first option of an invalid radio group, receives focus.
+
+The pre-save *Review outcome preview* runs the shared lifecycle over the detail's correction context through
+`researchPreview.ts` and is labelled non-authoritative. It appears only for a valid draft based on the displayed
+detail. The calculated next period is shown in the schedule section (with a warning, never a block, for an
+override at or before the automatic checkpoint); the preview lists the resulting thesis and, only where they
+change, the frequency, the latest reviewed earnings period and the manual period. Its explanations are derived
+from the compared results, so *Current thesis remains unchanged* appears only for a non-current backdated
+review and *Regular review schedule remains unchanged* only when an event-driven review actually leaves
+frequency, period and source as they were.
+
+**Presentation formats.** Review dates are date-only values formatted in the browser locale and in UTC
+(`13.12.2026` in de-DE, `12/13/2026` in en-US), so no timezone changes the calendar day; drafts, the API and
+storage keep `YYYY-MM-DD`. Fiscal periods read `FY2027`, `Q3 FY2026`, `H1 FY2026` with the reported label kept
+(`Q4` and `H2` are not shown as `FY`); a missing value is `—`. Both live in `researchPresentation.ts`.
+
+#### Review history
+
+**Navigation and loading.** The drawer holds two sections, *Current review* (the default of every opened
+drawer) and *History (N)*, an ARIA tab list of native buttons with manual activation (arrow keys, Home and End
+move focus, Enter or Space selects; only the selected tab is in the tab order). *N* is the authoritative review
+count of the loaded detail (`0` for a confirmed absence); the tabs appear once a detail exists. Nothing about
+history is requested by the summaries, by opening the drawer or by Current review. Selecting History for the first
+time requests the first page of `GET /api/research/{symbol}/reviews` (server default page size 20, maximum 25; no
+`limit` is sent). Further pages load only on an explicit *Load more*, with the server's opaque `nextCursor`
+forwarded unchanged (only URL-encoded). Completion is the absence of `nextCursor`, never the page length. Pages are
+appended in server order (the browser never reorders), a review identity already shown is skipped, and a request
+for the same cursor cannot be sent while one is in flight. A failed later page keeps the loaded entries and the
+cursor, and *Retry* sends the same cursor.
+
+**Ownership and session.** `ResearchWorkspace` owns the history (`history`, `historyView`, `selectPanel`,
+`loadMoreHistory`, `reloadHistory`); components fetch nothing. The history belongs to one **drawer instance**: it
+is reused while the drawer stays open (switching between the sections, resizing, Table/Card changes make no
+request) and discarded when the drawer closes or another symbol is opened, so reopening starts a fresh session and
+another symbol's reviews are never shown. This bounded, in-memory lifetime holds at most one symbol's reviews
+(the server caps a symbol at 200). History has its own request sequence beside the summary and detail ones, and
+each request also captures the epoch, so a late response of a closed drawer, an earlier symbol, a superseded
+request or an earlier storage generation is ignored; cancellation is not relied on. Reads from a history never
+touch Valuation state or the summaries.
+
+**Consistency.** Pagination is not a snapshot, and the UI makes no such claim. The loaded history remembers the
+generation and symbol revision of its first page and is marked **changed** (pagination stops, the loaded entries
+stay with a notice and *Reload history*) when the server reports `historyChanged`, when a later page describes
+another symbol revision (that page is discarded, never combined), when the cursor is refused (`INVALID_CURSOR`,
+never retried), when a successful append or correction of *this* symbol completes (including a backdated one and
+a replay), or when the displayed detail turns out to describe another revision than the pages. A history that is
+not on screen at that moment is simply dropped and loads afresh the next time. A cursor of another generation
+(`RESEARCH_CONFLICT`) or any response of another generation takes the existing recovery path: everything,
+including the history, is discarded and the data reloaded (a history on screen reloads from the first page), within
+the same bounded number of automatic reloads. *Reload history* loads the first page again and, after a change,
+refreshes the detail with it, because the current review is identified from the detail. Nothing re-requests
+automatically after a change, so there is no retry loop.
+
+**Entries.** Each review is a read-only record in a list, newest first: the date (the existing date-only
+formatter), the thesis status with its glyph, the review type, the reported period (existing fiscal-period
+formatter), monitoring focus, comment (line breaks kept), source address (a link only for http(s) with
+`rel="noopener noreferrer nofollow"`, never fetched, notes never interpreted as HTML), the review frequency
+(*Not set* when none was stored) and **Plan after this review**. The plan is the stored snapshot
+(`effectivePlannedPeriod`) shown as recorded: it is never recalculated, compared with today's schedule or turned
+into a calendar date, and a missing snapshot reads *Not scheduled* (with *No review frequency was set* when the
+review has no frequency). *Automatic* or *Manual* is stated only where the review itself proves it (a stored manual
+period equal to the snapshot is manual, a snapshot without a stored manual period is automatic); a manual period
+that differs from the snapshot (a backdated review keeps its own) is named as such and no source is claimed
+(`researchHistory.ts`). The contract does not distinguish an explicitly cleared frequency from one that was never
+set, so both read *Not set*. The current review carries a **Current** badge and `aria-current`, chosen by the
+detail's authoritative `currentReviewId`, only while the detail and the pages describe the same version and the
+history is not marked changed (otherwise no entry is marked).
+
+**States, drafts and accessibility.** The panel has distinct states: loading, confirmed empty history, *History
+unavailable* with Retry (never shown as empty), loaded, loading more, a failed page and changed. Errors use
+`role="alert"`, progress and the changed notice `role="status"`; after Load more, Retry or Reload focus moves to
+the first new entry, the retry control or the panel heading. Leaving the form for History follows the drawer's
+discard policy: a dirty draft needs the discard confirmation (declining stays), a clean one is dropped, and a draft
+with a save in flight is kept and its save carries on, never cancelled or misreported; a save that fails while
+History is showing is reported in the notification region because its form is not on screen. Add and Edit exist
+only in Current review mode, and historical reviews have no edit or delete action.
+
+#### Research Overview
+
+**Views.** A segmented **Valuation / Research** switch (native radio inputs in a labelled group, so the selected
+state, arrow-key navigation and the focus ring are native) sits directly below the Watchlist navigation.
+Valuation is the default on every page load. The selected view is page-level UI state: both views show the same
+active Watchlist, switching makes no request and mutates nothing, the selected view survives a Watchlist
+change, and only one view is mounted (Valuation's toolbar, stock management and allocation appear only in
+Valuation). Valuation filter, sort, allocation and drafts live in `WatchlistWorkspace` and survive a switch;
+Research filter and sort live in `ResearchWorkspace` and survive a switch within the same Watchlist. The
+drawer is page-owned and unaffected. A view switch is not a Watchlist transition.
+
+**Ownership and derivation.** `WatchlistWorkspace` stays independent of Research. The page hands the
+`ResearchWorkspace` the authoritative membership with company names (`ResearchOverviewSource`) and calls
+`overviewFor()`, which derives the rows, counts, filters and sort from that membership and the summaries
+already held (`indicatorFor` per stock): no request, no per-row detail or history read. Pure rules live in
+`researchOverview.ts` (classification, counts, filtering, sorting, cell wording, breakpoint), the
+state in per-instance rune fields of `ResearchWorkspace`.
+
+**Reset policy.** A successful change of the active Watchlist (the membership sync sees another Watchlist ID)
+resets the company filter, the status filter and the sort to their defaults (Name ascending) and keeps the
+selected view. Filters are scoped to the Watchlist they were set for, so another Watchlist is never rendered
+with the previous one's filter, even before the sync. A failed switch never reaches the sync and keeps
+everything. Valuation's reset rules are unchanged.
+
+**Dashboard and counting.** Four tiles in the order Intact, Under observation, At risk, Not assessed show the
+count, the existing glyph and the label. Counts always describe the complete membership, never the filtered
+rows. Each stock is counted once in exactly one of **seven** states: the four confirmed ones and three technical
+ones (*Loading research*, *Research unavailable*, *Research not loaded*, the last also for symbols beyond a
+truncated membership). Technical states are never Not assessed, so *confirmed + technical = membership*,
+including uncovered symbols. When any technical state exists a separate coverage line states the counts, says
+that the tiles include only confirmed statuses, and offers **Retry** after a failed summary load (the
+existing `retrySummaries`, no second fetch path); while no stock is confirmed the tiles show a dash, not `0`. An empty
+Watchlist has zero counts and makes no request. A tile is a toggle button (`aria-pressed`, a check mark and a
+thicker border as the non-colour cue); selecting the selected tile restores *All statuses*. Tiles and the
+status dropdown share one state; the dropdown also offers the technical states present, so those rows stay
+discoverable. A successful save updates status and counts through the existing revision-safe merge.
+
+**Filtering and sorting.** Company-name filtering reuses the Valuation semantics (case-insensitive substring on
+the name, 100-character bound) and combines with the status filter by AND; it is client-side only and never
+touches Valuation or allocation. *Clear filters* restores every row. The footer reads `Total: N stocks ·
+Filtered: M stocks` as in Valuation. Sorting works on semantic values, defaults to Name ascending, keeps ties in
+membership order in both directions and sorts missing values last in both directions. Fiscal periods compare by
+fiscal year, then the shared checkpoint, so Q2/H1 and Q4/H2/FY tie; the reported labels are displayed
+unchanged. Last review sorts by the canonical `YYYY-MM-DD`. Thesis status ascends At risk, Under observation,
+Intact, Not assessed, with the technical states after every confirmed state in both directions. Review
+frequency ascends by cadence: Quarterly, Semi-annually, Annually, an unset frequency last. A date or period is
+never turned into a due date, an overdue status or a cross-company urgency.
+
+**Presentation.** The summary DTO supplies every field: thesis status, last review date, latest reviewed
+earnings period (`lastReviewedEarningsPeriod`, not the current review's own period), review frequency, next
+review period and its automatic or manual source. Only confirmed absences are worded (*Not scheduled*,
+*Not set*); everything unknown is the dash placeholder with an explanatory tooltip. The Table has seven
+sortable columns and uses the existing `ResearchStatusIndicator` (glyph, text and the accessible drawer entry)
+for the status; Cards show symbol, name and status in the header, the next review period prominently and the
+other three fields in a compact grid, with a labelled sort selector and a direction button. Exactly one of
+Table and Cards is mounted. The Research table has its **own measured breakpoint, 1104 px**: the table's
+`min-width` is 67rem (explicit columns of 56rem plus an 11rem floor for Name) and the page reserves 2rem; from
+1104 px it fits with Name at 176 px. The column widths are sized from measured text widths of every value a
+column can show (status labels including *Research unavailable*, review dates in common locale formats,
+periods, frequencies, schedule labels) in the widest font the generic `system-ui … sans-serif` stack resolves
+to on the supported platforms: DejaVu Sans on Linux, which is noticeably wider than the macOS system font.
+Each value keeps at least 4 px of spare room there. The Table never relies on one platform's font metrics;
+only Name is ellipsised (full name as tooltip). The Valuation breakpoint (1120 px) and its column sizes are
+unchanged. Cards flow in one column and in two from 48rem; the tiles are four across, two from
+40rem and one below 18rem. Crossing a breakpoint makes no request and keeps the page-owned drawer and its
+draft; the drawer returns focus to the same stock's control if the original one was unmounted.
+
+---
+
+## 11. Representative runtime flows
+
+
+### 11.1 Loading the active Watchlist
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser (Workspace)
+    participant W as Worker route
+    participant Q as WatchlistQueryService
+    participant KV as Workers KV
+    participant Y as Yahoo Finance
+    participant F as Frankfurter
+    B->>W: GET /api/watchlists
+    W->>KV: get watchlists document
+    W-->>B: metadata (tabs render)
+    B->>W: GET /api/watchlists/{activeId}
+    W->>Q: getWatchlist(userId, id)
+    par
+        Q->>KV: get watchlists document
+    and
+        Q->>KV: get target-prices document
+    end
+    Q->>Y: quote(batch 1) alone, then batches 2..n (≤ 2 in flight, 10 s deadline)
+    Q->>F: latest rates for non-USD currencies (one call)
+    Q->>Q: distance, dividend yield, market cap (pure functions)
+    Q-->>W: WatchlistView (+ warnings)
+    W-->>B: composed Watchlist
+```
+
+### 11.2 Adding a stock
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant W as Worker route
+    participant A as AddStockToWatchlistService
+    participant KV as Workers KV
+    participant Y as Yahoo Finance
+    B->>B: parseStockSymbol (early feedback only)
+    B->>W: POST /api/watchlists/{id}/stocks {symbol}
+    W->>W: authenticate, bounded body read, ID length check
+    W->>A: add(userId, id, symbol)
+    A->>A: normalize + grammar (400 INVALID_STOCK_SYMBOL)
+    A->>KV: get watchlists document
+    A->>A: exists? capacity? duplicate? (404 / 409)
+    A->>Y: resolveSymbol(normalized)
+    alt not an equity or unknown
+        A-->>W: 422 UNKNOWN_STOCK_SYMBOL
+    else equity confirmed
+        A->>KV: get watchlists document again (latest available)
+        A->>A: same ID: exists? capacity? duplicate? (404 / 409, no write)
+        A->>KV: put updated document
+        W->>W: compose updated Watchlist (as in 11.1)
+        W-->>B: composed Watchlist
+    end
+```
+
+### 11.3 Saving a Target Price
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as TargetPriceCell / Workspace
+    participant W as Worker route
+    participant T as TargetPriceService
+    participant KV as Workers KV
+    participant Y as Yahoo Finance
+    B->>W: PUT /api/target-prices/{symbol} {targetPrice}
+    W->>T: setTargetPrice (normalize symbol, validate bound)
+    T->>KV: get target-prices document
+    T->>T: new entry at the 5,000 limit? (409, no write, no quote)
+    T->>KV: put updated document
+    W->>Y: getQuote(symbol)
+    alt quote available
+        W-->>B: {symbol, targetPrice, distanceToTarget, warnings: []}
+    else provider failed or no quote
+        W-->>B: {symbol, targetPrice, warnings: [MARKET_DATA_UNAVAILABLE]}
+    end
+    B->>B: merge this row only, invalidate allocation
+```
+
+Clearing (`DELETE /api/target-prices/{symbol}`) follows the same path up to the write: the
+service validates the symbol, reads the document, writes it without the entry (no write if absent)
+and returns `{symbol, warnings: []}`, with no quote lookup and no capacity check. The client makes
+that row's Target Price and distance unavailable and invalidates the allocation.
+
+### 11.4 Calculating an allocation
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant W as Worker route
+    participant I as InvestmentAllocationService
+    participant Q as WatchlistQueryService
+    B->>W: POST /api/watchlists/{id}/investment-allocation {totalSavings}
+    W->>W: validate totalSavings before building services (400)
+    W->>I: calculateAllocation(userId, id, totalSavings)
+    I->>Q: getWatchlist (composition as in 11.1)
+    I->>I: refuse if market data is incomplete (503)
+    I->>I: factors → floor allocation → invested (pure)
+    I-->>W: {totalSavings, invested, allocations[]}
+    W-->>B: result (not persisted)
+    B->>B: map results by symbol, never by row position
+```
+
+### 11.5 Research status and saving a review
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as Page
+    participant R as ResearchWorkspace
+    participant W as Worker route
+    P->>R: syncMembership(active Watchlist id + stock symbols)
+    R->>W: GET /api/watchlists/{id}/research-summaries (one batch)
+    W-->>R: version + entries (ASSESSED / NOT_ASSESSED / UNAVAILABLE)
+    R->>R: merge by symbol revision; indicators read the coverage
+    P->>R: openDrawer(symbol)
+    R->>W: GET /api/research/{symbol}
+    W-->>R: detail (assessed or confirmed absence) + version
+    P->>R: selectPanel('history'), first time only
+    R->>W: GET /api/research/{symbol}/reviews (then ?cursor=… on Load more)
+    W-->>R: page + version + historyChanged, nextCursor only while more follow
+    P->>R: saveDraft (validated; frozen payload, new retry key)
+    R->>W: POST or PUT with expectedGeneration + expectedSymbolRevision
+    alt committed, or a recognized replay
+        W-->>R: review + authoritative detail
+        R->>R: merge into the symbol, update the indicator, show the result
+    else outcome unknown
+        R->>R: keep the draft read-only; retry the same payload or abandon
+    else rejected or conflict
+        R->>R: keep the draft; field errors, or reload then continue
+    end
+```
+
+---
+
+## 12. Security and resource boundaries
+
+
+### 12.1 Security rules
+
+1. Cloudflare Access authenticates, and the Worker re-verifies the Access JWT. There are no
+   application passwords.
+2. User identity is derived only on the server. A client-supplied user ID is never accepted.
+3. Every persisted value is scoped by the verified user ID through the repositories.
+4. KV, provider adapters and secrets are reachable only from server code.
+5. Access configuration (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`) is held only in Worker Secrets.
+   `wrangler.jsonc` declares their names, never their values.
+6. All mutation input is validated on the server. Browser constraints are UX only. Not every
+   input has a length bound yet ([§12.4](#124-known-security-gaps)).
+7. Clients see stable error codes and generic messages, never provider, infrastructure or
+   stack details.
+8. Application diagnostics use an allowlist of fields that excludes authentication
+   material, user identity, complete Watchlists, Target Prices, savings amounts and raw
+   provider responses, but includes stock symbols ([§13.2](#132-diagnostics)).
+9. The Research storage Worker has no public surface by configuration, exposes no administrative or
+   recovery method, and is reached only through a typed binding with an object identity derived from
+   the verified user ID ([§8.3](#83-research-storage-and-api-implemented-not-deployed)). Recovery is
+   driven only by the storage Worker's own Secrets, which the application Worker can neither read nor
+   change. Error text from storage never reaches a client.
+10. The API is default-deny: authentication is enforced once, centrally, for `/api` and every path
+    below it, independent of whether a handler remembers its own check
+    ([§12.3](#123-authentication-boundary-and-http-response-policy)).
+
+### 12.2 Input and resource boundaries
+
+Bounds are enforced on the server and fall into five kinds. They are not all applied at the
+same point: field and transport bounds run before any repository or provider work, while
+capacity and duplicate checks need the authoritative stored document and therefore run after
+it has been read (but before any provider call or write).
+
+| Kind | Input | Bound | Enforced |
 | --- | --- | --- | --- |
-| `market_data_incomplete` | `WatchlistQueryService` | warn | The provider returned no quote for a symbol (`reason: provider_quote_missing`), or a quote missing `price`/`marketCap`/`currency` (`reason: provider_field_missing`, `missingFields: [...]`). |
-| `market_cap_conversion_unavailable` | `WatchlistQueryService` | warn | A present market cap could not be converted to USD: no FX rate for the currency (`reason: fx_rate_missing`) or an invalid rate (`reason: invalid_exchange_rate`). Never emitted for a currency that needs no conversion (USD). |
-| `market_data_composition_anomaly` | `WatchlistQueryService` | error | Market cap, currency, and FX rate were all present in some form, yet the defensive numeric check in `calculateMarketCapInBillionsUsd` still rejected the result (`reason: invalid_numeric_result`) — distinct from routine upstream-missing-data warnings. |
-| `market_data_provider_failure` | `YahooFinanceAdapter` | error | The Yahoo client itself threw (network/outage/unexpected response) for `getQuote`/`getQuotes`/`resolveSymbol`. The existing `MarketDataProviderError`/`MARKET_DATA_UNAVAILABLE` public behavior (§16, §24.3) is unchanged — this only adds a diagnostic alongside the existing throw. |
-| `fx_provider_failure` | `FrankfurterAdapter` | error | The Frankfurter adapter itself failed technically (network failure, non-OK status, invalid/unexpected response shape) — distinct from a normal per-currency missing rate, which surfaces as `missing` on an otherwise-successful `getRatesToUsd` result, not a throw. The existing `ExchangeRateProviderError`/`fx-provider-unavailable` warning behavior (§17.3) is unchanged. |
+| Transport | JSON request body of `POST /api/watchlists`, `PUT /api/watchlists/active`, `POST …/stocks`, `PUT /api/target-prices/{symbol}`, `POST …/investment-allocation` | ≤ 4,096 bytes (`MAX_JSON_REQUEST_BODY_BYTES`) | After authentication, before parsing |
+| Transport | JSON request body of `POST /api/research/{symbol}/reviews` and `PUT …/reviews/{reviewId}` only | ≤ 8,192 bytes (`MAX_RESEARCH_REQUEST_BODY_BYTES`); the largest legal canonical body measures 6,288 bytes | After authentication, before parsing |
+| Field | Research review fields, retry key, version preconditions, review date | Shared validators (text 250 / 1,000 / 2,048 after normalization, no malformed Unicode or control characters, O16 URL rules); retry key 1–64 of `[A-Za-z0-9_-]`; safe-integer revisions; review date not after UTC today + 1 day (O10b) | Before services are built (the date check in the service, before storage) |
+| Field | Research history query | `limit` 1–25 plain digits, `cursor` 1–256 characters, no repeated or unsupported parameter | Before services are built |
+| Field | Watchlist name | 1–50 UTF-16 code units after trimming | Before repository access |
+| Field | Stock symbol for **addition** and the **Target Price** path | ≤ 20 characters after normalization, canonical grammar | Before repository access |
+| Field | Stock symbol for **removal** (path) | Well-formed Unicode; ≤ 1,024 UTF-8 bytes decoded, non-empty and ≤ 256 UTF-8 bytes after trimming; exact match against stored symbols, no canonical grammar ([§5.3](#53-equity-symbol-admission)) | Before services are built (match after read) |
+| Field | Target Price | finite, `> 0`, `≤ 1,000,000`, no decimal-place limit | Before repository access |
+| Field | Total Savings | safe integer, `0..10,000,000` | Before services are built |
+| Field | Watchlist ID (path or body) | ≤ 64 characters (`400 INVALID_REQUEST`); otherwise unknown IDs return `404` | Before repository access |
+| Identity | Authenticated user ID (`sub`) | Not blank, well-formed Unicode, ≤ 493 UTF-8 bytes ([§7.2](#72-authentication-and-user-identity)) | Authentication, request guard and key construction |
+| Resource | Stocks per Watchlist | ≤ 1,000 | After reading the stored document, before the provider call |
+| Resource | Watchlists per user | ≤ 50 (`MAX_WATCHLISTS_PER_USER`); only creation is rejected; best-effort, not atomic ([§8.2](#82-consistency-and-concurrency)) | After name validation and reading the stored document, before any write |
+| Resource | Retained Target Price entries per user | ≤ 5,000 (`MAX_TARGET_PRICES_PER_USER`); only a new entry is rejected, updates and clears stay possible; best-effort, not atomic | After field validation and reading the stored document, before any write or quote lookup |
+| Resource (Research storage) | Reviews per symbol; researched symbols per user; physical size | ≤ 200; ≤ 1,000; ≤ 500,000,000 bytes after a growing mutation (neutral and reducing corrections exempt) | Inside the mutation transaction ([§8.3](#83-research-storage-and-api-implemented-not-deployed)) |
+| Field (Research storage) | Retry key; history page; history cursor; summary batch | 1–64 characters of `[A-Za-z0-9_-]`; 20 default, 25 maximum; ≤ 256 characters; ≤ 1,000 symbols | Before any storage work |
+| Client-only UX | Company-name filter | ≤ 100 characters; never sent to the server | Browser only; not a security control |
 
-`market_data_incomplete`/`market_cap_conversion_unavailable` are
-composition-level diagnostics and deliberately omit a `provider` field —
-`WatchlistQueryService` depends only on the provider-neutral
-`MarketDataProvider`/`ExchangeRateProvider` interfaces (§28) and must not
-encode which concrete adapter is wired, to avoid leaking Yahoo/Frankfurter-
-specific knowledge into composition logic. `provider` (`yahoo-finance`/
-`frankfurter`) appears only on the two adapter-level failure events, where
-the adapter legitimately knows its own identity.
+Requests without a body (`GET`, `DELETE /api/watchlists/{id}`,
+`DELETE …/stocks/{symbol}`, `DELETE /api/target-prices/{symbol}`) do not read a request body at all; the 4 KiB limit does not apply
+to them. Path parameters are bounded as listed above, and otherwise only by the platform's
+URL limits.
 
-`market_data_incomplete`'s `missingFields`/`provider_quote_missing`
-distinction and `market_cap_conversion_unavailable` are mutually exclusive
-per stock for the same underlying cause: a missing market cap or missing
-currency is reported once via `market_data_incomplete`, not duplicated as an
-FX diagnostic.
+**Bounded body reading** (`readBoundedRequestBytes`) runs after authentication, so an
+unauthenticated oversized request still receives `401`:
 
-### 33.4 Sensitive-Data Rule
+- A `Content-Length` above the limit is rejected immediately.
+- Otherwise the body stream is read chunk by chunk, counting bytes, and is cancelled as soon
+  as the limit is exceeded. `Content-Length` is only a fast path; the streamed count is
+  authoritative.
+- Only an accepted body is decoded and passed to `JSON.parse`.
 
-Diagnostic context is intentionally small and bounded, and must never
-contain:
+The 4 KiB limit was chosen from measured maximum legitimate payloads (a few hundred bytes), not
+from Cloudflare's much larger platform limit; the Research limit is the same reader with an explicit 8 KiB
+parameter. See
+[ADR-008](docs/decisions/ADR-008-server-side-resource-boundaries.md) and the
+[input-boundary audit](docs/security/input-boundary-audit.md).
 
-* `Cf-Access-Jwt-Assertion`, `CF_Authorization`, `Authorization`, or any
-  other authentication/cookie material;
-* user email or user ID;
-* a complete Watchlist, Target Price, or Savings Amount;
-* a complete raw provider response (Yahoo or Frankfurter).
+### 12.3 Authentication boundary and HTTP response policy
 
-Provider-failure context uses `describeProviderError()`
-(`DiagnosticLogger.ts`), which extracts only a short `errorCategory` (the
-error's `name`/constructor) and an `errorMessage` bounded to 200 characters —
-never the full error object, cause chain, or stack trace, and never an
-unbounded upstream error body. Stock symbols passed into diagnostic context
-are already bounded (§29.2, `MAX_STOCK_SYMBOL_LENGTH`).
+**Default-deny API.** The `handle` hook in `src/hooks.server.ts` verifies the Access JWT once per
+request and stores the result in `event.locals.user`. A request is an API request when its raw path,
+its percent-decoded path (the one SvelteKit routes on, so `/%61pi/…` counts) or its matched route ID
+is `/api` or starts with `/api/`; `/api-example` is not one. For an API request without an identity
+that passes `requireUserId`, the hook returns the standard `401 UNAUTHENTICATED` itself and never calls
+`resolve`, so no route, method dispatch, handler, service, KV, Durable Object or provider is reached.
+This covers paths that match no route and every future `+server.ts` under `src/routes/api`, whether
+or not it calls `requireUserId`. Handlers keep their own `requireUserId` call as defense in depth; it
+reads `locals` only, so there is no second verification. Page requests are authenticated the same way
+but are not denied; the page `/` renders no user data. There is no public API exception.
 
-### 33.5 Operations
+**Status precedence.** For `/api` requests: SvelteKit's CSRF origin check (`403`, cross-origin form-like
+`POST`, `PUT`, `PATCH` and `DELETE`, including body-less ones without a matching `Origin`) and its
+trailing-slash redirect (`308`, for example `/api/watchlists/` to `/api/watchlists`) run before the hook
+and still come first. Then the unauthenticated `401`. Only an authenticated request sees the
+framework's `404` (unknown path, rendered as the HTML error page) and `405` (unknown method, also for
+`OPTIONS`), and the handlers' own validation (`400`, `413`) and later results. No CORS headers are sent
+on any response, and no trusted origins are configured.
 
-See `README.md`'s "Production Diagnostics" section for the exact Cloudflare
-Dashboard / `wrangler tail` workflow used to inspect these events after a
-production deployment.
+**Response headers.** The hook adds, on every response the SvelteKit server produces (documents,
+API, framework error pages):
+
+| Header | Value | Applies to |
+| --- | --- | --- |
+| `X-Content-Type-Options` | `nosniff` | all |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | all |
+| `X-Frame-Options` | `DENY` (legacy counterpart of `frame-ancestors`) | all |
+| `Cache-Control` | `no-store`, replacing any value a handler set | `/api`, success and error alike, including the hook's own `401`; every HTML document outside `/api` (pages and framework HTML error pages, `GET` and `HEAD`) |
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` | `/api` |
+
+The policy lives in `src/lib/server/api/responseSecurity.ts`. Status codes, bodies and unrelated
+headers are unchanged. The hook only sets headers; it never reads or rebuilds a body (a response
+with immutable headers is copied around its unread body stream).
+
+**Cache policy by response category.**
+
+| Category | `Cache-Control` | Set by |
+| --- | --- | --- |
+| Server-rendered HTML documents and framework HTML error pages | `no-store` | the hook |
+| API responses, success and error | `no-store` | the hook |
+| Versioned static assets, `/_app/immutable/*` | `public, immutable, max-age=31536000` | adapter `_headers`, asset router |
+| Other `/_app/*` files (such as `version.json`) | `no-cache` | adapter `_headers`, asset router |
+| Files from `static/` (such as `robots.txt`) | `public, max-age=0, must-revalidate` (the asset router's default) | asset router |
+| Other responses through the hook (non-HTML outside `/api`, redirects, bodiless responses) | unchanged; nothing added | — |
+
+A document is recognised by its response's media type, `text/html` with any parameters such as
+`charset` ignored, not by the requested URL. Redirects carry no `Content-Type` and so get no cache
+policy. An `/api` request keeps the API policy whatever its response type (an authenticated
+framework `404` under `/api` is an HTML page with the API headers). The document holds no user data:
+the page `/` renders a loading shell, and all user data comes from `/api`. Still, every document
+carries a per-response CSP nonce and names the current deployment's hashed assets, so no stored copy
+is valid for reuse, and `no-store` keeps a stale shell from referencing an earlier deployment's
+assets. Because of `no-store`, browsers may keep the page out of the back-forward cache; Back and
+Forward then load it afresh, as a reload would.
+
+**Document Content-Security-Policy.** Enforced through SvelteKit's native `csp` option (`mode: 'auto'`,
+`src/lib/server/api/contentSecurityPolicy.ts`): `default-src`, `script-src`, `style-src`, `font-src`
+and `connect-src` `'self'`; `img-src 'self' data:` (Vite inlines the favicon as a `data:` URL);
+`object-src 'none'`; `base-uri` and `form-action` `'self'`; `frame-ancestors 'none'`. SvelteKit adds a
+fresh nonce per response to the inline scripts it generates. The only inline style attribute is the one
+of SvelteKit's own route announcer, admitted by its exact hash
+(`style-src-attr 'unsafe-hashes' 'sha256-…'`); a unit test compares that hash with the installed
+SvelteKit, so an upgrade that changes the attribute fails the tests. The production policy contains no
+`'unsafe-inline'`, `'unsafe-eval'` or wildcard. Under `vite dev` only, SvelteKit adds `'unsafe-inline'`
+to the style directives for Vite's injected styles. The wrapper element in `src/app.html` uses a class
+rather than an inline style for the same reason.
+
+**Outside the application's control.** Static assets are served by the Workers asset router without
+reaching SvelteKit: `/_app/immutable/*` keeps `Cache-Control: public, immutable, max-age=31536000` and
+`/_app/*` `no-cache` from the adapter-generated `_headers`, and assets receive none of the headers above.
+The CSRF `403`, the trailing-slash `308`, SvelteKit's internal `/_app` `404`, and any response Cloudflare
+generates itself (Access login and denial pages, edge errors) do not pass through the hook either. The
+same applies to SvelteKit's last-resort error page: if the hook itself or SvelteKit's routing setup
+throws, SvelteKit renders that page outside the hook, so it carries none of these headers. Rendering
+errors inside `resolve` produce error pages that do pass through the hook.
+**HSTS** is not set by the application: it is an edge or browser property. Production is served from the
+`workers.dev` hostname ([deployment](docs/operations/deployment.md)), and the `.dev` top-level domain is
+on the browsers' HSTS preload list. No `Permissions-Policy` is sent, because the application uses no
+browser feature it would govern.
+
+### 12.4 Known security gaps
+
+- **Aggregate per-user limits are not atomic.** The Watchlist and Target Price limits rely on a KV
+  read-check-write without compare-and-swap. Concurrent or stale requests from the same user can be
+  admitted or rejected on outdated state and can lose each other's updates
+  ([§8.2](#82-consistency-and-concurrency)); they are admission checks, not strict quotas.
+- **Diagnostics contain stock symbols** ([§13.2](#132-diagnostics)). Together with other
+  context, such as request metadata recorded by the platform, symbols can indicate a user's
+  investment interests.
 
 ---
 
-## 34. Architecture Summary
+## 13. Error handling and observability
 
-The target architecture is deliberately small:
+### 13.1 Failure handling
 
-```text
-Cloudflare Access
-       |
-       v
-SvelteKit
-  |
-  +-- Svelte UI
-  |
-  +-- Server Routes
-       |
-       +-- Domain/Application Logic
-       |
-       +-- Cloudflare KV
-       |
-       +-- Yahoo Finance
-       |
-       +-- Frankfurter
+| Failure | User-visible behaviour |
+| --- | --- |
+| No Watchlists | Explanatory empty state; no delete control. |
+| Empty Watchlist | Empty-state message instead of a header-only table; the add-stock form stays available. |
+| Filter matches nothing | A distinct "No stocks match the current filter." message, styled differently from "empty". |
+| Missing individual market values | `—` placeholders; the row and other rows stay usable. |
+| FX outage | Non-USD market caps show `—`, plus a non-blocking warning (`role="status"`). |
+| Yahoo outage | An understandable error (`role="alert"`); previous content is kept where possible. |
+| Mutation failure | The previous state is kept, the input is kept for correction, and an inline error appears. |
+| Corrupt stored document | `500 PERSISTENCE_ERROR`; the document is not repaired automatically. |
+
+### 13.2 Diagnostics
+
+The application logs **anomalies only**, never successful operations, through a small
+`DiagnosticLogger` interface (`warn` and `error` with structured context). The production
+implementation writes structured objects with `console.warn`/`console.error`. Cloudflare
+captures these in **Workers Logs** (`observability.enabled: true`, no sampling). No external
+logging service is used.
+
+| Event | Source | Level | Meaning |
+| --- | --- | --- | --- |
+| `market_data_incomplete` | `WatchlistQueryService` | warn | No quote (`provider_quote_missing`), its batch request failed (`provider_request_failed`), or a quote missing `price`/`marketCap`/`currency` (`provider_field_missing`, `missingFields`) |
+| `market_cap_conversion_unavailable` | `WatchlistQueryService` | warn | No rate (`fx_rate_missing`) or an invalid rate (`invalid_exchange_rate`) for a present market cap |
+| `market_data_composition_anomaly` | `WatchlistQueryService` | error | All inputs present, but the result was still non-finite |
+| `market_data_provider_failure` | `YahooFinanceAdapter` | error | The Yahoo client threw or timed out (`errorCategory: TimeoutError`); operation, error category, bounded message, and for `getQuotes` the request's `symbolCount` |
+| `market_data_request_skipped` | `YahooFinanceAdapter` | warn | Symbols not requested: `symbol_exceeds_url_budget`, `request_budget_exhausted` or `deadline_exceeded`, with `symbolCount` only |
+| `fx_provider_failure` | `FrankfurterAdapter` | error | The Frankfurter request or response failed technically |
+| `research_persistence_failure` | `DurableObjectResearchRepository` | error | A Research storage call threw; context is only the operation name and a fixed reason |
+| `research_application_anomaly` | `ResearchQueryService`, `ResearchMutationService` | warn / error | A closed `reason` (`store_rejected_input`, `revision_exhausted`, `unexpected_store_outcome`, `invalid_server_clock`, `membership_truncated`, `invalid_stored_symbol`) and the operation name only; never review text, user, key, cursor or exception text |
+
+**Fields actually logged** (allowlist by construction): stock `symbol`, `reason`,
+`missingFields`, currency codes (`fromCurrency`, `toCurrency`), and for provider failures
+`provider`, `operation`, the requested `symbol` or `currencies`, an `errorCategory` and an
+`errorMessage` truncated to 200 characters; batch events carry a `symbolCount` instead of symbols. Composition events carry no `provider` field,
+because composition must not know which adapter is wired. The storage Worker itself logs
+`research_store_failure` with only the operation name and a closed `errorCategory`
+(`unsupported_schema`, `corrupt_data`, `unexpected`, or a closed recovery gate: `not_started`,
+`configuration_invalid`, `epoch_reverted`, `recovery_closed`, `global_hold`), and
+`research_store_recovery` (warn) with a closed `outcome`, the plan label, phase, bookmarks, epoch and
+aggregate counts, never the target identity or an object ID; error messages and names are never logged because
+storage errors can embed SQL text or review content. The logger never receives the full
+error object or stack, JWT or cookie material, user ID or email, Watchlist IDs or names,
+Target Prices, prices, savings amounts or raw provider responses.
+
+Limitations:
+
+- A truncated provider error message is upstream text; its content is not controlled by the
+  application beyond the length bound.
+- Stock symbols are logged. In combination with other context (for example timing, or request
+  metadata such as URLs that Cloudflare records at the platform level, outside this
+  allowlist), they can indicate the investment interests of a user. Platform invocation logs are
+  outside the allowlist: Cloudflare documents that they record the request URL and path, request
+  headers (with heuristic redaction of authentication, token and cookie headers) and client IP
+  addresses, but no bodies; this was not inspected on the account
+  ([diagnostics](docs/operations/diagnostics.md#what-the-platform-logs-by-itself)).
+- Retention and access to Workers Logs are governed by the Cloudflare account and plan.
+
+Operational procedures (dashboard, `wrangler tail`, tracing a reported symbol) are in
+[docs/operations/diagnostics.md](docs/operations/diagnostics.md). See
+[ADR-009](docs/decisions/ADR-009-anomaly-only-diagnostics.md).
+
+---
+
+## 14. Runtime and deployment topology
+
+```mermaid
+flowchart LR
+    dev["Developer machine<br/>npm run deploy"] -->|"wrangler deploy"| worker
+    subgraph cloudflare["Cloudflare (Workers Free plan)"]
+        access["Access application<br/>allowlist + One-Time PIN"]
+        worker["Worker 'watchlist'<br/>SvelteKit build + static assets"]
+        secrets[["Secrets:<br/>ACCESS_TEAM_DOMAIN, ACCESS_AUD"]]
+        kv[("KV namespace<br/>binding WATCHLIST_KV")]
+        logs["Workers Logs"]
+    end
+    access --> worker
+    secrets -.-> worker
+    worker --> kv
+    worker -.-> logs
 ```
 
-The core architectural principles are:
+| Aspect | Configuration (`wrangler.jsonc`) |
+| --- | --- |
+| Worker name | `watchlist`, entry `.svelte-kit/cloudflare/_worker.js` (generated by the build) |
+| Compatibility | `compatibility_date: 2026-09-03`, flag `nodejs_als` |
+| Assets | binding `ASSETS`, directory `.svelte-kit/cloudflare` |
+| Public surface | `workers_dev: true` (protected by Access), `preview_urls: false` |
+| Data | KV binding `WATCHLIST_KV` |
+| Secrets | `secrets.required: ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD"]` (names only) |
+| Observability | `observability.enabled: true` |
+| Research binding | Durable Object binding `RESEARCH_STORE` with `script_name: watchlist-research-store`; no migration in this Worker |
+| Research variable | `RESEARCH_STORE_JURISDICTION = "eu"` (committed, non-secret) |
 
-> **Thin client, server-owned business logic.**
+The private storage Worker `watchlist-research-store` (`src/research-store/wrangler.jsonc`) owns the
+Durable Object class and its `new_sqlite_classes` migration `v1`, with `workers_dev: false`,
+`preview_urls: false`, no routes, `triggers.crons: []`, the required recovery Secrets
+`RESEARCH_STORE_RECOVERY_EPOCH` and `RESEARCH_STORE_HOLD` (names only; [§8.3](#83-research-storage-and-api-implemented-not-deployed))
+and observability enabled. It is **not deployed**. Wrangler generates `Env` types from the first
+configuration's Secrets only, so the store reads its recovery values through its own validated
+`RecoveryEnvironment`.
 
-> **User identity comes from Cloudflare Access, never from client input.**
+`worker-configuration.d.ts` is generated by `wrangler types` (`npm run gen`). The `check` and
+`build` scripts verify it with `wrangler types --check`. A generated `string` type for a
+Secret only declares it; whether it is actually configured is checked at runtime, which is
+why the code still fails closed.
 
-> **Target prices belong to User + Symbol, not to Watchlists.**
+**Environments.** `npm run dev` supervises the storage Worker and Vite with the synthetic user and
+Miniflare-backed local KV under `.wrangler/` (Research state under `.wrangler/research-store-state`);
+`npm run dev:valuation` runs Vite alone. `npm run preview` supervises the storage Worker and the built
+Worker under local `workerd` with the production authentication path; without an Access token every API
+request is correctly unauthenticated ([§7.2](#72-authentication-and-user-identity)).
+`npm run preview:valuation` runs the built Worker alone. **Production today is a single Worker.** The
+Research design adds a second Worker, but that is not deployed. Deployment is a manual, human-controlled
+`npm run deploy`, which is prepared as an ordered, fail-fast sequence (build, storage Worker, then
+application); that sequence was tested with mocks only and has never been run remotely. GitHub Actions
+CI verifies pull requests and pushes ([§15.1](#151-testability)) but never deploys: there is no
+deployment pipeline and no separate staging environment.
 
-> **Watchlist membership and target-price persistence are independent.**
+**Application version.** The page footer shows the root `package.json` version as `v<version>`
+(`v4.0.0-rc.1` keeps its suffix). `vite.config.ts` reads only that one field and Vite's `define` replaces
+the constant `__APP_VERSION__` with a string literal in the client and the Worker bundle, in `vite dev`,
+`vite build` and the Vitest projects; `src/lib/client/appVersion.ts` is its only consumer. There is no
+second version constant, no environment variable, no endpoint and no request, so the displayed value
+always belongs to the running build and CSP and the document cache policy are unchanged
+([§12.3](#123-authentication-boundary-and-http-response-policy)). It identifies the **package version, not
+a unique build**: two builds with the same `package.json` version show the same text, and the value says
+nothing about the Git revision, build time or environment.
 
-> **External APIs are isolated behind application-owned provider boundaries.**
+This document describes the repository. Which commit is deployed in production is decided
+and recorded by the Product Owner, not here. Procedures are in
+[docs/operations/deployment.md](docs/operations/deployment.md).
 
-> **Business calculations are pure and unit-testable wherever possible.**
+---
 
-> **Infrastructure remains intentionally small and should operate within free usage tiers.**
+## 15. Quality attributes, trade-offs and known limitations
+
+### 15.1 Testability
+
+- **Unit and application tests (Vitest):** pure formulas with edge-case tables; services
+  against fake repositories and providers; adapters against fake clients and `fetch`;
+  authentication against locally generated keys; the hook's default-deny boundary and response
+  headers, with the real route modules discovered from the file system; bounded body reading; error
+  mapping; route wiring; client helpers; and `WatchlistWorkspace` and `ResearchWorkspace` against fake APIs, with
+  deferred promises for the race and retry scenarios. No test needs the
+  network, Cloudflare, KV, Yahoo or Frankfurter: the unit-test project runs without the Cloudflare
+  adapter and resolves `cloudflare:workers` to a test double whose `withEnv` scopes fake bindings
+  to one handler call.
+- **Research storage integration tests (Vitest on real `workerd` and SQLite, `tests/integration/`,
+  `tests/integration-cross/`):** run with `npm run test:integration`. They cover schema and
+  migrations, the shared lifecycle through persistence, revisions and real concurrency, retries,
+  capacity, the storage budget, rollback, pagination, isolation, a recovery simulation, the adapter,
+  typed cross-Worker RPC and measured SQL costs, with negative controls. They need no network or
+  Cloudflare account.
+- **Browser tests (Playwright, `tests/e2e/`):** organized by user concern. Desktop
+  (1280 × 900) and mobile (375 × 812) projects run against `npm run dev:valuation`, which Playwright
+  starts with HMR disabled so that no file-system event during a run can reload a page under test
+  ([E2E reliability investigation](docs/development/e2e-reliability-investigation.md)), with every `/api/*`
+  call intercepted in the browser, Research endpoints included (an automatic default fixture in
+  `tests/e2e/support/test.ts` mocks them for the Valuation specs; a second automatic fixture fails any
+  test in which the application opens a native browser dialog). `accessibility.spec.ts` adds axe checks
+  (`@axe-core/playwright`, development-only) for the document title, the main landmark, the tablist's
+  owned children and the confirmation dialogs, next to role and structure assertions;
+  `destructive-confirmation.spec.ts` drives the confirmation dialogs with real keyboard and mouse
+  input. Workers are pinned to 4, following
+  evidence of flaky failures at higher parallelism. The dev server relaxes the style directives of the
+  document CSP, so these tests see the development policy; the production policy is covered by unit
+  tests of the policy and by manual runs against the built Worker, not by CI
+  ([§12.3](#123-authentication-boundary-and-http-response-policy)).
+- **Continuous integration (GitHub Actions, `.github/workflows/ci.yml`):** every pull request into,
+  and push to, `develop` and `main` runs isolated jobs (*Static Analysis*, *Unit Tests* with unit
+  coverage, *Storage Integration*, *Browser Tests*, *Build Verification*, *Dependency Audit*, and
+  *Dependency Review* for pull requests) on standard Ubuntu runners with Node.js 24. An aggregate
+  *CI Gate* job succeeds only when every applicable job succeeds. Under CI a browser test that
+  passes only on a retry fails the run. CI is verification only: read-only token, no secrets, no
+  Cloudflare credentials or remote resources, no deployment. It is operational (commissioned with
+  TASK-063). Native GitHub security features (Dependabot, secret scanning, push protection, CodeQL
+  default setup) are repository settings that run outside this workflow
+  ([development guide](docs/development/development-guide.md#quality-and-security-gates)).
+- **Branch protection:** an active GitHub ruleset without bypass actors protects `develop` and
+  `main`. Changes reach them only through a pull request, which needs a successful `CI Gate` check
+  and CodeQL code-scanning results
+  ([development guide](docs/development/development-guide.md#branch-protection)).
+- **Coverage:** unit coverage is measured for the Vitest unit and application suite only; the
+  workerd integration and browser suites are not part of it. There is no coverage threshold.
+- **Verification responsibilities:** the implementation agent runs targeted local tests plus
+  `check`, `lint` and `build`. CI runs the complete regression suite on every pull request into,
+  and push to, `develop` and `main`. All CI jobs must pass before the Product Owner merges; the
+  branch ruleset enforces this through the required `CI Gate` check. Rules:
+  [`CLAUDE.md`](CLAUDE.md#verification-policy); workflow:
+  [development guide](docs/development/development-guide.md#development-and-pull-request-workflow).
+- **Not automated:** real Cloudflare Access, KV, Yahoo and Frankfurter behaviour, which is
+  checked by the post-deployment smoke test.
+
+See [ADR-011](docs/decisions/ADR-011-test-strategy.md) and
+[docs/development/development-guide.md](docs/development/development-guide.md).
+
+### 15.2 Reliability and maintainability
+
+- Optional data fails soft: unavailable values are shown as `—` and missing quote fields are
+  diagnosed. A missing dividend is a normal availability state and is not diagnosed
+  ([§5.5](#55-dividend-yield)).
+- Boundaries (repositories, providers, authentication context, diagnostics) let each
+  infrastructure piece be replaced or faked independently.
+- Shared client-safe modules keep one definition of each grammar and bound.
+- Svelte components stay presentational; workflow rules live in one testable class.
+
+### 15.3 Scalability
+
+The design targets a handful of users. Every request is stateless apart from KV.
+
+- **Bounded:** stocks per Watchlist (1,000), Watchlists per user (50), retained Target Prices
+  per user (5,000), individual field sizes, request bodies, and the work of one composition or
+  allocation, which covers a single Watchlist. For data written under the current rules this caps
+  the two Valuation documents at about 1.11 MiB and 0.23 MiB ([§8.1](#81-model)).
+- **Limits of the bounds:** the per-user limits are best-effort, not atomic
+  ([§8.2](#82-consistency-and-concurrency)); legacy documents above a limit or written before the
+  field bounds are kept as they are, so no complete per-user storage cap is claimed for existing
+  data. Account-wide service quotas (on the Workers Free plan, 1 GB of KV storage per account and
+  a daily write allowance) are independent of the per-user limits and are not enforced by the
+  application.
+- **Provider load:** up to 5 bounded Yahoo batch requests for a 1,000-stock Watchlist (one for up
+  to 200 stocks), at most 2 in flight, each URL at most 8,000 bytes, with a 5 s timeout per request
+  and a 10 s deadline, plus at most one Frankfurter request with a 5 s timeout
+  ([§9.1](#91-yahoo-finance-adapter), [§9.3](#93-partial-failure-semantics)). Nothing is cached and
+  nothing is retried. These are per-request bounds, not an account-wide rate limit. On the Cloudflare candidate Yahoo
+  accepted the 200-symbol requests of a 1,000-stock Watchlist (one run per size, TASK-056 B4);
+  sustained request rates and the consent flow are unverified (SDI-07 residual risk).
+- **CPU:** measured locally (Node, synthetic quotes with about 20 fields), a 1,000-stock composition
+  uses about 25–35 ms of CPU, almost all inside `yahoo-finance2`'s response handling and the same as
+  with the earlier single request; composition itself is 1–2 ms. The Workers Free plan allows 10 ms
+  per request. Local CPU is not Workers CPU time. On the Cloudflare candidate (TASK-056 B4) compositions of 50,
+  200 and 1,000 stocks used 40, 156 and 463 ms of CPU and completed without `exceededCpu`; whether
+  the documented 10 ms is enforced is unresolved. The risk is accepted temporarily for the
+  single-user 4.0.0 context (profiling deferred: TASK-078).
+
+The practical limits are provider rate limits (Yahoo is unofficial, Frankfurter is public),
+KV's write and consistency characteristics, and the daily request quota of the Workers Free
+plan. None of these matter at the intended usage. Caching or a different provider would be
+the first changes if usage grew.
+
+### 15.4 Known limitations
+
+| Limitation | Notes |
+| --- | --- |
+| Last-writer-wins KV updates | Concurrent writes to one document can lose an update ([§8.2](#82-consistency-and-concurrency)). |
+| No KV backup or point-in-time recovery | Recovery relies on Cloudflare's own durability. A manual, operator-run per-user export and restore with Wrangler exists ([recovery runbook](docs/operations/recovery.md)); it is not atomic across the two documents and nothing runs it automatically. |
+| Unofficial market data | Yahoo may change or rate-limit without notice; there is no fallback provider. Batch size, URL budget and request rate are conservative assumptions, unverified against Yahoo ([§9.1](#91-yahoo-finance-adapter)). |
+| Partial market data | When a later batch request fails, the affected rows show `—` like a stock without a quote, distinguished only by the page-level warning; allocation is refused until a complete load succeeds. Data from the failed request is not substituted from anywhere. |
+| CPU of large compositions | About 25–35 ms of local CPU per 1,000 stocks in `yahoo-finance2`, against the Free plan's 10 ms; unverified on Workers ([§15.3](#153-scalability)). |
+| Library logging | On a non-OK Yahoo response `yahoo-finance2` writes the request URL, including symbols and the crumb, with `console.error` into Workers Logs; the application cannot suppress it without changing the library. |
+| No caching | Each composed load of a non-empty Watchlist calls Yahoo, and Frankfurter when non-USD market caps are present. |
+| No confirmed zero dividend from Yahoo | Yahoo's `trailingAnnualDividendRate` of `0` is treated as unavailable because the provider does not distinguish "no dividend" from "no data"; non-dividend stocks show `—` ([§5.5](#55-dividend-yield)). |
+| Legacy non-canonical symbols | Symbols stored before canonicalization are not migrated; they stay removable because removal matches trimmed symbols exactly. A stored symbol above the 256-byte removal bound, which is not expected but not verified against production data, would be unreachable ([§5.3](#53-equity-symbol-admission)). |
+| Best-effort per-user limits | The 50-Watchlist and 5,000-Target-Price limits are admission checks over a KV read without compare-and-swap: stale or concurrent requests can be admitted or rejected on outdated state and lose updates ([§8.2](#82-consistency-and-concurrency)). |
+| Clearing retained Target Prices | A price is cleared from its stock's row, or through the API for a symbol in no Watchlist; there is no management view and no bulk deletion, so a price kept for a removed stock is reachable in the UI only after re-adding the stock. A legacy key that is not canonical (for example lowercase, stored before canonicalization) cannot be addressed, because the path symbol is canonicalized: it stays stored and counted. Clearing from a row whose stored symbol is not canonical removes only the canonical entry, if one exists, and leaves that row's value displayed ([§5.1](#51-concepts)). |
+| Target Price drafts across a breakpoint | An uncommitted Target Price edit and per-row messages are discarded when Table and Cards swap ([§10.5](#105-responsive-presentation)). |
+| Two symbol error codes | Stock addition reports `INVALID_STOCK_SYMBOL`; the Target Price path reports `INVALID_SYMBOL`. Both apply the same grammar. |
+| Editable Target Price representability | A stored value below about `1e-18` cannot be shown as plain decimal text within the 20-character input; it falls back to exponent notation and is treated as unchanged on blur. No such value is known to exist. |
+| No built-in authenticated local mode | `npm run preview` is unauthenticated without temporary synthetic test setup; real Access behaviour can only be verified after deployment ([§7.2](#72-authentication-and-user-identity)). |
+| Allocation remainder | Rounding down leaves less than 1 € per participating stock unallocated (up to 999 € for 1,000 stocks), and everything when no stock has a usable distance ([§5.7](#57-investment-allocation)). |
+| Research not deployed | The infrastructure ([§8.3](#83-research-storage-and-api-implemented-not-deployed)) is verified locally only: no remote verification, and the ordered deployment was never run. Billing equivalence of SQL counters, dashboard usage and the actual exposure of the deployed storage Worker are unverified (release gates, TASK-056 and TASK-058). |
+| Research drafts are in memory | An unsaved review draft lives only in the page instance: a reload loses it. A draft with an unresolved save is kept while the page stays open, not across a reload; the retry key and payload are not persisted either, so a reload during an unknown save outcome ends the ability to retry that exact attempt (the user checks the current data instead). |
+| Research history is not a snapshot | Pages are keyset-paginated and each carries the symbol's revision, but nothing isolates them from a concurrent write: a change stops pagination and the user reloads from the first page. The history lives in the open drawer only and is requested again when the drawer is reopened. The plan provenance (*Automatic* or *Manual*) of a historical review is derived only where the stored review proves it, and an explicitly cleared frequency cannot be told from one never set. |
+| Research status loads per Watchlist view | Summaries are requested for the shown Watchlist only; a stock added in another browser tab appears after the next membership change or reload. Beyond 1,000 stocks (legacy documents) a stock is *Research not loaded*. |
+| Local jurisdiction | `workerd` cannot emulate Durable Object jurisdictions, so local runs use the default namespace; EU placement is a documented platform guarantee, not something the tests prove. |
+| Research budget exception | Storage-neutral and reducing corrections are admitted above the budget, and physical size does not shrink with logical content, so no hard physical ceiling is claimed for them ([ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md)). |
+| Research recovery not demonstrated at maximum capacity | The recovery gate ([ADR-017](docs/decisions/ADR-017-research-recovery-gate.md)) was demonstrated on the Cloudflare candidate only with a small synthetic dataset (TASK-056 B3: real time-based restore, restart and `ctx.id.name` in an EU object). Recovery at maximum Research capacity is unverified, including the effective Durable Object CPU ceiling on Free (TASK-077, deferred after 4.0.0 as a temporary risk acceptance for the single-user context). A recovery closes Research for every user (hold), and each epoch change makes every Research client reload once. A storage-Worker rollback or an epoch reversion during a recovery could skip the renewal of the restored object; the runbook forbids both ([recovery runbook](docs/operations/recovery.md#mandatory-safeguards)). |
+| Safari keyboard activation | Manual verification in Safari on macOS showed intermittent button activation problems with an unknown cause (possibly an outdated Safari version; unverified). Firefox passed manually, and Playwright WebKit and Firefox passed the confirmation tests, but Playwright WebKit is not Safari. CI tests Chromium only. Investigation is deferred to TASK-057. |
+
+---
+
+## 16. Stock Research status
+
+> **Status: under development.** The pure domain, the persistence infrastructure, the application services,
+> the REST API and the user interface (status indicators, the detail drawer and the Research Overview) are
+> implemented and tested locally. **Nothing is deployed.**
+
+**Implemented — pure domain** (`src/lib/shared/`, client-safe, with unit tests):
+
+| Module | Responsibility |
+| --- | --- |
+| `fiscalPeriod.ts` | Fiscal period labels (`Q1`–`Q4`, `H1`, `H2`, `FY`), fiscal years 1900–2100, guards |
+| `research.ts` | Domain types, field limits, capacity and pagination policy constants, typed results |
+| `researchSchedule.ts` | Fiscal checkpoint scheduling (`nextAutomaticReviewPeriod`), override comparison, thesis-based frequency suggestion |
+| `researchSummary.ts` | Review order, current-review and earnings-anchor selection, `deriveResearchSummary` |
+| `researchLifecycle.ts` | `appendReview` and `editCurrentReview`: resolved frequency, explicit intent, override and snapshot rules |
+| `researchValidation.ts` | Date, free-text, Source URL, identity and draft validation |
+| `researchDatePolicy.ts` | The O10b future-date rule (UTC today + 1 day), with an injected instant |
+| `researchApi.ts` | Client-safe transport types of the Research REST API |
+| `researchPreview.ts` | Non-authoritative previews that run the shared lifecycle over the detail's preview context |
+
+These modules import no Svelte, SvelteKit, server module, storage, provider or clock. Review
+identity and creation time are injected by the caller.
+
+**Implemented — persistence infrastructure** (TASK-049): the private storage Worker, the SQLite schema,
+the application-owned repository and its Durable Object adapter, the jurisdiction factory, the supervised
+local workflow, the ordered deployment script and the integration tests, all described in
+[§8.3](#83-research-storage-and-api-implemented-not-deployed). The storage Worker imports the pure
+modules above, which are the only implementation of the lifecycle rules.
+
+**Implemented — application services and REST API** (TASK-050): `ResearchQueryService`,
+`ResearchMutationService`, `createResearchServices`, request parsing, DTO mapping, error mapping and the five
+endpoints, described in [§7.5](#75-research-api) and specified in
+[`docs/development/research-api.md`](docs/development/research-api.md). The future-date policy (O10b) is
+implemented and accepted.
+
+**Implemented — user interface, first part** (TASK-051): the per-stock status indicator and the detail
+drawer to read, append and correct reviews, with the independent `ResearchWorkspace`, described in
+[§10.6](#106-research-workspace-indicators-and-detail-drawer) and [§11.5](#115-research-status-and-saving-a-review).
+
+**Implemented — Research Overview** (TASK-052): the Valuation / Research view switch, the status dashboard,
+filtering and sorting, and the responsive Research Table and Cards, described in
+[§10.6](#106-research-workspace-indicators-and-detail-drawer).
+
+**Implemented — review history** (TASK-053): a read-only, lazily loaded and keyset-paginated history in the detail
+drawer with explicit change handling, described in
+[§10.6](#106-research-workspace-indicators-and-detail-drawer) (*Review history*).
+
+**Demonstrated only on the candidate with a small dataset:** the Research recovery gate ([§8.3](#83-research-storage-and-api-implemented-not-deployed), [§15.4](#154-known-limitations)). The operational
+procedures (deployment checklist with the private-exposure check, diagnostics, backup and recovery) are
+written in [docs/operations/](docs/operations/deployment.md); they have been run only partially, against the temporary candidate environment (TASK-056 Phase B), never against production.
+The accepted target design is in
+[docs/architecture/research-target-architecture.md](docs/architecture/research-target-architecture.md);
+its realized parts are described here and in the ADRs, and it must not be read as deployed. The
+running system is the KV-based Valuation application described in §1–§15, plus Research storage, the API and
+the drawer-based Research UI and the Research Overview, all verified locally only.
+
+---
+
+## 17. Key decisions
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [ADR-001](docs/decisions/ADR-001-full-stack-sveltekit.md) | Full-stack SvelteKit, Svelte 5 and TypeScript in one codebase | Accepted |
+| [ADR-002](docs/decisions/ADR-002-cloudflare-workers-runtime.md) | Cloudflare Workers runtime under a zero-cost constraint | Accepted |
+| [ADR-003](docs/decisions/ADR-003-cloudflare-access-jwt-identity.md) | Cloudflare Access with server-verified JWT identity | Accepted |
+| [ADR-004](docs/decisions/ADR-004-kv-per-user-documents.md) | Workers KV per-user documents for Valuation data | Accepted |
+| [ADR-005](docs/decisions/ADR-005-provider-abstractions.md) | Application-owned market-data and exchange-rate abstractions | Accepted |
+| [ADR-006](docs/decisions/ADR-006-server-owned-business-logic.md) | Server-owned business logic with client-safe shared rules | Accepted |
+| [ADR-007](docs/decisions/ADR-007-equity-only-symbol-admission.md) | Equity-only admission with one canonical symbol grammar | Accepted |
+| [ADR-008](docs/decisions/ADR-008-server-side-resource-boundaries.md) | Explicit server-side input and request-body bounds | Accepted |
+| [ADR-009](docs/decisions/ADR-009-anomaly-only-diagnostics.md) | Anomaly-only structured diagnostics in Workers Logs | Accepted |
+| [ADR-010](docs/decisions/ADR-010-per-instance-watchlist-workspace.md) | Per-instance reactive `WatchlistWorkspace` | Accepted |
+| [ADR-011](docs/decisions/ADR-011-test-strategy.md) | Layered test strategy | Accepted |
+| [ADR-012](docs/decisions/ADR-012-research-domain-model.md) | Research domain: user + canonical symbol identity and fiscal checkpoint scheduling | Accepted (pure domain implemented; used by the storage layer) |
+| [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md) | Research storage: one SQLite-backed Durable Object per user in a separate Worker | Accepted (implemented locally; reachable through the API, not deployed) |
+| [ADR-014](docs/decisions/ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted (factory implemented locally; remote behaviour unverified) |
+| [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (implemented in the storage layer; transported by the REST API; handled by the Research client) |
+| [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted (capacity and budget enforced in the storage layer; 8 KiB request limit implemented) |
+| [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (implemented; demonstrated on the Cloudflare candidate with a small dataset; not deployed) |
+
+The full index, decision statuses and the Research decision register (O1–O17) are in
+[docs/decisions/README.md](docs/decisions/README.md).
