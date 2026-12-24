@@ -89,9 +89,13 @@ decide in a separate step whether to roll back ([Rollback](#rollback)).
 4. `npm run deploy -- --dry-run` prints exactly: build, research-store, app.
    For the **first** deployment the storage Worker does not exist yet, so its required Secrets cannot be
    set in advance (`wrangler secret put` would first create a placeholder Worker) and the
-   `research-store` step would be rejected. Prepare a protected file outside the repository with
-   `RESEARCH_STORE_RECOVERY_EPOCH=E-<current UTC time, YYYYMMDDTHHMM>Z` and `RESEARCH_STORE_HOLD=off`
-   (not secret values, but kept with the deployment record); step 7 uses it.
+   `research-store` step would be rejected. Prepare a protected file outside the repository in **JSON**
+   format, `{"RESEARCH_STORE_RECOVERY_EPOCH":"E-<current UTC time, YYYYMMDDTHHMM>Z","RESEARCH_STORE_HOLD":"off"}`
+   (not secret values, but kept with the deployment record); step 7 uses it. Do not include
+   `RESEARCH_STORE_RECOVERY_PLAN`, not even empty: an empty plan closes every Research object. Use JSON
+   rather than `.env` format: for a `.env` file, Wrangler 4.172.1 lets an exported shell variable of the
+   same name override the file's value (read from Wrangler's source, TASK-056 Phase B record §13.2), so
+   also check that `env | grep '^RESEARCH_STORE_'` prints nothing.
 5. Optional rehearsal without remote effect: `npm run build`, then
    `npx wrangler deploy --dry-run --outdir <temporary directory>` for each configuration. The
    application's binding list must show `RESEARCH_STORE (ResearchStore, defined in

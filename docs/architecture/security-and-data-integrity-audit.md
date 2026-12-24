@@ -163,6 +163,10 @@ suggestions for the Product Owner to allocate; none is authorized.
   (a test records this window as a limitation), and C2, C4 to C7, C9 to C11 between mutations without a
   provider call keep their one-round-trip window. Release status remains **Decision** (accept the residual
   risk or plan transactional storage, alternative C) before 4.0.0.
+- **Release decision (Product Owner, 2026-12-23; the finding above is unchanged):** the documented
+  residual KV lost-update risk is **accepted temporarily** for the current single-user operating context.
+  Concurrent mutations across tabs or devices are to be avoided. The risk is **not resolved**;
+  reassess it before expanding the user base.
 
 ### SDI-03 (Low; Medium if legacy data exists): non-canonical legacy symbols make Target Price save and clear appear successful without effect
 
@@ -200,6 +204,9 @@ suggestions for the Product Owner to allocate; none is authorized.
   non-canonical data and does not fix the behaviour: SDI-03 **remains a documented legacy-data limitation**, not
   resolved. The residual-risk acceptance is recorded separately, on explicit Product Owner confirmation, and is not
   recorded yet.
+- **Release decision (Product Owner, 2026-12-23; the finding above is unchanged):** a read-only legacy-symbol
+  inventory is combined with the planned production backup (TASK-058). If no non-canonical data exists, no migration
+  is required. Any actual collision is reported before any change.
 
 ### SDI-04 (Low): no security response headers; Valuation and error responses lack `Cache-Control`
 
@@ -291,6 +298,20 @@ request still yields `503`. Evidence and measurements: [TASK-074 record](../task
 **Not resolved:** Yahoo's acceptance of these batches and request rates, the CPU time of a 1,000-stock
 composition against the Free plan's 10 ms (locally about 25–35 ms, almost all inside the library) and
 consent-flow amplification remain unverified on Cloudflare; the gate stays open for TASK-056 Phase B.
+
+*Remediation status (TASK-056 B4, 2026-12-23; the finding above is unchanged).* On the Cloudflare
+candidate, compositions of 50, 200 and 1,000 real symbols in 8 currencies returned all rows. W1000 was
+997 priced. Yahoo requests matched the bounds exactly (1, 1 and 5 quote requests, plus cookie and
+crumb), with no consent flow and no throttling in one run per size. CPU was 40, 156 and 463 ms, without
+`exceededCpu`.
+
+**Release status: accepted for the demonstrated functional scope** (Product Owner). Residual risks are
+accepted temporarily for the single-user 4.0.0 context:
+- Free CPU-limit enforcement;
+- request volume and consent amplification;
+- sustained usage, repetition and maximum-size allocation (unverified).
+
+Evidence: [TASK-056 §19.6–19.8](../tasks/056-phase-b-remote-operational-verification.md#198-b4-disposition-product-owner-2026-12-23).
 
 ### Informational findings
 

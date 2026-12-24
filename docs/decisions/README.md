@@ -44,7 +44,7 @@ each decision.
 | [ADR-014](ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted | Factory and configuration implemented locally (TASK-049); remote behaviour unverified |
 | [ADR-015](ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (decided in the PO-authored TASK-049 specification) | Implemented in the storage layer (TASK-049) and transported by the REST API (TASK-050); recovery renewal implemented locally by the ADR-017 gate (TASK-073), not demonstrated remotely |
 | [ADR-016](ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted | Limits in the pure domain; capacity and budget enforced in the storage layer (TASK-049); 8 KiB request limit implemented (TASK-050) |
-| [ADR-017](ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object (refines ADR-015's recovery) | Accepted (TASK-073 D1, D2, D3a, D3b, D5, 2026-12-20) | Implemented locally with a simulated restore (TASK-073 Phase B); not deployed; remote demonstration pending (TASK-056 Phase B); R1 open |
+| [ADR-017](ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object (refines ADR-015's recovery) | Accepted (TASK-073 D1, D2, D3a, D3b, D5, 2026-12-20) | Implemented locally with a simulated restore (TASK-073 Phase B); demonstrated on the Cloudflare candidate with a small synthetic dataset (TASK-056 B3, 2026-12-23); not deployed to production; R1 closed for the demonstrated size; maximum-capacity recovery unverified, deferred after 4.0.0 (TASK-077; temporary risk acceptance, 2026-12-23) |
 
 ## Research decision register
 
@@ -109,8 +109,10 @@ cursor format (generation, symbol, symbol state revision, last ordering key) wit
 D1 adopt the configuration-driven recovery gate; D2 its configuration values, `scheduled` handler,
 recovery markers and [ADR-017](ADR-017-research-recovery-gate.md); D3a the recovery epoch as a Worker
 Secret; D3b the independent global hold, required for every recovery; D5 local Phase B implementation
-and verification only (each remote experiment needs its own approval). **D4** (bookmark logging) is
-**deferred** until time-based bookmarks have been verified remotely.
+and verification only (each remote experiment needs its own approval). **D4** (bookmark logging) was
+deferred until time-based bookmarks had been verified remotely. It is **resolved** (Product Owner,
+2026-12-23, after TASK-056 B3 demonstrated time-based recovery on Cloudflare): no additional bookmark
+logging or persistence; recovery uses the existing time-based PITR.
 
 ### Executed operational approvals (historical)
 

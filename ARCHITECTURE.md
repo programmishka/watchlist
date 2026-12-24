@@ -2056,13 +2056,16 @@ The design targets a handful of users. Every request is stateless apart from KV.
   to 200 stocks), at most 2 in flight, each URL at most 8,000 bytes, with a 5 s timeout per request
   and a 10 s deadline, plus at most one Frankfurter request with a 5 s timeout
   ([§9.1](#91-yahoo-finance-adapter), [§9.3](#93-partial-failure-semantics)). Nothing is cached and
-  nothing is retried. These are per-request bounds, not an account-wide rate limit; whether Yahoo
-  accepts the chosen batch size and request rate is unverified (SDI-07).
+  nothing is retried. These are per-request bounds, not an account-wide rate limit. On the Cloudflare candidate Yahoo
+  accepted the 200-symbol requests of a 1,000-stock Watchlist (one run per size, TASK-056 B4);
+  sustained request rates and the consent flow are unverified (SDI-07 residual risk).
 - **CPU:** measured locally (Node, synthetic quotes with about 20 fields), a 1,000-stock composition
   uses about 25–35 ms of CPU, almost all inside `yahoo-finance2`'s response handling and the same as
   with the earlier single request; composition itself is 1–2 ms. The Workers Free plan allows 10 ms
-  per request. Local CPU is not Workers CPU time, and real quotes carry more fields, so whether large
-  compositions fit the Free limit is unverified (TASK-056 Phase B).
+  per request. Local CPU is not Workers CPU time. On the Cloudflare candidate (TASK-056 B4) compositions of 50,
+  200 and 1,000 stocks used 40, 156 and 463 ms of CPU and completed without `exceededCpu`; whether
+  the documented 10 ms is enforced is unresolved. The risk is accepted temporarily for the
+  single-user 4.0.0 context (profiling deferred: TASK-078).
 
 The practical limits are provider rate limits (Yahoo is unofficial, Frankfurter is public),
 KV's write and consistency characteristics, and the daily request quota of the Workers Free
@@ -2095,7 +2098,7 @@ the first changes if usage grew.
 | Research status loads per Watchlist view | Summaries are requested for the shown Watchlist only; a stock added in another browser tab appears after the next membership change or reload. Beyond 1,000 stocks (legacy documents) a stock is *Research not loaded*. |
 | Local jurisdiction | `workerd` cannot emulate Durable Object jurisdictions, so local runs use the default namespace; EU placement is a documented platform guarantee, not something the tests prove. |
 | Research budget exception | Storage-neutral and reducing corrections are admitted above the budget, and physical size does not shrink with logical content, so no hard physical ceiling is claimed for them ([ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md)). |
-| Research recovery not demonstrated on Cloudflare | The recovery gate ([ADR-017](docs/decisions/ADR-017-research-recovery-gate.md)) is verified only on `workerd` with a simulated restore: the real restore, restart, time-based bookmark lookup and `ctx.id.name` in an EU object are unverified, so no production restore may be attempted (R1 open). A recovery closes Research for every user (hold), and each epoch change makes every Research client reload once. A storage-Worker rollback or an epoch reversion during a recovery could skip the renewal of the restored object; the runbook forbids both ([recovery runbook](docs/operations/recovery.md#mandatory-safeguards)). |
+| Research recovery not demonstrated at maximum capacity | The recovery gate ([ADR-017](docs/decisions/ADR-017-research-recovery-gate.md)) was demonstrated on the Cloudflare candidate only with a small synthetic dataset (TASK-056 B3: real time-based restore, restart and `ctx.id.name` in an EU object). Recovery at maximum Research capacity is unverified, including the effective Durable Object CPU ceiling on Free (TASK-077, deferred after 4.0.0 as a temporary risk acceptance for the single-user context). A recovery closes Research for every user (hold), and each epoch change makes every Research client reload once. A storage-Worker rollback or an epoch reversion during a recovery could skip the renewal of the restored object; the runbook forbids both ([recovery runbook](docs/operations/recovery.md#mandatory-safeguards)). |
 
 ---
 
@@ -2146,9 +2149,9 @@ filtering and sorting, and the responsive Research Table and Cards, described in
 drawer with explicit change handling, described in
 [§10.6](#106-research-workspace-indicators-and-detail-drawer) (*Review history*).
 
-**Implemented, not demonstrated remotely:** the Research recovery gate ([§8.3](#83-research-storage-and-api-implemented-not-deployed), [§15.4](#154-known-limitations)). The operational
+**Demonstrated only on the candidate with a small dataset:** the Research recovery gate ([§8.3](#83-research-storage-and-api-implemented-not-deployed), [§15.4](#154-known-limitations)). The operational
 procedures (deployment checklist with the private-exposure check, diagnostics, backup and recovery) are
-written in [docs/operations/](docs/operations/deployment.md) but have not been run against Cloudflare.
+written in [docs/operations/](docs/operations/deployment.md); they have been run only partially, against the temporary candidate environment (TASK-056 Phase B), never against production.
 The accepted target design is in
 [docs/architecture/research-target-architecture.md](docs/architecture/research-target-architecture.md);
 its realized parts are described here and in the ADRs, and it must not be read as deployed. The
@@ -2177,7 +2180,7 @@ the drawer-based Research UI and the Research Overview, all verified locally onl
 | [ADR-014](docs/decisions/ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted (factory implemented locally; remote behaviour unverified) |
 | [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (implemented in the storage layer; transported by the REST API; handled by the Research client) |
 | [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted (capacity and budget enforced in the storage layer; 8 KiB request limit implemented) |
-| [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (implemented locally; not demonstrated on Cloudflare) |
+| [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (implemented; demonstrated on the Cloudflare candidate with a small dataset; not deployed) |
 
 The full index, decision statuses and the Research decision register (O1–O17) are in
 [docs/decisions/README.md](docs/decisions/README.md).
