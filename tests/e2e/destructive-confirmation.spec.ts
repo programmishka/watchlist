@@ -14,6 +14,7 @@ import {
 	DISCARD_REVIEW_TITLE,
 	answerDiscard,
 	confirmationDialog,
+	confirmationElement,
 	deletionDescription
 } from './support/confirmation';
 
@@ -170,6 +171,9 @@ test.describe('Watchlist deletion confirmation', () => {
 		await expect(confirmationDialog(page)).toHaveCount(1);
 		await page.keyboard.press('Escape');
 		await expect(deleteControl(page)).toBeFocused();
+		// Focus is back before the application has settled the cancellation (on the queued
+		// `close` event); a Space activation in between is ignored by the pending-deletion guard.
+		await expect(confirmationElement(page)).toHaveCount(0);
 		await page.keyboard.press(' ');
 		await expect(confirmationDialog(page)).toHaveCount(1);
 		expect(deleteCalls.calls).toEqual([]);

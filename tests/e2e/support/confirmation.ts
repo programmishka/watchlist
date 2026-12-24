@@ -9,6 +9,16 @@ export function confirmationDialog(page: Page): Locator {
 	return page.getByRole('alertdialog');
 }
 
+/**
+ * The confirmation's element, shown or not. Escape closes the native dialog (and restores focus) at
+ * once, but the application settles the answer on the dialog's queued `close` event and only then
+ * unmounts it; `confirmationDialog`, a role query, already counts the closed dialog as gone. Wait for
+ * this to reach 0 before acting on the application's state again.
+ */
+export function confirmationElement(page: Page): Locator {
+	return page.locator('dialog[role="alertdialog"]');
+}
+
 export const DELETE_WATCHLIST_TITLE = 'Delete watchlist?';
 export const DISCARD_REVIEW_TITLE = 'Discard your unsaved review?';
 

@@ -410,3 +410,52 @@ introduced; no further application change is requested.
 the deployed authenticated Lighthouse recheck (`aria-required-children`, `document-title`,
 `landmark-one-main`) within TASK-056 Phase B5-4.
 
+### 6.12 Flaky keyboard confirmation test in GitHub CI (2026-12-24)
+
+**Report (Product Owner).** GitHub CI flagged one flaky test (failed, then passed on retry; failed by
+`failOnFlakyTests`): `chromium-mobile`, `destructive-confirmation.spec.ts`, *the delete control is reached
+with Tab right after the active tab and opens with Enter*, at
+`await expect(confirmationDialog(page)).toHaveCount(1)`. The CI artifacts could not be inspected here (the
+`gh` CLI is not available in this environment), so the analysis rests on local reproduction.
+
+**Reproduction.** CI-compatible settings (`CI=1`, 4 parallel workers), the test repeated with retries
+disabled so that every failure counts: 3 of 60 failed on `chromium-mobile`, all at the second
+`toHaveCount(1)`. That is the Space activation after Escape; the first (Enter) never failed. `Received: 0`.
+
+**Mechanism (demonstrated).** A temporary diagnostic (removed) logged the page's event order over 60 runs.
+Escape closes the native `<dialog>` and restores focus to the delete control immediately. The application
+settles the cancellation only on the dialog's `close` event, which the browser dispatches as a later task;
+until then `ConfirmDialog` stays mounted and `pendingDeletion` stays set. In the 4 failing runs out of 60,
+Space's keydown, keyup and click on the delete control all came **before** that `close` event, so
+`handleDeleteClick`'s pending-deletion guard ignored the activation. The `close` event then unmounted the
+dialog, and no new confirmation opened. In every passing run the `close` event came first. The test's
+`toBeFocused()` after Escape cannot tell these states apart, because focus is restored before the `close`
+event.
+
+**Classification.** A test synchronization defect, not an application regression. Keyboard activation
+works (Enter never failed, and Space opens the confirmation whenever it arrives after the cancellation has
+settled). The window lasts only until the browser's queued `close` event. A person cannot press and
+release Space within it, and its only effect is an ignored activation, never a deletion. No common cause
+with the Safari reports (§6.9, §6.11) is assumed or indicated: those concern buttons with no confirmation
+pending, such as *Add watchlist*. The other Escape-related tests (repeated Escape, Escape cancels, Space
+keeps the draft, Tab cycling in the discard confirmation) passed 240 of 240 under the same conditions.
+
+**Correction (test only).** After Escape, the test now also waits for the application's own completion
+signal before the next key: the confirmation element is removed from the DOM
+(`confirmationElement(page)`, a new helper in `tests/e2e/support/confirmation.ts`, `toHaveCount(0)`).
+The role-based `confirmationDialog` is not suitable for this, because it already treats the closed but still
+mounted dialog as gone. The keyboard interaction is unchanged: Tab reaches the delete control, Enter
+activates it, exactly one confirmation opens, Escape cancels, Space opens it again, and nothing is deleted.
+No sleep, timeout, retry, skip or weakened assertion was added, and no application or Playwright
+configuration change was made (`failOnFlakyTests` stays enabled).
+
+**Verification.**
+
+| Check | Result |
+| --- | --- |
+| Affected test, `CI=1`, 4 workers, retries off, 200 repetitions per project (`chromium-desktop`, `chromium-mobile`) | 400 passed, 0 failed (before: 3 of 60 failed) |
+| `destructive-confirmation.spec.ts`, both projects, unmodified CI configuration (`CI=1`: retries and `failOnFlakyTests` as configured) | 44 passed, 0 flaky |
+| `npm run check`, `npm run lint` | passed |
+
+Pending: GitHub CI on the Product Owner's next push.
+
