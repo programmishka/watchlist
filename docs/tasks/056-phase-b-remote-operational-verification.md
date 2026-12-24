@@ -2003,3 +2003,265 @@ restore left Research intact, and S2 is isolated and unchanged.
 4. B7 only after production is verified and with a separate cleanup approval.
 
 Phase B stops before B5-4.
+
+## 22. B5-4, B6 and the TASK-058 gate (2026-12-24)
+
+**Authorization (Product Owner, 2026-12-24).**
+- Resume B5-4 and the streamlined B6 (§20.2), once TASK-075, TASK-076 and TASK-079 are accepted and
+  merged with successful GitHub CI.
+- Deploy the merged release-candidate code to the existing candidate within the §20.2 scope.
+- Verify only the following:
+  - the application version display;
+  - the HTML `no-store` policy and immutable asset caching;
+  - the existing CSP and security headers;
+  - the accessibility Lighthouse recheck;
+  - the Watchlist and Research smoke tests;
+  - that Research generation and stored data are intact;
+  - basic operational diagnostics.
+- Not in scope: PITR experiments, provider scalability tests, capacity investigations and extensive
+  browser compatibility testing.
+- Accepted residual risks and deferred tasks are preserved.
+- Review the remaining release decisions and prepare the TASK-058 procedure.
+- No feature development, no production change and no candidate cleanup.
+- **Stop at the TASK-058 production deployment approval gate.**
+
+### 22.1 Preconditions
+
+| Item | Evidence | Result |
+| --- | --- | --- |
+| TASK-075 merged | PR #33, CI run `51571142777` (head `4e7b50d`) success. An earlier run `51567847352` (`ac9d520`) failed and was followed by a test fix in the same PR. Post-merge `develop` run `51576494773` (`11ec1e1`) success | PASS |
+| TASK-076 merged | PR #34, CI run `51580881370` (`b78ffcc`) success; post-merge `51582326563` (`d7ae1eb`) success | PASS |
+| TASK-079 merged | PR #35, CI run `51586442458` (`3ea03d1`) success; post-merge `51588177328` (`1d76f62`) success | PASS |
+| CodeQL | The `dynamic` runs next to each of the runs above succeeded (presumably CodeQL default setup; not inspected further) | Recorded |
+| Candidate code | The working tree at `3ea03d1`, clean. Its tree is identical to `origin/develop` `1d76f62` (the CI-verified merge), so no Git state was changed | PASS |
+| Toolchain | Node.js 26.8.1, Wrangler 4.172.1 (4.177.0 available, not upgraded) | Recorded |
+
+CI evidence is public GitHub Actions metadata, read 2026-12-24.
+
+### 22.2 B5-4 execution (agent, 2026-12-24)
+
+Commands ran in the operations folder with the existing candidate configurations, an explicit `-c`
+and `WRANGLER_SEND_METRICS=false`. No Secrets file, Secret change or configuration change was used.
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| Pre-checks | 13:13:43 | One account. Store `98f72403` and app `d3f3928e` unchanged since B5. Store Secrets: hold and epoch only, no plan. App Secrets: `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN`. No override variable in the environment. Production KV ID in candidate files: 0 |
+| Build | 13:14 | `npm run build` exit 0. The bundle contains the label `v3.2.1` (`package.json` stays `3.2.1` until TASK-058). The adapter's `_headers` keep `/_app/immutable/*` as `public, immutable, max-age=31536000` and other `/_app/*` as `no-cache` |
+| Dry runs | 13:14 | App bindings: the candidate KV namespace, `RESEARCH_STORE` defined in `watchlist-candidate-research-store`, `ASSETS`, `"eu"`. Store: its own class only |
+| Log streams | from about 13:14:20 | `wrangler tail` of both Workers through a local filter that keeps only time, outcome, CPU, wall time, path without query, status, event names and the fields `errorCategory`/`outcome`/`operation`/`reason`. Local files only. Both streams ended after Wrangler's five reconnection attempts failed ("Tail connection lost"; observed 15:30 UTC). They captured **0 events**, because no request had reached either Worker yet. The authenticated window is therefore covered by the B6 Workers Logs reading, unless the streams are restarted for A1–A8 |
+| Store deploy | 13:14:46–13:14:56 | Exit 0, "No targets deployed", version **`72729ffb`** (100 %). `secret list`: hold and epoch, unchanged |
+| App deploy | 13:15:12–13:15:31 | Exit 0, 10 new assets, startup 11 ms, version **`c0b1867e`** (100 %). `secret list`: the two Access Secrets, unchanged |
+| Exposure probes | 13:16 | Unauthenticated `/`, `/api/watchlists` and an immutable asset: `302` to the Access login, `no-store`. Store `workers.dev` URL, store version URL `72729ffb-…`, app version URL `c0b1867e-…` and a nonexistent control: all `404` `error code: 1042` |
+| Production (metadata only) | 13:17 | `watchlist`: latest deployment still 2026-11-26. `watchlist-research-store`: does not exist |
+
+Wrangler listed no `schedule` trigger for either Worker, and the committed `triggers.crons: []` is
+deployed. The account-wide Cron Trigger count is read in B6.
+
+**Evidence for "generation intact":**
+- The epoch Secret was not changed: there was no Secret change, and the last store change before
+  B5-4 was the B3-10 plan deletion.
+- Research is checked by content against B5-3: S1 `B1CA` has 1 review and `B3KA` 11; S2 `B1CB` 2.
+- The store logs must show no `generation_renewed`, `research_store_recovery` or
+  `research_store_failure` after 13:14:53 (the B6 reading; the local streams ended with 0 events).
+- **Limitation:** no generation value was captured before the deployment, so equality of the
+  generation itself across the deployment is not proven directly. The log evidence stands in for it.
+
+### 22.3 Authenticated checks (Product Owner; results in §22.9)
+
+Run S1 in Chrome (desktop) and S2 in a separate private window. Each snippet is a read-only console
+snippet on the candidate origin, kept in the operations folder (`b54-snippet-s1.js`,
+`b54-snippet-s2.js`). It makes no write and no provider request, because S1's and S2's lists are
+empty. It prints only status codes, header values, booleans, counts and the synthetic list names.
+
+| # | Check | Expected |
+| --- | --- | --- |
+| A1 | S1: Access login, page loads; footer visible on desktop and in DevTools mobile emulation (or a phone) | `v3.2.1`, readable, not overlapping controls |
+| A2 | S1 snippet: document, `HEAD /`, HTML 404 page | `200`/`200`/`404`; `Cache-Control: no-store` on all three; CSP present, nonce, no `unsafe-inline` or `unsafe-eval`, `object-src 'none'`, `frame-ancestors 'none'`; `nosniff`, `strict-origin-when-cross-origin`, `DENY` |
+| A3 | S1 snippet: immutable JS and CSS, `/_app/version.json` | `public, immutable, max-age=31536000` (JS, CSS); `no-cache` (`version.json`) |
+| A4 | S1 snippet: `/api/watchlists`, active list, summaries, unknown API route | `200` with "Candidate S1" and "Candidate S1 2", active "Candidate S1", 0 stocks, 0 warnings; summaries `200` with 0 entries; unknown route `404`; `no-store` and `default-src 'none'` on API responses |
+| A5 | S1 snippet: Research | `B1CA` assessed, 1 review; `B3KA` assessed, 11 reviews; one generation across all responses |
+| A6 | S1 UI: switch the Watchlist tabs; open the delete confirmation and press **Cancel**; switch to the Research view and back | Nothing deleted; the dialog closes; 0 console errors, 0 CSP violations |
+| A7 | S1 Lighthouse 13.x, mobile navigation, empty-Watchlist state (as in B2) | `aria-required-children`, `document-title` and `landmark-one-main` pass; report the four scores and any new accessibility audit failure |
+| A8 | S2 snippet | Footer `v3.2.1`; "Candidate S2" only; `B1CB` assessed, 2 reviews; `B1CA` not assessed, 0 reviews (isolation) |
+
+**Stop** on any of these:
+- a missing `no-store` on a document;
+- a changed asset policy;
+- a missing or weakened CSP;
+- a CSP violation or console error;
+- Research `500` or *Research unavailable*;
+- changed review counts;
+- a cross-user result.
+
+### 22.4 B6 — minimal observability and privacy inspection (Product Owner, Cloudflare AI; results in §22.9)
+
+A single read-only inspection after A1–A8. Report aggregates only, with no log content, identifiers,
+IP addresses or URLs with queries:
+
+1. Do candidate invocation logs record the URL with its query string, request headers and the client
+   IP, and are the sensitive headers redacted?
+2. What are the sampling (`head_sampling_rate`) and retention settings, and the Observability ingestion
+   for the day? Are traces enabled (expected: no)?
+3. Count of candidate log entries since 2026-12-24 13:14 UTC whose URL or message contains a `crumb`
+   parameter (expected 0).
+4. Store events since 13:14:53 UTC: count of `generation_renewed`, `research_store_recovery` and
+   `research_store_failure` (expected 0 each). App events: count of `research_persistence_failure`
+   and `Cloudflare Access authentication is not configured` (expected 0 each).
+5. Cron Triggers in the account (expected 0 of 5); versions `72729ffb` and `c0b1867e` active at 100 %.
+6. Any `exceededCpu`, exception or `5xx` for either candidate Worker since 13:14 UTC.
+
+Interpretation for O-LOG (decided 2026-12-23; nothing changes unless the Product Owner decides):
+- **Expected:** invocation logs on with default sampling, 7-day retention, tracing off.
+- **Recommendation for production:** keep that baseline for 4.0.0. The crumb-logging hardening stays
+  deferred after release.
+- **Revisit** if the reading shows unredacted sensitive headers or crumb entries.
+
+### 22.5 Budget
+
+§20.2 budgeted B5 with Worker requests ≤ 15 and Durable Objects ≤ 10. That was before the TASK-076
+header check, the TASK-079 check and the Lighthouse recheck were added to B5-4, and B5-3 has already
+used about 6 and 4.
+
+**Revised budget for B5-4 and B6:**
+
+| Resource | Budget |
+| --- | --- |
+| Worker requests | ≤ 40 (snippets about 14 for S1 and 5 for S2, page loads, Lighthouse) |
+| Durable Objects | ≤ 15 |
+| KV | ≤ 20 reads, 0 writes |
+| Yahoo and Frankfurter | 0 |
+| Versions | 2 (used) |
+
+This is far below every Free daily allowance. It needs the Product Owner's confirmation together with
+A1–A8.
+
+**Used so far (agent):**
+- 2 uploads;
+- control-plane reads (`whoami`, `deployments list`, `secret list`);
+- 7 unauthenticated probes, answered by Access or the edge before any Worker;
+- 0 KV, 0 Durable Object and 0 provider requests.
+
+### 22.6 Remaining mandatory release decisions (ROADMAP review, 2026-12-24)
+
+| # | Item | State | Needed | Recommendation (not a decision) |
+| --- | --- | --- | --- | --- |
+| 1 | **TASK-058 specification** | Does not exist | Created and set `Ready` by the Product Owner (gate G0) | Base it on the [4.0.0 procedure](../operations/deployment.md#400-production-deployment-procedure-task-058) and the ROADMAP carry-forward row |
+| 2 | **UUID-like fixture provenance (SDI-11)** | Open; the only open item of release gate 4. The value is in two unit-test fixtures and one task document; its origin is **not inferred** | An explicit Product Owner statement before G0 | (a) If it is a synthetic or placeholder value: confirm it and close. (b) If it is or was a real Access value (AUD, team or application identifier): it is a configuration identifier, not a credential (verification needs a signature), but CLAUDE.md forbids committing real Access values. Replace it in the fixtures in a small follow-up (no history rewrite), and record whether the value is still in use. (c) If the origin is unknown: accept it explicitly as a documented non-credential residual |
+| 3 | **Production legacy-symbol inventory (SDI-03)** | Handling decided 2026-12-23: run with the production backup (procedure step 8); no migration if no non-canonical data; collisions reported before any change. TASK-071's residual-risk acceptance is still unrecorded | Confirm in advance what happens to non-canonical data **without** a collision, then record the SDI-03 residual acceptance from the result | Continue the deployment. 4.0.0 changes no key layout, so the behaviour equals 3.2.2. Record the finding and plan a controlled repair (TASK-071 option 3) after release. Stop only on a collision |
+| 4 | **Version and release metadata** | `package.json` and the lock file say `3.2.1`; tag `3.2.2` exists; production probably runs 3.2.2 (inferred) | Product Owner choices: (i) set `4.0.0` in a version commit through the normal PR to `develop`; (ii) the release PR `develop` → `main` (the first run of the `main` CI triggers and the first merge into `main` under the ruleset); (iii) when to tag | Deploy the merged `main` commit. Tag `4.0.0` on that commit before deploying, so the deployed code is identifiable. Publish the GitHub release after production verification. Historical tags are not rewritten |
+| 5 | **TASK-058 scope items** (ROADMAP row 058) | Full regression (CI), README screenshots, Mermaid rendering review, documentation consistency, in-place `ARCHITECTURE.md` update (gate 7) | Product Owner: which are required before the production deployment and which before the release record | The regression is the CI run of the release commit. Screenshots and the Mermaid review are documentation and do not change the deployed code, so they can complete before the GitHub release. The `ARCHITECTURE.md` update follows production verification (§8.3 is currently "implemented, not deployed") |
+| 6 | **B5-4 and B6 acceptance** | **Accepted 2026-12-24** (§22.9) | — | — |
+
+**Preserved, unchanged:**
+- **Accepted residual risks** (temporary, single-user context; ROADMAP "Shortest safe path", item 4):
+  - maximum-capacity Research recovery (TASK-077);
+  - stateless Worker CPU above the documented Free limit;
+  - provider request volume, consent amplification and scalability (SDI-07 residual);
+  - the B2 deviations (§16.4);
+  - undo, rollback, Secret rollback and accidental plan removal, all unverified;
+  - the SDI-02 KV lost-update residual.
+- **Documented limitations of the merged tasks:**
+  - TASK-075: the Safari limitation, investigated in TASK-057;
+  - TASK-076: framework responses that bypass the hook, and the back-forward cache;
+  - TASK-079: the package version is not a build identifier.
+- **Deferred after 4.0.0:** TASK-057, TASK-065, TASK-077, TASK-078, provider scalability, the B2-4
+  session-expiry test and the crumb-logging hardening.
+
+**No new blocker was found.** The production deployment additionally depends on items 1–6.
+
+### 22.7 TASK-058 production deployment procedure
+
+The final manual procedure for 4.0.0 is in the deployment guide:
+[4.0.0 production deployment procedure (TASK-058)](../operations/deployment.md#400-production-deployment-procedure-task-058).
+It updates the earlier checklist in place with the candidate evidence. It has gates G0–G4:
+- G0: release readiness;
+- G1: preparation and read-only checks;
+- G2: quiescence, backup and the SDI-03 inventory;
+- G3: deployment and verification;
+- G4: release records, followed by the separately approved B7 cleanup.
+
+Every production step is a Product Owner action.
+
+### 22.8 State
+
+*Superseded by §22.9 (2026-12-24).* At the time of writing, B5-4's agent part had passed, the
+authenticated checks and B6 were pending, and Phase B had stopped at the TASK-058 gate.
+
+### 22.9 B5-4 and B6 acceptance (Product Owner, 2026-12-24)
+
+**B5-4 and B6 are accepted.** The deployed verification of TASK-075, TASK-076 and TASK-079 is accepted.
+
+**Deployed verification (Product Owner, S1 and S2 on the candidate, app `c0b1867e`, store `72729ffb`):**
+
+| Check | Result |
+| --- | --- |
+| Application version display (S1 and S2) | Passed |
+| Document title and main landmark | Passed |
+| HTML `no-store` policy | Passed |
+| Immutable JavaScript and CSS caching | Passed |
+| CSP and security headers | Passed |
+| Watchlist data preservation | Passed |
+| Research review counts | S1 `B1CA` 1, S1 `B3KA` 11, S2 `B1CB` 2: equal to B5-3 |
+| User isolation | Passed |
+| Delete confirmation and cancellation | Passed |
+| Lighthouse | Performance 100, Accessibility 100, Best Practices 100, SEO 91. B2 scored Accessibility 89 with three findings, all now remediated |
+
+**B6 evidence (Product Owner, Cloudflare AI):**
+- Application Worker: 58 successful invocations.
+- Storage Worker: 11 successful Durable Object RPC invocations.
+- 0 recorded errors and 0 `exceededCpu` outcomes.
+- Workers Logs and invocation logging enabled, sampling 100 %.
+- Tracing and Logpush disabled.
+- Cron Triggers: 0 of 5.
+- No observed resource-limit violation and no paid-usage indication.
+
+This confirms the O-LOG baseline (decided 2026-12-23). The recommendation for production is
+unchanged: keep it for 4.0.0, with the crumb-logging hardening deferred after release.
+
+**Recorded limitations:**
+1. Counts of recovery, generation-renewal, provider and crumb log content are **unavailable, not zero**.
+2. A direct comparison of the generation before and after the deployment is **unavailable**.
+   "Generation intact" rests on:
+   - no Secret or epoch change;
+   - review counts equal to B5-3;
+   - Research served without failure (0 errors).
+3. Complete attribution of outbound subrequests is unavailable.
+4. Log retention was not independently verified.
+5. The usage-model labelling discrepancy seen in the dashboard does not establish actual charges.
+6. **Budget deviation:** 58 application invocations against the approved 40 (§22.5). Accepted
+   retrospectively as a documented deviation. It authorizes no further requests.
+
+**Requirement state on the candidate** ([Research storage deployment requirements](../operations/deployment.md#research-storage-deployment-requirements)):
+
+| Requirement | Evidence |
+| --- | --- |
+| 1 Initial provisioning | B1-C |
+| 2 Secrets preserved | B5-4 (ordinary redeploy) |
+| 3 Epoch never changed automatically | B5-4: no Secret change by the deployment. Log confirmation is unavailable (limitation 1) |
+| 4 Recovery freeze | Observed as a procedure in B3 |
+| 5 Private storage Worker | B1-C, B5-4 |
+| 6 No permanent Cron Trigger | B5-4: 0 of 5 |
+| 7 EU jurisdiction | Configuration and fail-closed factory; physical placement unverified |
+| 8 Research available afterwards | B5-4 |
+
+**Log streams:** stopped. Both had already ended on their own with 0 events (§22.2), and no stream
+process remains. The local filter and snippet files stay in the operations folder until B7.
+
+**Preserved:** every accepted residual risk and deferred task of §22.6.
+
+**State:**
+- **Phase B:** B0–B6 complete. Pending only **B7 candidate cleanup**, which follows a successful,
+  verified production deployment and needs its own approval.
+- **TASK-056:** stays `Ready` until B7.
+- **Candidate:** still deployed behind Access, unchanged.
+- **Production:** unchanged.
+
+**Next:** TASK-058.
+- The procedure is ready in the deployment guide, gates G0–G4.
+- Still open for G0 (§22.6):
+  - the TASK-058 specification;
+  - the UUID fixture provenance (SDI-11);
+  - the SDI-03 handling of non-canonical data without a collision;
+  - the version, release PR and tag choices;
+  - the TASK-058 scope split.
+- **Stopped at the TASK-058 execution approval gate.**

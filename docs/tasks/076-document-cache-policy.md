@@ -1,6 +1,6 @@
 # TASK-076 — Explicit Document Cache Policy
 
-**Status:** Done; accepted by the Product Owner on 2026-12-24, subject to successful GitHub CI (§5.9); the authenticated deployed check stays with TASK-056 B5-4. Released as `Ready` by the Product Owner on 2026-12-23  
+**Status:** Done; accepted by the Product Owner on 2026-12-24, GitHub CI passed (PR #34 and post-merge `develop`); authenticated deployed verification accepted in TASK-056 B5-4 on 2026-12-24 (§5.10). Released as `Ready` by the Product Owner on 2026-12-23  
 **Source:** [TASK-056 B2 HTML caching assessment](056-phase-b-remote-operational-verification.md#165-authenticated-html-caching-assessment-code-and-documentation-2026-12-23)  
 **Release:** 4.0.0. Schedule before the production release; it does not block TASK-056 B3.
 
@@ -241,3 +241,15 @@ No further implementation change or local investigation is requested.
 **Still pending.**
 - GitHub CI for the Product Owner's pull request; the acceptance is conditional on it.
 - The authenticated deployed verification (5.7) within TASK-056 Phase B5-4.
+
+### 5.10 Deployed verification (TASK-056 B5-4, accepted 2026-12-24)
+
+GitHub CI passed: PR #34 run `51580881370` and post-merge `develop` run `51582326563`. The Product Owner
+confirmed the §5.7 checks on the redeployed candidate:
+- HTML `no-store`;
+- immutable JavaScript and CSS caching;
+- CSP and security headers;
+- the application loads and hydrates;
+- Watchlist and Research available.
+
+Accepted on 2026-12-24 ([TASK-056 Phase B record §22.9](056-phase-b-remote-operational-verification.md#229-b5-4-and-b6-acceptance-product-owner-2026-12-24)). The documented framework response limitations are unchanged.
