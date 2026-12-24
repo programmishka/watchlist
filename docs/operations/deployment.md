@@ -207,8 +207,9 @@ KV data is not versioned and a code rollback restores no data. Data recovery is 
    user, never *Research unavailable*); open a stock's drawer, add a review, reload the page and see
    it again; the Research Overview counts it.
 7. **Headers (4.0.0):** in the browser's developer tools, the document carries
-   `Content-Security-Policy` with a nonce and no console CSP violation appears; an `/api/` response
-   carries `Cache-Control: no-store`.
+   `Content-Security-Policy` with a nonce and `Cache-Control: no-store`, and no console CSP violation
+   appears; an `/api/` response carries `Cache-Control: no-store`; a `/_app/immutable/` script or
+   stylesheet carries `Cache-Control: public, immutable, max-age=31536000`.
 
 **Verification record (TASK-028):** steps 1–3 were confirmed manually in production with an
 allowlisted address (no address is recorded here). Step 5 was confirmed with a non-allowlisted

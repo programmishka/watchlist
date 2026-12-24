@@ -118,6 +118,20 @@ function expectApiHeaders(response: Response) {
 	);
 }
 
+function expectDocumentHeaders(response: Response) {
+	expectBaselineHeaders(response);
+	expect(response.headers.get('cache-control')).toBe('no-store');
+}
+
+/** A document as SvelteKit renders it: `text/html` without parameters. */
+function htmlResponse(body: string | null, init: ResponseInit = {}): Response {
+	const headers = new Headers(init.headers);
+	if (!headers.has('content-type')) headers.set('content-type', 'text/html');
+	return new Response(body, { ...init, headers });
+}
+
+const DOCUMENT_CSP = "script-src 'self' 'nonce-abc'; frame-ancestors 'none'";
+
 describe('handle: default-deny API authentication (TASK-072, SDI-06)', () => {
 	it.each([
 		['/api', null],
@@ -192,14 +206,14 @@ describe('handle: default-deny API authentication (TASK-072, SDI-06)', () => {
 		'does not treat %s as an API request: the page pipeline decides',
 		async (path) => {
 			const { handle } = await importHandleWith({ status: 'unauthenticated' });
-			const resolve = vi.fn(async () => new Response('<html></html>', { status: 200 }));
+			const resolve = vi.fn(async () => htmlResponse('<html></html>'));
 
 			const response = await handle({ event: hookEvent(path), resolve });
 
 			expect(resolve).toHaveBeenCalledTimes(1);
 			expect(response.status).toBe(200);
-			expectBaselineHeaders(response);
-			expect(response.headers.get('cache-control')).toBeNull();
+			// The document policy (TASK-076), not the API policy: no API CSP is added.
+			expectDocumentHeaders(response);
 			expect(response.headers.get('content-security-policy')).toBeNull();
 		}
 	);
@@ -295,20 +309,212 @@ describe('handle: API response policy (TASK-072, SDI-04)', () => {
 		expectApiHeaders(response);
 	});
 
-	it('keeps a document CSP set by SvelteKit and adds only the baseline headers', async () => {
+	it('keeps a document CSP set by SvelteKit and adds the baseline headers and the document cache policy', async () => {
 		const { handle } = await importHandleWith(AUTHENTICATED);
-		const documentCsp = "script-src 'self' 'nonce-abc'; frame-ancestors 'none'";
-		const resolve = vi.fn(
-			async () =>
-				new Response('<html></html>', {
-					headers: { 'content-type': 'text/html', 'content-security-policy': documentCsp }
-				})
+		const resolve = vi.fn(async () =>
+			htmlResponse('<html></html>', { headers: { 'content-security-policy': DOCUMENT_CSP } })
 		);
 
 		const response = await handle({ event: hookEvent('/', { routeId: '/' }), resolve });
 
-		expect(response.headers.get('content-security-policy')).toBe(documentCsp);
+		expect(response.headers.get('content-security-policy')).toBe(DOCUMENT_CSP);
+		expectDocumentHeaders(response);
+	});
+});
+
+/**
+ * TASK-076: every HTML document the SvelteKit server produces, page or error page, GET or HEAD,
+ * is `no-store`. The category comes from the response's media type, so non-HTML responses and
+ * redirects keep whatever caching they had, and `/api` keeps its own policy.
+ */
+describe('handle: document cache policy (TASK-076)', () => {
+	it.each(['text/html', 'text/html; charset=utf-8', 'Text/HTML;Charset=UTF-8'])(
+		'sets no-store on a %s document without touching its status, body, CSP or other headers',
+		async (contentType) => {
+			const { handle } = await importHandleWith(AUTHENTICATED);
+			const body = '<!doctype html><div class="app-root">loading</div>';
+			const document = new Response(body, {
+				status: 200,
+				headers: {
+					'content-type': contentType,
+					'content-security-policy': DOCUMENT_CSP,
+					link: '</_app/immutable/entry/start.js>; rel="modulepreload"'
+				}
+			});
+			const resolve = vi.fn(async () => document);
+
+			const response = await handle({ event: hookEvent('/', { routeId: '/' }), resolve });
+
+			// Headers are set in place: the body stream is neither read nor reconstructed.
+			expect(response).toBe(document);
+			expect(response.status).toBe(200);
+			expectDocumentHeaders(response);
+			expect(response.headers.get('content-type')).toBe(contentType);
+			expect(response.headers.get('content-security-policy')).toBe(DOCUMENT_CSP);
+			expect(response.headers.get('link')).toBe(
+				'</_app/immutable/entry/start.js>; rel="modulepreload"'
+			);
+			expect(await response.text()).toBe(body);
+		}
+	);
+
+	it('replaces a conflicting Cache-Control on a document, keeping unrelated headers', async () => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const resolve = vi.fn(async () =>
+			htmlResponse('<html></html>', {
+				headers: { 'cache-control': 'public, max-age=3600', etag: '"v1"', vary: 'Accept' }
+			})
+		);
+
+		const response = await handle({ event: hookEvent('/', { routeId: '/' }), resolve });
+
+		expectDocumentHeaders(response);
+		expect(response.headers.get('etag')).toBe('"v1"');
+		expect(response.headers.get('vary')).toBe('Accept');
+	});
+
+	it.each([
+		[404, 'text/html', 'rendered error page (unknown path)'],
+		[400, 'text/html', 'rendered error page (malformed URI)'],
+		[500, 'text/html; charset=utf-8', 'static error page (SvelteKit error template)']
+	])('sets no-store on an HTML %i error document (%s, %s)', async (status, contentType) => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const resolve = vi.fn(async () =>
+			htmlResponse(`<h1>${status}</h1>`, {
+				status,
+				headers: { 'content-type': contentType, 'content-security-policy': DOCUMENT_CSP }
+			})
+		);
+
+		const response = await handle({ event: hookEvent('/does-not-exist'), resolve });
+
+		expect(response.status).toBe(status);
+		expect(await response.text()).toBe(`<h1>${status}</h1>`);
+		expectDocumentHeaders(response);
+		expect(response.headers.get('content-security-policy')).toBe(DOCUMENT_CSP);
+	});
+
+	it('sets no-store on a HEAD response for a document', async () => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const resolve = vi.fn(async () =>
+			htmlResponse(null, { headers: { 'content-security-policy': DOCUMENT_CSP } })
+		);
+
+		const response = await handle({
+			event: hookEvent('/', { method: 'HEAD', routeId: '/' }),
+			resolve
+		});
+
+		expect(response.status).toBe(200);
+		expect(response.body).toBeNull();
+		expectDocumentHeaders(response);
+		expect(response.headers.get('content-security-policy')).toBe(DOCUMENT_CSP);
+	});
+
+	it.each([
+		['authenticated', AUTHENTICATED],
+		['unauthenticated', { status: 'unauthenticated' } as StubResult],
+		['invalid identity', { status: 'invalid-identity' } as StubResult]
+	])(
+		'applies the document policy independently of the authentication result (%s)',
+		async (_label, result) => {
+			const { handle } = await importHandleWith(result);
+			const resolve = vi.fn(async () => htmlResponse('<html></html>'));
+
+			const response = await handle({ event: hookEvent('/', { routeId: '/' }), resolve });
+
+			expectDocumentHeaders(response);
+		}
+	);
+
+	it('copies a document whose headers are immutable, preserving status and body', async () => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		// A `fetch` response has immutable headers; a `data:` URL needs no network.
+		const immutable = await fetch('data:text/html;charset=utf-8,%3Cp%3Eshell%3C%2Fp%3E');
+		expect(() => immutable.headers.set('x-test', '1')).toThrow();
+		const resolve = vi.fn(async () => immutable);
+
+		const response = await handle({ event: hookEvent('/', { routeId: '/' }), resolve });
+
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe('<p>shell</p>');
+		expectDocumentHeaders(response);
+	});
+
+	it.each([
+		['text/javascript; charset=utf-8', 'public, immutable, max-age=31536000'],
+		['text/css; charset=utf-8', 'public, immutable, max-age=31536000'],
+		['application/json', 'no-cache'],
+		['text/plain; charset=utf-8', 'public, max-age=0, must-revalidate'],
+		['image/svg+xml', 'public, max-age=60'],
+		['font/woff2', null],
+		['text/plain; profile="text/html"', null]
+	])(
+		'keeps the Cache-Control of a non-HTML %s response outside /api (%s)',
+		async (contentType, cacheControl) => {
+			const { handle } = await importHandleWith(AUTHENTICATED);
+			const headers = new Headers({ 'content-type': contentType });
+			if (cacheControl !== null) headers.set('cache-control', cacheControl);
+			const resolve = vi.fn(async () => new Response('x', { headers }));
+
+			const response = await handle({ event: hookEvent('/resource'), resolve });
+
+			expect(response.headers.get('cache-control')).toBe(cacheControl);
+			expect(response.headers.get('content-security-policy')).toBeNull();
+			expectBaselineHeaders(response);
+		}
+	);
+
+	it('keeps a response without a Content-Type unchanged apart from the baseline headers', async () => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const resolve = vi.fn(async () => new Response(null, { status: 204 }));
+
+		const response = await handle({ event: hookEvent('/'), resolve });
+
+		expect(response.status).toBe(204);
 		expect(response.headers.get('cache-control')).toBeNull();
 		expectBaselineHeaders(response);
+	});
+
+	it.each([
+		[
+			'SvelteKit redirect',
+			() => new Response(undefined, { status: 303, headers: { location: '/elsewhere' } }),
+			303,
+			'/elsewhere'
+		],
+		[
+			'redirect with immutable headers',
+			() => Response.redirect('https://watchlist.example.test/elsewhere', 302),
+			302,
+			'https://watchlist.example.test/elsewhere'
+		]
+	])('leaves a page %s without a cache policy', async (_label, redirect, status, location) => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const resolve = vi.fn(async () => redirect());
+
+		const response = await handle({ event: hookEvent('/somewhere'), resolve });
+
+		expect(response.status).toBe(status);
+		expect(response.headers.get('location')).toBe(location);
+		expect(response.headers.get('cache-control')).toBeNull();
+		expect(response.headers.get('content-security-policy')).toBeNull();
+		expectBaselineHeaders(response);
+	});
+
+	it('keeps the API policy, not the document policy, for an HTML error page under /api', async () => {
+		const { handle } = await importHandleWith(AUTHENTICATED);
+		const resolve = vi.fn(async () =>
+			htmlResponse('<h1>404</h1>', {
+				status: 404,
+				headers: { 'content-security-policy': DOCUMENT_CSP }
+			})
+		);
+
+		const response = await handle({ event: hookEvent('/api/route-that-does-not-exist'), resolve });
+
+		expect(response.status).toBe(404);
+		expect(await response.text()).toBe('<h1>404</h1>');
+		expectApiHeaders(response);
 	});
 });

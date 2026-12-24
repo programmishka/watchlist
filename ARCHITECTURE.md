@@ -595,7 +595,7 @@ HTTPS request (already admitted by Cloudflare Access)
 → application service(s) → domain functions, repositories, providers
 → DTO mapping → JSON response
    (any thrown error → mapErrorToResponse → stable { error: { code, message } })
-→ hooks.server.ts: security headers on every response; Cache-Control: no-store on /api (§12.3)
+→ hooks.server.ts: security headers on every response; Cache-Control: no-store on /api and HTML documents (§12.3)
 ```
 
 ### 7.2 Authentication and user identity
@@ -1832,11 +1832,33 @@ API, framework error pages):
 | `X-Content-Type-Options` | `nosniff` | all |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` | all |
 | `X-Frame-Options` | `DENY` (legacy counterpart of `frame-ancestors`) | all |
-| `Cache-Control` | `no-store`, replacing any value a handler set | `/api`, success and error alike, including the hook's own `401` |
+| `Cache-Control` | `no-store`, replacing any value a handler set | `/api`, success and error alike, including the hook's own `401`; every HTML document outside `/api` (pages and framework HTML error pages, `GET` and `HEAD`) |
 | `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` | `/api` |
 
 The policy lives in `src/lib/server/api/responseSecurity.ts`. Status codes, bodies and unrelated
-headers are unchanged.
+headers are unchanged. The hook only sets headers; it never reads or rebuilds a body (a response
+with immutable headers is copied around its unread body stream).
+
+**Cache policy by response category.**
+
+| Category | `Cache-Control` | Set by |
+| --- | --- | --- |
+| Server-rendered HTML documents and framework HTML error pages | `no-store` | the hook |
+| API responses, success and error | `no-store` | the hook |
+| Versioned static assets, `/_app/immutable/*` | `public, immutable, max-age=31536000` | adapter `_headers`, asset router |
+| Other `/_app/*` files (such as `version.json`) | `no-cache` | adapter `_headers`, asset router |
+| Files from `static/` (such as `robots.txt`) | `public, max-age=0, must-revalidate` (the asset router's default) | asset router |
+| Other responses through the hook (non-HTML outside `/api`, redirects, bodiless responses) | unchanged; nothing added | — |
+
+A document is recognised by its response's media type, `text/html` with any parameters such as
+`charset` ignored, not by the requested URL. Redirects carry no `Content-Type` and so get no cache
+policy. An `/api` request keeps the API policy whatever its response type (an authenticated
+framework `404` under `/api` is an HTML page with the API headers). The document holds no user data:
+the page `/` renders a loading shell, and all user data comes from `/api`. Still, every document
+carries a per-response CSP nonce and names the current deployment's hashed assets, so no stored copy
+is valid for reuse, and `no-store` keeps a stale shell from referencing an earlier deployment's
+assets. Because of `no-store`, browsers may keep the page out of the back-forward cache; Back and
+Forward then load it afresh, as a reload would.
 
 **Document Content-Security-Policy.** Enforced through SvelteKit's native `csp` option (`mode: 'auto'`,
 `src/lib/server/api/contentSecurityPolicy.ts`): `default-src`, `script-src`, `style-src`, `font-src`
@@ -1854,7 +1876,10 @@ rather than an inline style for the same reason.
 reaching SvelteKit: `/_app/immutable/*` keeps `Cache-Control: public, immutable, max-age=31536000` and
 `/_app/*` `no-cache` from the adapter-generated `_headers`, and assets receive none of the headers above.
 The CSRF `403`, the trailing-slash `308`, SvelteKit's internal `/_app` `404`, and any response Cloudflare
-generates itself (Access login and denial pages, edge errors) do not pass through the hook either.
+generates itself (Access login and denial pages, edge errors) do not pass through the hook either. The
+same applies to SvelteKit's last-resort error page: if the hook itself or SvelteKit's routing setup
+throws, SvelteKit renders that page outside the hook, so it carries none of these headers. Rendering
+errors inside `resolve` produce error pages that do pass through the hook.
 **HSTS** is not set by the application: it is an edge or browser property. Production is served from the
 `workers.dev` hostname ([deployment](docs/operations/deployment.md)), and the `.dev` top-level domain is
 on the browsers' HSTS preload list. No `Permissions-Policy` is sent, because the application uses no
