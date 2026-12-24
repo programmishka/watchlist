@@ -16,6 +16,12 @@ declare global {
 		// interface PageData {}
 		// interface PageState {}
 	}
+
+	/**
+	 * The root `package.json` version, replaced at build time by Vite's `define` in
+	 * `vite.config.ts` (TASK-079). Display it only through `#lib/client/appVersion`.
+	 */
+	const __APP_VERSION__: string;
 }
 
 export {};

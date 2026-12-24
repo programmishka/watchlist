@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import adapter from '@sveltejs/adapter-cloudflare';
@@ -13,7 +14,24 @@ function copyDirectives<T extends Record<string, readonly string[]>>(
 	) as { -readonly [K in keyof T]: T[K][number][] };
 }
 
+/**
+ * The root package version, the single source of the version the application displays
+ * (TASK-079). Only this one string is read from the manifest and handed to the bundles below;
+ * no other package metadata reaches them.
+ */
+const packageVersion = (
+	JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
+		version: string;
+	}
+).version;
+
 export default defineConfig({
+	// Build-time constant for the version display (TASK-079): Vite replaces `__APP_VERSION__` by
+	// a string literal in the client and the Worker bundle, in `vite dev`, `vite build` and the
+	// Vitest projects that extend this file. No runtime request, no inline script.
+	define: {
+		__APP_VERSION__: JSON.stringify(packageVersion)
+	},
 	plugins: [
 		sveltekit({
 			compilerOptions: {

@@ -12,6 +12,7 @@
 	import ResearchDashboard from '#lib/components/ResearchDashboard.svelte';
 	import ResearchOverviewControls from '#lib/components/ResearchOverviewControls.svelte';
 	import ResearchOverviewPresentation from '#lib/components/ResearchOverviewPresentation.svelte';
+	import { APP_VERSION_LABEL } from '#lib/client/appVersion.js';
 	import { overviewCountText } from '#lib/client/researchOverview.js';
 	import { MAX_COMPANY_NAME_FILTER_LENGTH } from '#lib/client/watchlistFilter.js';
 	import { MAX_WATCHLIST_NAME_LENGTH } from '#lib/shared/watchlistName.js';
@@ -421,6 +422,19 @@
 			</div>
 		{/if}
 	</main>
+
+	<!--
+		Application version (TASK-079): the build-time package version as plain, non-interactive
+		text. Part of the page shell, so it is present in every loading, empty, error and populated
+		state and in both views. It is outside `main` (the contentinfo landmark), and a normal
+		in-flow block: no fixed or sticky region, no tab stop.
+	-->
+	<footer class="app-footer">
+		<p class="app-version">
+			<span class="sr-only">Application version</span>
+			<span>{APP_VERSION_LABEL}</span>
+		</p>
+	</footer>
 </div>
 
 {#if research.drawer}
@@ -586,6 +600,18 @@
 	.research-notice.notice-info {
 		border-left-color: var(--color-primary);
 		background: #f3f7fc;
+	}
+
+	.app-footer {
+		margin-top: 1.5rem;
+		text-align: right;
+	}
+
+	.app-version {
+		margin: 0;
+		color: var(--color-text-muted);
+		font-size: 0.8rem;
+		overflow-wrap: anywhere;
 	}
 
 	.count {
