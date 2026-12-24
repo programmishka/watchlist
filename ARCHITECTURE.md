@@ -1316,10 +1316,16 @@ layout space.
   directly. It fills the remaining slots with the earliest inactive Watchlists and moves the
   rest into a native `<details>` disclosure. Server order is preserved and identity is by
   `id`, because names may repeat. The active tab has a compact remove control
-  (`Remove watchlist "<name>"`) rendered as a sibling of the tab button, not nested inside it.
+  (`Remove watchlist "<name>"`). It is neither nested inside the tab button nor a descendant of the
+  tablist, which owns only `role="tab"` elements: it follows the tablist in the DOM, the tablist
+  generates no box (`display: contents`), and CSS `order` renders the control directly after the
+  active tab. Its place in the Tab sequence is therefore after the last directly visible tab.
 - **Accessibility.** Native elements are used wherever possible: `<details>`,
   `window.confirm()`, `role="tablist"`, `aria-sort` on sortable headers, and visually hidden
-  but present labels. Errors use `role="alert"`; non-fatal warnings use `role="status"`.
+  but present labels. Errors use `role="alert"`; non-fatal warnings use `role="status"`. The
+  document has one stable title, `Watchlist`, set in the root layout (server-rendered, never user
+  data). The page header is the banner; everything below it, in every loading, empty, populated and
+  error state, is inside the single native `<main>` landmark (the modal Research dialog stays outside).
 
 ### 10.6 Research workspace, indicators and detail drawer
 
@@ -1995,7 +2001,9 @@ and recorded by the Product Owner, not here. Procedures are in
   starts with HMR disabled so that no file-system event during a run can reload a page under test
   ([E2E reliability investigation](docs/development/e2e-reliability-investigation.md)), with every `/api/*`
   call intercepted in the browser, Research endpoints included (an automatic default fixture in
-  `tests/e2e/support/test.ts` mocks them for the Valuation specs). Workers are pinned to 4, following
+  `tests/e2e/support/test.ts` mocks them for the Valuation specs). `accessibility.spec.ts` adds axe checks
+  (`@axe-core/playwright`, development-only) for the document title, the main landmark and the tablist's
+  owned children, next to role and structure assertions. Workers are pinned to 4, following
   evidence of flaky failures at higher parallelism. The dev server relaxes the style directives of the
   document CSP, so these tests see the development policy; the production policy is covered by unit
   tests of the policy and by manual runs against the built Worker, not by CI

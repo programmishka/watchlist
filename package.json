@@ -33,6 +33,7 @@
 		"deploy": "node scripts/deploy-ordered.mjs"
 	},
 	"devDependencies": {
+		"@axe-core/playwright": "^4.14.1",
 		"@cloudflare/vitest-plugin": "1.11.1",
 		"@eslint/js": "^10.0.1",
 		"@playwright/test": "^1.62.1",

@@ -121,111 +121,117 @@
 		<h1 id="page-heading" tabindex="-1">Watchlist</h1>
 	</header>
 
-	{#if research.notices.length > 0}
-		<div class="research-notices" role="region" aria-label="Research notifications">
-			{#each research.notices as notice (notice.id)}
-				<p
-					class="status research-notice notice-{notice.kind}"
-					role={notice.kind === 'error' ? 'alert' : 'status'}
-				>
-					<span>{notice.message}</span>
-					<button
-						type="button"
-						class="btn btn-compact"
-						aria-label="Dismiss notification"
-						onclick={() => research.dismissNotice(notice.id)}>Dismiss</button
+	<!--
+		The single main landmark (TASK-075): everything below the banner header, in every loading,
+		empty, populated and error state. An unstyled block, so it adds no layout of its own. The
+		modal Research dialog stays outside it.
+	-->
+	<main>
+		{#if research.notices.length > 0}
+			<div class="research-notices" role="region" aria-label="Research notifications">
+				{#each research.notices as notice (notice.id)}
+					<p
+						class="status research-notice notice-{notice.kind}"
+						role={notice.kind === 'error' ? 'alert' : 'status'}
 					>
-				</p>
-			{/each}
-		</div>
-	{/if}
+						<span>{notice.message}</span>
+						<button
+							type="button"
+							class="btn btn-compact"
+							aria-label="Dismiss notification"
+							onclick={() => research.dismissNotice(notice.id)}>Dismiss</button
+						>
+					</p>
+				{/each}
+			</div>
+		{/if}
 
-	{#if workspace.metadataStatus === 'loading'}
-		<p class="status">Loading watchlists…</p>
-	{:else if workspace.metadataStatus === 'error'}
-		<p class="status status-error" role="alert">
-			{workspace.metadataError?.message ?? 'Failed to load watchlists.'}
-		</p>
-	{:else}
-		<!--
+		{#if workspace.metadataStatus === 'loading'}
+			<p class="status">Loading watchlists…</p>
+		{:else if workspace.metadataStatus === 'error'}
+			<p class="status status-error" role="alert">
+				{workspace.metadataError?.message ?? 'Failed to load watchlists.'}
+			</p>
+		{:else}
+			<!--
 			Consolidated watchlist bar (TASK-034 §16, §21): tabs and Watchlist
 			creation share one compact row instead of separate full-width rows.
 			Per-tab deletion is now owned by WatchlistTabs itself (adjacent to the
 			active tab), so there is no separate standalone delete button here.
 		-->
-		<section class="watchlist-bar" aria-label="Watchlist management">
-			<div class="tabs-wrapper">
-				{#if workspace.watchlists.length > 0}
-					<WatchlistTabs
-						watchlists={workspace.watchlists}
-						activeWatchlistId={workspace.activeWatchlistId}
-						disabled={workspace.managementBusy}
-						deleteBusy={workspace.deleteStatus === 'deleting'}
-						onSelect={workspace.selectWatchlist}
-						onDeleteActive={handleDeleteClick}
-					/>
-				{/if}
-			</div>
+			<section class="watchlist-bar" aria-label="Watchlist management">
+				<div class="tabs-wrapper">
+					{#if workspace.watchlists.length > 0}
+						<WatchlistTabs
+							watchlists={workspace.watchlists}
+							activeWatchlistId={workspace.activeWatchlistId}
+							disabled={workspace.managementBusy}
+							deleteBusy={workspace.deleteStatus === 'deleting'}
+							onSelect={workspace.selectWatchlist}
+							onDeleteActive={handleDeleteClick}
+						/>
+					{/if}
+				</div>
 
-			<form
-				class="create-form"
-				onsubmit={(event) => {
-					event.preventDefault();
-					workspace.createWatchlist();
-				}}
-			>
-				<label class="sr-only" for="new-watchlist-name">Watchlist name</label>
-				<input
-					id="new-watchlist-name"
-					class="field-input create-input"
-					type="text"
-					placeholder="New watchlist name"
-					maxlength={MAX_WATCHLIST_NAME_LENGTH}
-					bind:value={workspace.newWatchlistName}
-					disabled={workspace.managementBusy}
-					autocomplete="off"
-				/>
-				<button
-					type="submit"
-					class="btn btn-primary"
-					aria-label="Add watchlist"
-					aria-busy={workspace.createStatus === 'creating'}
-					disabled={workspace.createDisabled}
+				<form
+					class="create-form"
+					onsubmit={(event) => {
+						event.preventDefault();
+						workspace.createWatchlist();
+					}}
 				>
-					+
-				</button>
-			</form>
-		</section>
+					<label class="sr-only" for="new-watchlist-name">Watchlist name</label>
+					<input
+						id="new-watchlist-name"
+						class="field-input create-input"
+						type="text"
+						placeholder="New watchlist name"
+						maxlength={MAX_WATCHLIST_NAME_LENGTH}
+						bind:value={workspace.newWatchlistName}
+						disabled={workspace.managementBusy}
+						autocomplete="off"
+					/>
+					<button
+						type="submit"
+						class="btn btn-primary"
+						aria-label="Add watchlist"
+						aria-busy={workspace.createStatus === 'creating'}
+						disabled={workspace.createDisabled}
+					>
+						+
+					</button>
+				</form>
+			</section>
 
-		{#if workspace.createError}
-			<p class="status status-error" role="alert">
-				Couldn't create watchlist: {workspace.createError.message}
-			</p>
+			{#if workspace.createError}
+				<p class="status status-error" role="alert">
+					Couldn't create watchlist: {workspace.createError.message}
+				</p>
+			{/if}
+
+			{#if workspace.deleteError}
+				<p class="status status-error" role="alert">
+					Couldn't delete watchlist: {workspace.deleteError.message}
+				</p>
+			{/if}
+
+			{#if workspace.tabSwitchError}
+				<p class="status status-error" role="alert">
+					Couldn't switch watchlist: {workspace.tabSwitchError.message}
+				</p>
+			{/if}
+
+			{#if workspace.watchlists.length > 0 && workspace.activeWatchlistId}
+				<WorkspaceViewSwitch value={view} onChange={(next) => (view = next)} />
+			{/if}
 		{/if}
 
-		{#if workspace.deleteError}
-			<p class="status status-error" role="alert">
-				Couldn't delete watchlist: {workspace.deleteError.message}
-			</p>
-		{/if}
-
-		{#if workspace.tabSwitchError}
-			<p class="status status-error" role="alert">
-				Couldn't switch watchlist: {workspace.tabSwitchError.message}
-			</p>
-		{/if}
-
-		{#if workspace.watchlists.length > 0 && workspace.activeWatchlistId}
-			<WorkspaceViewSwitch value={view} onChange={(next) => (view = next)} />
-		{/if}
-	{/if}
-
-	{#if workspace.watchlists.length === 0}
-		<p class="status empty-state">No watchlist has been created yet.</p>
-	{:else}
-		<div class="content">
-			{#if workspace.activeWatchlistId && view === 'valuation'}
-				<!--
+		{#if workspace.watchlists.length === 0}
+			<p class="status empty-state">No watchlist has been created yet.</p>
+		{:else}
+			<div class="content">
+				{#if workspace.activeWatchlistId && view === 'valuation'}
+					<!--
 					Compact primary workspace toolbar (TASK-034 §21-38): stock
 					mutation, table presentation, and allocation form three logical
 					groups within one flex row that wraps as space runs out. The
@@ -233,149 +239,150 @@
 					filtering/allocating an empty watchlist is meaningless, and the
 					lone stock-add control remains available to add the first stock.
 				-->
-				<div class="workspace-toolbar">
-					<StockAddForm
-						value={workspace.newStockSymbol}
-						disabled={workspace.managementBusy}
-						busy={workspace.stockMutationBusy}
-						onInput={(value) => (workspace.newStockSymbol = value)}
-						onAdd={workspace.addStock}
-					/>
-
-					{#if workspace.activeViewStatus === 'loaded' && workspace.activeView && workspace.activeView.stocks.length > 0}
-						<div class="toolbar-group filter-group">
-							<label class="sr-only" for="company-name-filter"> Filter by company name </label>
-							<input
-								id="company-name-filter"
-								class="field-input filter-input"
-								type="text"
-								placeholder="Filter by company name"
-								maxlength={MAX_COMPANY_NAME_FILTER_LENGTH}
-								bind:value={workspace.companyNameFilter}
-								autocomplete="off"
-							/>
-						</div>
-
-						<InvestmentAllocationControls
-							value={workspace.totalSavingsInput}
+					<div class="workspace-toolbar">
+						<StockAddForm
+							value={workspace.newStockSymbol}
 							disabled={workspace.managementBusy}
-							busy={workspace.allocationBusy}
-							inputInvalid={workspace.allocationInputError !== undefined}
-							hasFeedback={workspace.allocationInputError !== undefined ||
-								workspace.allocationError !== undefined}
-							result={workspace.investmentAllocation}
-							onInput={(value) => (workspace.totalSavingsInput = value)}
-							onCalculate={workspace.calculateAllocation}
-						/>
-					{/if}
-				</div>
-
-				{#if workspace.stockSymbolValidationError}
-					<p class="status status-error" role="alert">{workspace.stockSymbolValidationError}</p>
-				{:else if workspace.stockMutationError}
-					<p class="status status-error" role="alert">{workspace.stockMutationError.message}</p>
-				{/if}
-
-				{#if workspace.allocationInputError}
-					<p id="allocation-feedback" class="status status-error" role="alert">
-						{workspace.allocationInputError}
-					</p>
-				{:else if workspace.allocationError}
-					<p id="allocation-feedback" class="status status-error" role="alert">
-						{workspace.allocationError.message}
-					</p>
-				{/if}
-			{/if}
-
-			{#if workspace.activeViewStatus === 'loading'}
-				<p class="status">Loading watchlist…</p>
-			{:else if workspace.activeViewStatus === 'error'}
-				<p class="status status-error" role="alert">
-					{workspace.activeViewError?.message ?? 'Failed to load watchlist.'}
-				</p>
-			{:else if workspace.activeViewStatus === 'loaded' && workspace.activeView && view === 'research'}
-				{#if overview}
-					<ResearchDashboard
-						counts={overview.counts}
-						selected={overview.filters.statusFilter}
-						summaryStatus={overview.summaryStatus}
-						membershipTruncated={overview.membershipTruncated}
-						onToggle={research.toggleOverviewStatus}
-						onRetry={research.retrySummaries}
-					/>
-
-					{#if overview.counts.total === 0}
-						<p class="status empty-state">This watchlist is empty.</p>
-					{:else}
-						<ResearchOverviewControls
-							filters={overview.filters}
-							counts={overview.counts}
-							filtered={overview.filtered}
-							onNameFilter={research.setOverviewNameFilter}
-							onStatusFilter={research.setOverviewStatusFilter}
-							onClear={research.clearOverviewFilters}
+							busy={workspace.stockMutationBusy}
+							onInput={(value) => (workspace.newStockSymbol = value)}
+							onAdd={workspace.addStock}
 						/>
 
-						{#if overview.rows.length === 0}
-							<p class="status filtered-empty">No stocks match the current filters.</p>
-						{:else}
-							<ResearchOverviewPresentation
-								rows={overview.rows}
-								sort={overview.sort}
-								onSort={research.changeOverviewSort}
-								onOpenResearch={research.openDrawer}
+						{#if workspace.activeViewStatus === 'loaded' && workspace.activeView && workspace.activeView.stocks.length > 0}
+							<div class="toolbar-group filter-group">
+								<label class="sr-only" for="company-name-filter"> Filter by company name </label>
+								<input
+									id="company-name-filter"
+									class="field-input filter-input"
+									type="text"
+									placeholder="Filter by company name"
+									maxlength={MAX_COMPANY_NAME_FILTER_LENGTH}
+									bind:value={workspace.companyNameFilter}
+									autocomplete="off"
+								/>
+							</div>
+
+							<InvestmentAllocationControls
+								value={workspace.totalSavingsInput}
+								disabled={workspace.managementBusy}
+								busy={workspace.allocationBusy}
+								inputInvalid={workspace.allocationInputError !== undefined}
+								hasFeedback={workspace.allocationInputError !== undefined ||
+									workspace.allocationError !== undefined}
+								result={workspace.investmentAllocation}
+								onInput={(value) => (workspace.totalSavingsInput = value)}
+								onCalculate={workspace.calculateAllocation}
 							/>
 						{/if}
+					</div>
 
-						<p class="count">
-							{overviewCountText(overview.counts.total, overview.rows.length, overview.filtered)}
+					{#if workspace.stockSymbolValidationError}
+						<p class="status status-error" role="alert">{workspace.stockSymbolValidationError}</p>
+					{:else if workspace.stockMutationError}
+						<p class="status status-error" role="alert">{workspace.stockMutationError.message}</p>
+					{/if}
+
+					{#if workspace.allocationInputError}
+						<p id="allocation-feedback" class="status status-error" role="alert">
+							{workspace.allocationInputError}
+						</p>
+					{:else if workspace.allocationError}
+						<p id="allocation-feedback" class="status status-error" role="alert">
+							{workspace.allocationError.message}
 						</p>
 					{/if}
 				{/if}
-			{:else if workspace.activeViewStatus === 'loaded' && workspace.activeView}
-				{#each workspace.activeView.warnings as warning (warning.code)}
-					<p class="status status-warning" role="status">{warning.message}</p>
-				{/each}
 
-				{#if research.summaryStatus === 'unavailable'}
-					<p class="status status-warning research-status" role="status">
-						<span>Research status could not be loaded. Valuation is not affected.</span>
-						<button type="button" class="btn btn-compact" onclick={research.retrySummaries}
-							>Retry</button
-						>
+				{#if workspace.activeViewStatus === 'loading'}
+					<p class="status">Loading watchlist…</p>
+				{:else if workspace.activeViewStatus === 'error'}
+					<p class="status status-error" role="alert">
+						{workspace.activeViewError?.message ?? 'Failed to load watchlist.'}
 					</p>
-				{:else if research.summaryStatus === 'loaded' && research.membershipTruncated}
-					<p class="status research-status" role="status">
-						Research status is only loaded for the first 1,000 stocks of this watchlist; the others
-						show “Research not loaded”.
-					</p>
-				{/if}
+				{:else if workspace.activeViewStatus === 'loaded' && workspace.activeView && view === 'research'}
+					{#if overview}
+						<ResearchDashboard
+							counts={overview.counts}
+							selected={overview.filters.statusFilter}
+							summaryStatus={overview.summaryStatus}
+							membershipTruncated={overview.membershipTruncated}
+							onToggle={research.toggleOverviewStatus}
+							onRetry={research.retrySummaries}
+						/>
 
-				{#if workspace.activeView.stocks.length === 0}
-					<p class="status empty-state">This watchlist is empty.</p>
-				{:else if workspace.filteredStocks.length === 0}
-					<p class="status filtered-empty">No stocks match the current filter.</p>
-				{:else}
-					<StockPresentation
-						stocks={workspace.visibleStocks}
-						sort={workspace.sort}
-						busy={workspace.managementBusy}
-						allocationBySymbol={workspace.allocationBySymbol}
-						onSort={workspace.changeSort}
-						onRemove={workspace.removeStock}
-						onSaveTargetPrice={workspace.saveTargetPrice}
-						onClearTargetPrice={workspace.clearTargetPrice}
-						researchIndicatorFor={indicatorFor}
-						onOpenResearch={research.openDrawer}
-					/>
-				{/if}
+						{#if overview.counts.total === 0}
+							<p class="status empty-state">This watchlist is empty.</p>
+						{:else}
+							<ResearchOverviewControls
+								filters={overview.filters}
+								counts={overview.counts}
+								filtered={overview.filtered}
+								onNameFilter={research.setOverviewNameFilter}
+								onStatusFilter={research.setOverviewStatusFilter}
+								onClear={research.clearOverviewFilters}
+							/>
 
-				{#if workspace.activeView.stocks.length > 0}
-					<p class="count">{workspace.stockCountText}</p>
+							{#if overview.rows.length === 0}
+								<p class="status filtered-empty">No stocks match the current filters.</p>
+							{:else}
+								<ResearchOverviewPresentation
+									rows={overview.rows}
+									sort={overview.sort}
+									onSort={research.changeOverviewSort}
+									onOpenResearch={research.openDrawer}
+								/>
+							{/if}
+
+							<p class="count">
+								{overviewCountText(overview.counts.total, overview.rows.length, overview.filtered)}
+							</p>
+						{/if}
+					{/if}
+				{:else if workspace.activeViewStatus === 'loaded' && workspace.activeView}
+					{#each workspace.activeView.warnings as warning (warning.code)}
+						<p class="status status-warning" role="status">{warning.message}</p>
+					{/each}
+
+					{#if research.summaryStatus === 'unavailable'}
+						<p class="status status-warning research-status" role="status">
+							<span>Research status could not be loaded. Valuation is not affected.</span>
+							<button type="button" class="btn btn-compact" onclick={research.retrySummaries}
+								>Retry</button
+							>
+						</p>
+					{:else if research.summaryStatus === 'loaded' && research.membershipTruncated}
+						<p class="status research-status" role="status">
+							Research status is only loaded for the first 1,000 stocks of this watchlist; the
+							others show “Research not loaded”.
+						</p>
+					{/if}
+
+					{#if workspace.activeView.stocks.length === 0}
+						<p class="status empty-state">This watchlist is empty.</p>
+					{:else if workspace.filteredStocks.length === 0}
+						<p class="status filtered-empty">No stocks match the current filter.</p>
+					{:else}
+						<StockPresentation
+							stocks={workspace.visibleStocks}
+							sort={workspace.sort}
+							busy={workspace.managementBusy}
+							allocationBySymbol={workspace.allocationBySymbol}
+							onSort={workspace.changeSort}
+							onRemove={workspace.removeStock}
+							onSaveTargetPrice={workspace.saveTargetPrice}
+							onClearTargetPrice={workspace.clearTargetPrice}
+							researchIndicatorFor={indicatorFor}
+							onOpenResearch={research.openDrawer}
+						/>
+					{/if}
+
+					{#if workspace.activeView.stocks.length > 0}
+						<p class="count">{workspace.stockCountText}</p>
+					{/if}
 				{/if}
-			{/if}
-		</div>
-	{/if}
+			</div>
+		{/if}
+	</main>
 </div>
 
 {#if research.drawer}
