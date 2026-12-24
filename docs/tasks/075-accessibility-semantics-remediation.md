@@ -1,6 +1,6 @@
 # TASK-075 — Accessibility Semantics Remediation
 
-**Status:** Done; accepted by the Product Owner on 2026-12-24, subject to successful GitHub CI, with a documented Safari compatibility limitation (§6.11); the deployed Lighthouse recheck stays with TASK-056 B5-4  
+**Status:** Done; accepted by the Product Owner on 2026-12-24, with a documented Safari compatibility limitation (§6.11); GitHub CI passed (PR #33 and post-merge `develop`); deployed verification accepted in TASK-056 B5-4 on 2026-12-24 (§6.13)  
 **Source:** TASK-056 Phase B, B2-2 Lighthouse audit (2026-12-23), [B2 record](056-phase-b-remote-operational-verification.md#162-browser-results-product-owner-2026-12-23)  
 **Release:** 4.0.0. Schedule before the production release; it does not block TASK-056 B3.
 
@@ -459,3 +459,13 @@ configuration change was made (`failOnFlakyTests` stays enabled).
 
 Pending: GitHub CI on the Product Owner's next push.
 
+### 6.13 Deployed verification (TASK-056 B5-4, accepted 2026-12-24)
+
+GitHub CI passed: PR #33 run `51571142777` and post-merge `develop` run `51576494773`. On the redeployed
+candidate the Product Owner confirmed:
+- the document title and the main landmark;
+- the delete confirmation and its cancellation;
+- Lighthouse (mobile): Performance 100, **Accessibility 100**, Best Practices 100, SEO 91.
+
+Accepted by the Product Owner on 2026-12-24 ([TASK-056 Phase B record §22.9](056-phase-b-remote-operational-verification.md#229-b5-4-and-b6-acceptance-product-owner-2026-12-24)). The Safari limitation (§6.11) is unchanged and
+stays with TASK-057.

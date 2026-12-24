@@ -280,3 +280,10 @@ is deployed.
 **Still pending.**
 - GitHub CI for the Product Owner's pull request; the acceptance is conditional on it.
 - The deployed verification (12.6) in TASK-056 Phase B5-4 and TASK-058.
+
+## 14. Deployed verification (TASK-056 B5-4, accepted 2026-12-24)
+
+GitHub CI passed: PR #35 run `51586442458` and post-merge `develop` run `51588177328` (`1d76f62`). On the
+redeployed candidate the footer showed `v3.2.1` for S1 and S2, the `package.json` version of the
+deployed build. The Product Owner accepted it on 2026-12-24 ([TASK-056 Phase B record §22.9](056-phase-b-remote-operational-verification.md#229-b5-4-and-b6-acceptance-product-owner-2026-12-24)). The check of the released version
+(`v4.0.0` in production) remains with TASK-058.
