@@ -12,6 +12,8 @@ import { mockWatchlistView, mockWatchlistsMetadata } from './support/watchlistRo
  * workflows (no `securitypolicyviolation` event, no console error). Under `vite dev` SvelteKit
  * adds 'unsafe-inline' to `style-src` for Vite's injected styles; the production `style-src 'self'`
  * is verified against the built Worker (task record).
+ *
+ * TASK-076: every HTML document the server produces (page, error page, HEAD) is `no-store`.
  */
 
 async function recordProblems(page: Page) {
@@ -71,6 +73,7 @@ test.describe('Document security headers and CSP', () => {
 		expect(headers['x-content-type-options']).toBe('nosniff');
 		expect(headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
 		expect(headers['x-frame-options']).toBe('DENY');
+		expect(headers['cache-control']).toBe('no-store');
 		expect(headers['content-security-policy-report-only']).toBeUndefined();
 
 		const csp = directives(headers['content-security-policy'] ?? '');
@@ -87,6 +90,27 @@ test.describe('Document security headers and CSP', () => {
 			expect(values).not.toContain('*');
 		}
 		expect(scriptSrc).not.toContain("'unsafe-inline'");
+	});
+
+	test('applies the same no-store document policy to an HTML error page and to HEAD', async ({
+		page
+	}) => {
+		const errorPage = await page.goto('/does-not-exist');
+
+		expect(errorPage?.status()).toBe(404);
+		const errorHeaders = errorPage!.headers();
+		expect(errorHeaders['content-type']).toMatch(/^text\/html/);
+		expect(errorHeaders['cache-control']).toBe('no-store');
+		expect(errorHeaders['x-content-type-options']).toBe('nosniff');
+		expect(errorHeaders['content-security-policy']).toContain("frame-ancestors 'none'");
+
+		const head = await page.request.head('/');
+
+		expect(head.status()).toBe(200);
+		const headHeaders = head.headers();
+		expect(headHeaders['content-type']).toMatch(/^text\/html/);
+		expect(headHeaders['cache-control']).toBe('no-store');
+		expect(headHeaders['content-security-policy']).toContain("frame-ancestors 'none'");
 	});
 
 	test('hydrates and runs the Valuation and Research workflows without CSP violations or console errors', async ({
