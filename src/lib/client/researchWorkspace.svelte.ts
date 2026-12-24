@@ -258,7 +258,10 @@ export interface ResearchNotice {
 
 export interface ResearchWorkspaceOptions {
 	readonly api?: ResearchApi;
-	/** Asked before a dirty draft is discarded. Defaults to "yes". The page supplies `window.confirm`. */
+	/**
+	 * Asked before a dirty draft is discarded; `true` discards. Defaults to "yes". The page supplies an
+	 * application-owned confirmation dialog (TASK-075, `deferredConfirmation`).
+	 */
 	readonly confirmDiscard?: (message: string) => boolean;
 	readonly now?: () => Date;
 	readonly createRetryKey?: () => string;
@@ -973,7 +976,7 @@ export class ResearchWorkspace {
 	/**
 	 * Selects a section of the drawer. Selecting History for the first time loads
 	 * its first page; nothing is requested before that. Leaving the form for
-	 * History follows the drawer's discard policy: a dirty draft needs the native
+	 * History follows the drawer's discard policy: a dirty draft needs the
 	 * confirmation (declining keeps the form: returns `false`), a draft with an
 	 * unresolved save is kept for its symbol and the save carries on, a clean
 	 * draft is dropped. Returning to Current review needs no policy.

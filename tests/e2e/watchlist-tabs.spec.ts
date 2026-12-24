@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { confirmWatchlistDeletion } from './support/confirmation';
 import { AAPL_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
 import {
 	mockCreateWatchlist,
@@ -612,8 +613,7 @@ test.describe('Responsive watchlist navigation', () => {
 		const overflowToggle = page.getByRole('button', { name: /^More|^Watchlists/ });
 		await expect(overflowToggle).toHaveAttribute('aria-disabled', 'false');
 
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "List 1"' }).click();
+		await confirmWatchlistDeletion(page, 'List 1');
 
 		await expect(overflowToggle).toHaveAttribute('aria-disabled', 'true');
 		// A disabled `aria-disabled="true"` control is not normally clickable;

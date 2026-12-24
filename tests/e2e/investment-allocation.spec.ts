@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { confirmWatchlistDeletion } from './support/confirmation';
 import type { Page } from '@playwright/test';
 import {
 	AAPL_STOCK,
@@ -637,8 +638,7 @@ test.describe('Investment allocation', () => {
 		await page.getByRole('button', { name: 'Calculate investment allocation' }).click();
 		await expect(page.getByText('Allocated savings: €997')).toBeVisible();
 
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
 			'aria-selected',

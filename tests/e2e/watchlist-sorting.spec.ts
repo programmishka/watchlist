@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { confirmWatchlistDeletion } from './support/confirmation';
 import type { Page } from '@playwright/test';
 import { waitForResearchSettled } from './support/researchRoutes';
 import { ZERO_YIELD_STOCK } from './fixtures/stocks';
@@ -427,8 +428,7 @@ test.describe('Watchlist table sorting', () => {
 		await sortButton(page, 'Price').click();
 		await expect(columnHeader(page, 'Price')).toHaveAttribute('aria-sort', 'ascending');
 
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(symbolColumnLocator(page)).toHaveText(['GAW.L', 'SAP.DE']);
 		await expect(columnHeader(page, 'Name')).toHaveAttribute('aria-sort', 'ascending');

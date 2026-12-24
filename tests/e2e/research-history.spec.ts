@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { answerDiscard, confirmationDialog } from './support/confirmation';
 import type { Locator, Page } from '@playwright/test';
 import { AAPL_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
 import {
@@ -718,22 +719,15 @@ test.describe('Drafts and navigation', () => {
 		await dialog.getByRole('button', { name: 'Add review' }).click();
 		await dialog.getByLabel('Review date').fill('2026-12-10');
 
-		const messages: string[] = [];
-		page.once('dialog', async (native) => {
-			messages.push(native.message());
-			await native.dismiss();
-		});
 		await historyTab(dialog).click();
+		await answerDiscard(page, 'keep');
 
-		await expect.poll(() => messages).toEqual(['Discard your unsaved review?']);
 		await expect(currentTab(dialog)).toHaveAttribute('aria-selected', 'true');
 		await expect(dialog.getByLabel('Review date')).toHaveValue('2026-12-10');
 		expect(calls.history).toHaveLength(0);
 
-		page.once('dialog', async (native) => {
-			await native.accept();
-		});
 		await historyTab(dialog).click();
+		await answerDiscard(page, 'discard');
 		await expect(entries(dialog)).toHaveCount(3);
 
 		// The draft was discarded by the user's choice; Current review shows the details again.
@@ -760,15 +754,10 @@ test.describe('Drafts and navigation', () => {
 		await dialog.getByRole('button', { name: 'Save review' }).click();
 		await expect(dialog.getByRole('button', { name: 'Saving…' })).toBeVisible();
 
-		// An unresolved save is neither cancelled nor questioned by navigation (no native prompt).
-		let prompted = false;
-		page.once('dialog', async (native) => {
-			prompted = true;
-			await native.dismiss();
-		});
+		// An unresolved save is neither cancelled nor questioned by navigation (no confirmation).
 		await historyTab(dialog).click();
 		await expect(entries(dialog)).toHaveCount(3);
-		expect(prompted).toBe(false);
+		await expect(confirmationDialog(page)).toHaveCount(0);
 
 		hold.open();
 		await expect(dialog.getByTestId('research-feedback')).toContainText('Review for AAPL saved.');

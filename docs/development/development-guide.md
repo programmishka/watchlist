@@ -242,6 +242,26 @@ npm run test:e2e:ui     # interactive
   return `RESEARCH_NETWORK_FAILURE` to simulate a lost response. The Research specs are
   `research-indicators`, `research-drawer` and `research-layout` (measured fit and review screenshots,
   attached to the report).
+- Accessibility regression checks live in `accessibility.spec.ts` (TASK-075). They run axe through
+  `@axe-core/playwright` (a development dependency; never imported by application code, so it is not
+  part of the Worker bundle) restricted to the rules fixed after the TASK-056 B2 Lighthouse audit:
+  `aria-required-children`, `document-title` and `landmark-one-main`. Each scan asserts no violations
+  and that every applicable rule actually evaluated a node (it appears in axe's `passes`), and the
+  spec keeps role and structure assertions next to axe. Run it alone with
+  `npx playwright test accessibility`. When a UI change adds a state or a tablist-like widget, cover
+  it here with mocked data; to extend the scan to further rules, add them to the rule list after
+  fixing their findings. Never disable a rule or exclude a component to make a scan pass. When
+  diagnosing, `new AxeBuilder({ page }).analyze()` without `withRules` lists every violation.
+- Destructive confirmations use the application's `ConfirmDialog`, never a native browser dialog
+  (TASK-075). The `test` from `tests/e2e/support/test.ts` also has an automatic fixture that fails a
+  test in which the page opens any native `alert`, `confirm` or `prompt`. Do not register
+  `page.on('dialog')` handlers: Playwright's `dialog.accept()` and `dialog.dismiss()` answer a native
+  dialog through the DevTools protocol and never exercise its keyboard behaviour. Answer the
+  application dialog with the helpers in `tests/e2e/support/confirmation.ts`
+  (`confirmWatchlistDeletion`, `requestWatchlistDeletion`, `answerDiscard`, `confirmationDialog`).
+  Keyboard behaviour (initial focus, Enter, Space, Escape, Tab cycling, auto-repeated Enter via
+  repeated `keyboard.down('Enter')`, focus return) is covered with real key input in
+  `destructive-confirmation.spec.ts`.
 - Workers are pinned to 4. Higher parallelism produced intermittent failures on an 8-core machine,
   so change this number only on evidence.
 - Under `CI=true` (set by GitHub Actions) the configuration retries a failed test twice, records a
