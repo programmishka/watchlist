@@ -20,6 +20,7 @@ Start with the repository [`README.md`](../README.md) for the product overview, 
 | Production diagnostics and health signals | [`operations/diagnostics.md`](operations/diagnostics.md) | Operator |
 | Backup and recovery (Valuation KV procedure; Research recovery, currently blocked) | [`operations/recovery.md`](operations/recovery.md) | Product Owner (operator) |
 | Task specifications and implementation history | [`tasks/`](tasks/) | Product Owner, agents, historians |
+| Release notes (source of the GitHub release text) | [`releases/`](releases/) | Everyone |
 
 ## Supporting evidence and historical records
 

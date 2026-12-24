@@ -99,6 +99,11 @@ label, results) in the operations folder, never in the repository.
 | G3 | Steps 9–12: deployment and verification | G2 passed; no SDI-03 collision (step 8) |
 | G4 | Step 13: release records, then the separate B7 candidate cleanup | G3 verified |
 
+For the 4.0.0 release, TASK-058 (§14) groups these gates into consolidated Product Owner approvals.
+*Approval B* covers G1–G3. Its steps run in sequence without a separate approval in between, as long
+as every preceding check passes; every **Stop** still applies. *Approval C* covers the smoke-test
+acceptance and G4. The B7 cleanup needs its own approval (*Approval D*).
+
 **Preparation (G1)**
 
 1. **Release commit.** The approved release commit is on `main`, reached by pull request, and GitHub CI
@@ -108,7 +113,14 @@ label, results) in the operations folder, never in the repository.
    `git diff --stat 1d76f62 <release commit> -- src scripts static wrangler.jsonc vite.config.ts svelte.config.js tsconfig.json package.json package-lock.json`
    shows only the version lines. **Stop** on any other code difference: it would need a new candidate
    check.
-2. **Workstation.** A clean checkout of the release commit (`git status` empty) and `npm ci`. Record
+   **Release tag (before any deployment).** With the Product Owner's authorization, create the tag
+   `4.0.0` on this commit. This is the existing tag convention: no `v` prefix, while the footer shows
+   `v4.0.0`. First, `git tag -l 4.0.0` must print nothing; never move, overwrite or recreate an
+   existing tag. Then `git tag 4.0.0 <release commit>` and `git push origin 4.0.0`, and
+   `git rev-parse 4.0.0^{commit}` must print the release commit. If production verification fails
+   later, the tag stays, and the release state is reported.
+2. **Workstation.** A clean checkout of the tag `4.0.0` (`git status` empty;
+   `git rev-parse HEAD` is the release commit) and `npm ci`. Record
    `node --version` and `npx wrangler --version`; the candidate was built with Node.js 26.8.1 and
    Wrangler 4.172.1 (the locked version; do not upgrade for the release).
    `env | grep -E '^(RESEARCH_STORE_|ACCESS_|CLOUDFLARE_|CF_)'` prints nothing. Use an operations folder outside the
@@ -145,10 +157,18 @@ label, results) in the operations folder, never in the repository.
    and without further remote reads, count the SDI-03 categories A–D of the
    [TASK-071 inventory](../tasks/071-legacy-symbol-compatibility.md#113-production-inventory--product-owner-only-read-only-dashboard-aggregate-counts)
    and record the aggregates only (number of users, Watchlists and symbols; counts A–D). Handling
-   (decided 2026-12-23): no non-canonical data → no migration. **Stop** and report on any
-   normalization collision before any change. Non-canonical data without a collision is reported for
-   the Product Owner's decision (TASK-056 Phase B record §22.6). Retention: at most 30 days
-   ([retention](recovery.md#retention-and-deletion-of-backup-copies)).
+   (decided 2026-12-23, completed by the `Ready` TASK-058 specification, §7.4): no non-canonical
+   data → continue without migration. Non-canonical data without a collision → continue and record
+   the residual compatibility risk. **Stop** for a Product Owner decision on any normalization
+   collision, or on any malformed or unreadable document. Never repair automatically. Retention: at
+   most 30 days ([retention](recovery.md#retention-and-deletion-of-backup-copies)).
+   **SDI-11 check (local, no remote read).** Compare the UUID-like test fixture value with the
+   backup's `user-id` file without printing either:
+   `grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' src/lib/server/persistence/UserId.spec.ts | sort -u | grep -cxFf - "$DIR/user-id"`
+   prints `1` on a match and `0` otherwise. Record only *matches the production user identity* or
+   *does not match*, never the value. Either result is already accepted (TASK-058 record, SDI-11):
+   the value is an identifier, not a credential, and replacing it in the fixtures follows after
+   release.
 
 **Deploy and verify (G3)**
 
@@ -185,9 +205,11 @@ label, results) in the operations folder, never in the repository.
 **Records (G4)**
 
 13. Record the commit, both version IDs and the result in the TASK-058 record (no identifiers, epoch
-    value or user data). Then the release records of TASK-058 (Git tag `4.0.0` on the release commit,
-    GitHub release, in-place `ARCHITECTURE.md` update). The candidate cleanup (TASK-056 B7) follows only
-    after this verification and with its own approval.
+    value or user data). Then complete the release records of TASK-058. Confirm that the tag `4.0.0`
+    (created in step 1) still identifies the deployed commit. Publish the GitHub release from tag
+    `4.0.0` with the [release notes](../releases/4.0.0.md), but only after the Product Owner has
+    accepted the production verification. Then update `ARCHITECTURE.md` in place. The candidate
+    cleanup (TASK-056 B7) follows only after this verification and with its own approval.
 
 ### Partial failure
 
