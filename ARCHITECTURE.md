@@ -1345,6 +1345,9 @@ layout space.
   document has one stable title, `Watchlist`, set in the root layout (server-rendered, never user
   data). The page header is the banner; everything below it, in every loading, empty, populated and
   error state, is inside the single native `<main>` landmark (the modal Research dialog stays outside).
+  The application version is a plain-text `<footer>` (the contentinfo landmark) after `<main>`: always
+  rendered with the page shell, an ordinary in-flow block with no fixed or sticky region, no tab stop and
+  a visually hidden *Application version* label ([§14](#14-runtime-and-deployment-topology)).
 
 ### 10.6 Research workspace, indicators and detail drawer
 
@@ -2018,6 +2021,16 @@ Research design adds a second Worker, but that is not deployed. Deployment is a 
 application); that sequence was tested with mocks only and has never been run remotely. GitHub Actions
 CI verifies pull requests and pushes ([§15.1](#151-testability)) but never deploys: there is no
 deployment pipeline and no separate staging environment.
+
+**Application version.** The page footer shows the root `package.json` version as `v<version>`
+(`v4.0.0-rc.1` keeps its suffix). `vite.config.ts` reads only that one field and Vite's `define` replaces
+the constant `__APP_VERSION__` with a string literal in the client and the Worker bundle, in `vite dev`,
+`vite build` and the Vitest projects; `src/lib/client/appVersion.ts` is its only consumer. There is no
+second version constant, no environment variable, no endpoint and no request, so the displayed value
+always belongs to the running build and CSP and the document cache policy are unchanged
+([§12.3](#123-authentication-boundary-and-http-response-policy)). It identifies the **package version, not
+a unique build**: two builds with the same `package.json` version show the same text, and the value says
+nothing about the Git revision, build time or environment.
 
 This document describes the repository. Which commit is deployed in production is decided
 and recorded by the Product Owner, not here. Procedures are in

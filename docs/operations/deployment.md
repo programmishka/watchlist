@@ -210,6 +210,10 @@ KV data is not versioned and a code rollback restores no data. Data recovery is 
    `Content-Security-Policy` with a nonce and `Cache-Control: no-store`, and no console CSP violation
    appears; an `/api/` response carries `Cache-Control: no-store`; a `/_app/immutable/` script or
    stylesheet carries `Cache-Control: public, immutable, max-age=31536000`.
+8. **Version (TASK-079):** the page footer shows `v` followed by the `package.json` version of the
+   deployed release commit (for example `v4.0.0` or `v4.0.0-rc.1`), readable on desktop and mobile.
+   The package version is not a unique build identifier: builds of the same version look the same, so
+   record the commit and the Worker version ID separately.
 
 **Verification record (TASK-028):** steps 1–3 were confirmed manually in production with an
 allowlisted address (no address is recorded here). Step 5 was confirmed with a non-allowlisted
