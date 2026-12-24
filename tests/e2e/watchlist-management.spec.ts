@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { confirmWatchlistDeletion, requestWatchlistDeletion } from './support/confirmation';
 import { AAPL_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
 import {
 	mockCreateWatchlist,
@@ -257,8 +258,7 @@ test.describe('Watchlist management', () => {
 		await expect(page.getByText('SAP SE')).toBeVisible();
 
 		// Deletion stays possible at the limit.
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Dividend"' }).click();
+		await confirmWatchlistDeletion(page, 'Dividend');
 		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
 
@@ -329,11 +329,9 @@ test.describe('Watchlist management', () => {
 		const deleteCalls = await mockDeleteWatchlist(page, 'wl-1', { watchlists: [] });
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => {
-			expect(dialog.message()).toContain('Main');
-			void dialog.dismiss();
-		});
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		const confirmation = await requestWatchlistDeletion(page, 'Main');
+		await confirmation.getByRole('button', { name: 'Cancel' }).click();
+		await expect(confirmation).toHaveCount(0);
 
 		expect(deleteCalls.calls).toHaveLength(0);
 		await expect(page.getByRole('tab', { name: 'Main' })).toBeVisible();
@@ -370,8 +368,7 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Dividend"' }).click();
+		await confirmWatchlistDeletion(page, 'Dividend');
 
 		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveCount(0);
@@ -407,8 +404,7 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveCount(0);
@@ -435,8 +431,7 @@ test.describe('Watchlist management', () => {
 		const deleteCalls = await mockDeleteWatchlist(page, 'wl-1', { watchlists: [] });
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect.poll(() => deleteCalls.calls).toHaveLength(1);
 		await expect(page.getByText('No watchlist has been created yet.')).toBeVisible();
@@ -464,8 +459,7 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
 		await expect(page.getByText('AAPL')).toBeVisible();
@@ -508,11 +502,7 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => {
-			expect(dialog.message()).toContain('Main');
-			void dialog.accept();
-		});
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect.poll(() => deleteCalls.calls).toEqual(['wl-1']);
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveCount(0);
@@ -567,9 +557,8 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
 		const removeButton = page.getByRole('button', { name: 'Remove watchlist "Main"' });
-		await removeButton.click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(removeButton).toBeDisabled();
 		await expect(removeButton).toHaveAttribute('aria-busy', 'true');
@@ -602,8 +591,7 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect.poll(() => deleteCalls.calls).toEqual(['wl-1']);
 		await expect(page.getByRole('alert')).toContainText('The watchlist was not found.');
@@ -658,8 +646,7 @@ test.describe('Watchlist management', () => {
 		});
 
 		await page.goto('/');
-		page.once('dialog', (dialog) => void dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(page.getByRole('tab', { name: 'Main' })).toHaveCount(0);
 		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(

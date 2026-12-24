@@ -1139,16 +1139,18 @@ layered as follows:
 
 ```text
 +page.svelte                 composition only: creates the workspace, triggers the initial load,
-                             wires components to workspace methods, owns the native
-                             window.confirm() for Watchlist deletion
+                             wires components to workspace methods, owns the destructive
+                             confirmations (ConfirmDialog) for Watchlist deletion and draft discard
 WatchlistWorkspace           reactive page state, derived values and workflow lifecycle
   (.svelte.ts)               (one instance per page instance)
 watchlistShell.ts            stateless async orchestration of API sequences
 watchlistApi.ts              HTTP transport: URLs, methods, JSON, mapping to WatchlistApiError
 pure client helpers          filtering, sorting, formatting, locale input parsing, navigation
-                             partitioning, presentation-mode selection, allocation lookup
+                             partitioning, presentation-mode selection, allocation lookup,
+                             deferred confirmation of synchronous questions
 presentation components      WatchlistTabs, StockAddForm, InvestmentAllocationControls,
-                             StockPresentation → WatchlistTable | WatchlistCards, TargetPriceCell
+                             StockPresentation → WatchlistTable | WatchlistCards, TargetPriceCell,
+                             ConfirmDialog
 ResearchWorkspace            independent Research state and request lifecycles (§10.6);
   (.svelte.ts)               a second per-page-instance class that knows nothing of Valuation
 researchApi.ts               Research HTTP transport (typed errors, response-shape guards)
@@ -1265,9 +1267,26 @@ present only for displayable values, so CSS truncation never hides digits.
   field again retries.
 - **Total Savings.** Accepts only a non-negative whole-number string. Form submission
   (button or Enter) follows one code path, so one action can never send two requests.
-- **Watchlist deletion** asks for confirmation with a native `window.confirm()` naming the
-  Watchlist. **Stock removal** asks for no confirmation, because it is easily reversible and
-  never touches Target Prices.
+- **Watchlist deletion** asks for confirmation in the application's `ConfirmDialog` (below), naming
+  the Watchlist. The ID and name are captured when the dialog opens, and only that ID is deleted, and
+  only after the explicit *Delete watchlist* button. Afterwards focus moves to the now active tab (or
+  the Watchlist name input when none remains); after a failure it returns to the delete control.
+  **Stock removal** asks for no confirmation, because it is easily reversible and never touches
+  Target Prices.
+- **Destructive confirmations (`ConfirmDialog`).** Watchlist deletion and discarding an unsaved
+  Research review are confirmed in one application-owned modal `<dialog role="alertdialog">`, named by
+  its title and described by its text. It is mounted only while a confirmation is pending; the page
+  never uses `window.confirm` (whose keys follow the platform: on macOS, Return activates the default
+  *OK* even while *Cancel* is focused). The safe button has the initial focus; Enter and Space
+  activate the focused button; auto-repeated Enter or Space never activates a button, so a held key
+  that opened the dialog cannot confirm it; the dialog handles every Tab and Shift+Tab itself and
+  alternates between its two buttons, so focus stays inside even where the platform does not tab to
+  buttons (macOS without full keyboard access). Escape,
+  the backdrop, the safe button and any other close cancel; only the destructive button confirms, and
+  a confirmation settles once. Focus returns to the control that asked. The Research workspace asks
+  synchronously (`confirmDiscard`): `deferredConfirmation` declines, opens the dialog, and on explicit
+  confirmation re-runs the same user action once with approval, so the action re-checks its own
+  guards.
 - The stock-symbol input uppercases as the user types. Trimming and full validation happen on
   submit with the shared grammar.
 
@@ -1321,7 +1340,7 @@ layout space.
   generates no box (`display: contents`), and CSS `order` renders the control directly after the
   active tab. Its place in the Tab sequence is therefore after the last directly visible tab.
 - **Accessibility.** Native elements are used wherever possible: `<details>`,
-  `window.confirm()`, `role="tablist"`, `aria-sort` on sortable headers, and visually hidden
+  `<dialog>`, `role="tablist"`, `aria-sort` on sortable headers, and visually hidden
   but present labels. Errors use `role="alert"`; non-fatal warnings use `role="status"`. The
   document has one stable title, `Watchlist`, set in the root layout (server-rendered, never user
   data). The page header is the banner; everything below it, in every loading, empty, populated and
@@ -1373,8 +1392,12 @@ force-save). A correction whose target is no longer current becomes a visibly la
 continuing. Only one save per symbol can be unresolved; saves for different symbols are not serialized.
 
 **Drawer.** One native modal `<dialog>` owned by the page: a right-hand panel from 768 px, full width
-below. Escape, backdrop and Cancel share one close policy (a dirty draft needs the native confirmation; a
-draft with an unresolved save is kept for its symbol). Focus moves to the heading on open and returns to the
+below. Escape, backdrop and Cancel share one close policy (a dirty draft needs the discard confirmation; a
+draft with an unresolved save is kept for its symbol). The application closes the dialog only by unmounting
+it, so a native `close` while it is mounted is browser-initiated (Chrome stops honouring `preventDefault()`
+on `cancel` after repeated Escape without other input). That is never a discard: without a pending
+confirmation it goes through the same close policy; while the discard confirmation is open the dialog stays
+closed beneath it, and after *Keep editing* it is shown again as a modal with focus where it was. Focus moves to the heading on open and returns to the
 opening control, or to the same stock's control if a Table/Card switch replaced it. The dialog is named
 *Research · SYMBOL*. A compact header holds the symbol, the company name, the **one** status of the stock
 (glyph and words) and Close. Below it a read-only strip shows Price, Target Price and Distance, copied from the
@@ -1490,7 +1513,7 @@ history is not marked changed (otherwise no entry is marked).
 unavailable* with Retry (never shown as empty), loaded, loading more, a failed page and changed. Errors use
 `role="alert"`, progress and the changed notice `role="status"`; after Load more, Retry or Reload focus moves to
 the first new entry, the retry control or the panel heading. Leaving the form for History follows the drawer's
-discard policy: a dirty draft needs the native confirmation (declining stays), a clean one is dropped, and a draft
+discard policy: a dirty draft needs the discard confirmation (declining stays), a clean one is dropped, and a draft
 with a save in flight is kept and its save carries on, never cancelled or misreported; a save that fails while
 History is showing is reported in the notification region because its form is not on screen. Add and Edit exist
 only in Current review mode, and historical reviews have no edit or delete action.
@@ -2001,9 +2024,12 @@ and recorded by the Product Owner, not here. Procedures are in
   starts with HMR disabled so that no file-system event during a run can reload a page under test
   ([E2E reliability investigation](docs/development/e2e-reliability-investigation.md)), with every `/api/*`
   call intercepted in the browser, Research endpoints included (an automatic default fixture in
-  `tests/e2e/support/test.ts` mocks them for the Valuation specs). `accessibility.spec.ts` adds axe checks
-  (`@axe-core/playwright`, development-only) for the document title, the main landmark and the tablist's
-  owned children, next to role and structure assertions. Workers are pinned to 4, following
+  `tests/e2e/support/test.ts` mocks them for the Valuation specs; a second automatic fixture fails any
+  test in which the application opens a native browser dialog). `accessibility.spec.ts` adds axe checks
+  (`@axe-core/playwright`, development-only) for the document title, the main landmark, the tablist's
+  owned children and the confirmation dialogs, next to role and structure assertions;
+  `destructive-confirmation.spec.ts` drives the confirmation dialogs with real keyboard and mouse
+  input. Workers are pinned to 4, following
   evidence of flaky failures at higher parallelism. The dev server relaxes the style directives of the
   document CSP, so these tests see the development policy; the production policy is covered by unit
   tests of the policy and by manual runs against the built Worker, not by CI
@@ -2107,6 +2133,7 @@ the first changes if usage grew.
 | Local jurisdiction | `workerd` cannot emulate Durable Object jurisdictions, so local runs use the default namespace; EU placement is a documented platform guarantee, not something the tests prove. |
 | Research budget exception | Storage-neutral and reducing corrections are admitted above the budget, and physical size does not shrink with logical content, so no hard physical ceiling is claimed for them ([ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md)). |
 | Research recovery not demonstrated at maximum capacity | The recovery gate ([ADR-017](docs/decisions/ADR-017-research-recovery-gate.md)) was demonstrated on the Cloudflare candidate only with a small synthetic dataset (TASK-056 B3: real time-based restore, restart and `ctx.id.name` in an EU object). Recovery at maximum Research capacity is unverified, including the effective Durable Object CPU ceiling on Free (TASK-077, deferred after 4.0.0 as a temporary risk acceptance for the single-user context). A recovery closes Research for every user (hold), and each epoch change makes every Research client reload once. A storage-Worker rollback or an epoch reversion during a recovery could skip the renewal of the restored object; the runbook forbids both ([recovery runbook](docs/operations/recovery.md#mandatory-safeguards)). |
+| Safari keyboard activation | Manual verification in Safari on macOS showed intermittent button activation problems with an unknown cause (possibly an outdated Safari version; unverified). Firefox passed manually, and Playwright WebKit and Firefox passed the confirmation tests, but Playwright WebKit is not Safari. CI tests Chromium only. Investigation is deferred to TASK-057. |
 
 ---
 

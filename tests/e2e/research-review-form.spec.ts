@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { confirmationDialog } from './support/confirmation';
 import type { Locator, Page } from '@playwright/test';
 import { AAPL_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
 import { assessedDetailDto, mutationDto, unassessedDetailDto } from './fixtures/research';
@@ -292,11 +293,9 @@ test.describe('Fiscal-year selector', () => {
 		await expect(dialog.locator('#rf-fiscalYear')).toHaveValue(thisYear);
 		await expect(dialog.locator('#rf-period')).toHaveValue('');
 		// Untouched, so closing needs no discard confirmation.
-		let asked = false;
-		page.on('dialog', () => (asked = true));
 		await page.keyboard.press('Escape');
 		await expect(drawer(page)).toBeHidden();
-		expect(asked).toBe(false);
+		await expect(confirmationDialog(page)).toHaveCount(0);
 	});
 
 	test('preselects the last reviewed fiscal year for a later review, sending it unchanged', async ({
@@ -633,11 +632,9 @@ test.describe('Schedule intent and the outcome preview', () => {
 		await expect(dialog.locator('#rf-overridePeriod')).toHaveValue('H1');
 		await expect(dialog.getByText('No changes to save')).toBeVisible();
 		// Back at the stored values, so closing needs no confirmation.
-		let asked = false;
-		page.on('dialog', () => (asked = true));
 		await page.keyboard.press('Escape');
 		await expect(drawer(page)).toBeHidden();
-		expect(asked).toBe(false);
+		await expect(confirmationDialog(page)).toHaveCount(0);
 	});
 
 	test('keeps and clears the frequency distinctly on an append', async ({ page }) => {

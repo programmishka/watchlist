@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { answerDiscard, confirmationDialog } from './support/confirmation';
 import type { Locator, Page } from '@playwright/test';
 import { AAPL_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
 import {
@@ -545,18 +546,13 @@ test.describe('Discarding and switching', () => {
 		await dialog.getByRole('button', { name: 'Add review' }).click();
 		await dialog.getByLabel('Comment').fill('Unsaved thoughts');
 
-		const messages: string[] = [];
-		page.once('dialog', (confirm) => {
-			messages.push(confirm.message());
-			void confirm.dismiss();
-		});
 		await page.keyboard.press('Escape');
-		await expect.poll(() => messages).toEqual(['Discard your unsaved review?']);
+		await answerDiscard(page, 'keep');
 		await expect(dialog).toBeVisible();
 		await expect(dialog.getByLabel('Comment')).toHaveValue('Unsaved thoughts');
 
-		page.once('dialog', (confirm) => void confirm.accept());
 		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await answerDiscard(page, 'discard');
 		await expect(dialog.getByRole('button', { name: 'Add review' })).toBeVisible();
 		await expect(dialog.locator('form')).toHaveCount(0);
 	});
@@ -565,11 +561,9 @@ test.describe('Discarding and switching', () => {
 		await openApp(page, { detail: (symbol) => assessedDetailDto(symbol) });
 		const dialog = await openDrawer(page, 'AAPL');
 		await dialog.getByRole('button', { name: 'Add review' }).click();
-		let asked = false;
-		page.on('dialog', () => (asked = true));
 		await page.keyboard.press('Escape');
 		await expect(dialog).toBeHidden();
-		expect(asked).toBe(false);
+		await expect(confirmationDialog(page)).toHaveCount(0);
 	});
 });
 
@@ -593,12 +587,10 @@ test.describe('Responsive behaviour and Valuation independence', () => {
 		await expect(dialog.getByLabel('Comment')).toHaveValue('Draft across breakpoint');
 		await expect(page.locator('[data-research-trigger]')).toHaveCount(2);
 
-		await dialog
-			.getByRole('button', { name: 'Cancel' })
-			.click()
-			.catch(() => undefined);
-		page.once('dialog', (confirm) => void confirm.accept());
 		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await answerDiscard(page, 'keep');
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await answerDiscard(page, 'discard');
 		await page.keyboard.press('Escape');
 		await expect(dialog).toBeHidden();
 		// The Table's control no longer exists; focus falls back to the same stock's new control.

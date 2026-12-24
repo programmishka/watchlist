@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { confirmWatchlistDeletion } from './support/confirmation';
 import type { Page } from '@playwright/test';
 import { waitForResearchSettled } from './support/researchRoutes';
 import { AAPL_STOCK, GAW_L_STOCK, SAP_DE_STOCK, UNKNOWN_STOCK } from './fixtures/stocks';
@@ -232,8 +233,7 @@ test.describe('Watchlist filtering', () => {
 		await filterInput(page).fill('shop');
 		await expect(stockRows(page)).toHaveCount(1);
 
-		page.on('dialog', (dialog) => dialog.accept());
-		await page.getByRole('button', { name: 'Remove watchlist "Main"' }).click();
+		await confirmWatchlistDeletion(page, 'Main');
 
 		await expect(filterInput(page)).toHaveValue('');
 		await expect(page.getByText('SAP.DE')).toBeVisible();

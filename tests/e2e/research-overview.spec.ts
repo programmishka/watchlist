@@ -1,4 +1,5 @@
 import { expect, test } from './support/test';
+import { answerDiscard } from './support/confirmation';
 import type { Locator, Page } from '@playwright/test';
 import { AAPL_STOCK, GAW_L_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
 import {
@@ -850,8 +851,8 @@ test.describe('Responsive layout (measured)', () => {
 		await expect(dialog.getByRole('radio', { name: 'At risk', exact: true })).toBeChecked();
 		expect(calls.length).toBe(before);
 
-		page.once('dialog', (confirm) => void confirm.accept());
 		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await answerDiscard(page, 'discard');
 		await page.keyboard.press('Escape');
 		await expect(dialog).toBeHidden();
 		await expect(page.locator('[data-research-trigger][data-symbol="AAPL"]')).toBeFocused();

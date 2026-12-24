@@ -36,7 +36,10 @@
 		form?: ResearchFormView;
 		/** The loaded history of this symbol; only meaningful once History has been selected. */
 		history?: ResearchHistoryView;
-		onClose: () => void;
+		/** The close policy; `false` when the dialog stays open (a dirty draft asks first). */
+		onClose: () => boolean;
+		/** A discard confirmation for this dialog's draft is open above it. */
+		suspended?: boolean;
 		onReload: () => void;
 		onAddReview: () => void;
 		onEditReview: () => void;
@@ -59,6 +62,7 @@
 		form,
 		history,
 		onClose,
+		suspended = false,
 		onReload,
 		onAddReview,
 		onEditReview,
@@ -101,6 +105,7 @@
 		heading?.focus();
 
 		return () => {
+			destroyed = true;
 			// The dialog leaves the DOM with this component. Return focus to the control that
 			// opened it; if a Table/Card swap replaced that control, use the same stock's
 			// indicator, and finally the page heading.
@@ -133,6 +138,45 @@
 		onClose();
 	}
 
+	// ---- Browser-initiated closing (TASK-075) ----
+	// The application closes this dialog only by unmounting it, so a `close` event while it is
+	// mounted means the browser closed it anyway: Chrome stops honouring `preventDefault()` on
+	// `cancel` after repeated Escape without other user input. That is never a discard. Without
+	// a pending confirmation it is routed through the close policy, exactly like Escape (a clean
+	// draft closes, a dirty one asks). While the discard confirmation is open (`suspended`), the
+	// dialog stays closed so it cannot cover the confirmation. Once the user keeps the draft, it
+	// is shown again with focus where it was; after "Discard review" it unmounts as usual.
+	let destroyed = false;
+	let reopenWhenFree = $state(false);
+	let lastFocused: HTMLElement | null = null;
+
+	function handleFocusIn(event: FocusEvent) {
+		if (event.target instanceof HTMLElement) {
+			lastFocused = event.target;
+		}
+	}
+
+	function handleClose() {
+		if (destroyed || dialog?.open) {
+			return;
+		}
+		if (suspended || !onClose()) {
+			reopenWhenFree = true;
+		}
+	}
+
+	$effect(() => {
+		if (!reopenWhenFree || suspended || destroyed || !dialog?.isConnected || dialog.open) {
+			return;
+		}
+		reopenWhenFree = false;
+		// Read before `showModal()`, whose own initial focus would report a different element.
+		const focusTarget =
+			lastFocused?.isConnected && dialog.contains(lastFocused) ? lastFocused : heading;
+		dialog.showModal();
+		focusTarget?.focus();
+	});
+
 	function handleBackdropClick(event: MouseEvent) {
 		if (event.target === dialog) {
 			onClose();
@@ -146,6 +190,8 @@
 	aria-labelledby="research-drawer-title"
 	data-research-drawer
 	oncancel={handleCancel}
+	onclose={handleClose}
+	onfocusin={handleFocusIn}
 	onclick={handleBackdropClick}
 >
 	<div class="panel">

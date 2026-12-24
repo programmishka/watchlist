@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import WatchlistTabs from '#lib/components/WatchlistTabs.svelte';
 	import StockPresentation from '#lib/components/StockPresentation.svelte';
 	import StockAddForm from '#lib/components/StockAddForm.svelte';
@@ -17,6 +18,10 @@
 	import { WatchlistWorkspace } from '#lib/client/watchlistWorkspace.svelte.js';
 	import { membershipKey, ResearchWorkspace } from '#lib/client/researchWorkspace.svelte.js';
 	import { valuationContextFor } from '#lib/client/researchPresentation.js';
+	import {
+		createDeferredConfirmation,
+		type PendingConfirmation
+	} from '#lib/client/deferredConfirmation.js';
 
 	// One WatchlistWorkspace instance per rendered page instance (TASK-044).
 	// This MUST stay a component-scoped construction, never a module-level
@@ -27,11 +32,20 @@
 	// A second, independent per-page-instance workspace for Stock Research
 	// (TASK-051). It never touches the WatchlistWorkspace: the page only hands it
 	// the active Watchlist's authoritative membership, and Research failures or
-	// saves never enter Valuation's `managementBusy`. The native confirmation for
-	// discarding an unsaved review is, like the Watchlist deletion one, UI-only.
-	const research = new ResearchWorkspace({
-		confirmDiscard: (message) => window.confirm(message)
-	});
+	// saves never enter Valuation's `managementBusy`. The confirmation for
+	// discarding an unsaved review is, like the Watchlist deletion one, UI-only:
+	// an application-owned dialog (TASK-075, `ConfirmDialog`). The workspace asks
+	// synchronously; `discard` declines until the user explicitly confirms in the
+	// dialog, then re-runs the same guarded action once with approval.
+	let pendingDiscard: PendingConfirmation | undefined = $state();
+	const discard = createDeferredConfirmation((pending) => (pendingDiscard = pending));
+	const research = new ResearchWorkspace({ confirmDiscard: discard.ask });
+	const openResearch = discard.guard(research.openDrawer);
+	const closeResearch = discard.guard(research.closeDrawer);
+	const selectResearchPanel = discard.guard(research.selectPanel);
+	const startResearchAppend = discard.guard(research.startAppend);
+	const startResearchEdit = discard.guard(research.startEdit);
+	const cancelResearchDraft = discard.guard(research.cancelDraft);
 
 	onMount(() => {
 		workspace.load();
@@ -95,8 +109,10 @@
 	// UI-only adaptation (TASK-044 §58-59): the confirmation dialog itself is
 	// presentation, so it stays here rather than in the Workspace, which
 	// receives only the already-confirmed intent.
+	let pendingDeletion: { watchlistId: string; name: string } | undefined = $state();
+
 	function handleDeleteClick() {
-		if (workspace.watchlists.length === 0 || workspace.managementBusy) {
+		if (workspace.watchlists.length === 0 || workspace.managementBusy || pendingDeletion) {
 			return;
 		}
 
@@ -107,12 +123,34 @@
 		if (!watchlistId) {
 			return;
 		}
-		const name = workspace.activeWatchlistName ?? 'this watchlist';
-		if (!window.confirm(`Delete watchlist "${name}"?`)) {
+		pendingDeletion = { watchlistId, name: workspace.activeWatchlistName ?? 'this watchlist' };
+	}
+
+	// Runs only from the dialog's explicit destructive button; ConfirmDialog has
+	// already returned focus to the delete control.
+	async function handleDeleteConfirmed() {
+		const target = pendingDeletion;
+		pendingDeletion = undefined;
+		if (!target) {
 			return;
 		}
+		const deleteControl =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-		workspace.deleteWatchlist(watchlistId);
+		await workspace.deleteWatchlist(target.watchlistId);
+		await tick();
+
+		// Failed: back to the delete control next to the unchanged Watchlist.
+		// Deleted: to the now active tab or, with none left, the name input.
+		if (workspace.deleteError && deleteControl?.isConnected) {
+			deleteControl.focus();
+		} else if (!workspace.deleteError) {
+			(
+				document.querySelector<HTMLElement>(
+					'[role="tablist"][aria-label="Watchlists"] [role="tab"][aria-selected="true"]'
+				) ?? document.getElementById('new-watchlist-name')
+			)?.focus();
+		}
 	}
 </script>
 
@@ -329,7 +367,7 @@
 									rows={overview.rows}
 									sort={overview.sort}
 									onSort={research.changeOverviewSort}
-									onOpenResearch={research.openDrawer}
+									onOpenResearch={openResearch}
 								/>
 							{/if}
 
@@ -372,7 +410,7 @@
 							onSaveTargetPrice={workspace.saveTargetPrice}
 							onClearTargetPrice={workspace.clearTargetPrice}
 							researchIndicatorFor={indicatorFor}
-							onOpenResearch={research.openDrawer}
+							onOpenResearch={openResearch}
 						/>
 					{/if}
 
@@ -392,19 +430,47 @@
 		valuation={drawerValuation}
 		form={research.formView}
 		history={research.historyView}
-		onClose={research.closeDrawer}
+		onClose={closeResearch}
+		suspended={pendingDiscard !== undefined}
 		onReload={research.reloadDetail}
-		onAddReview={research.startAppend}
-		onEditReview={research.startEdit}
+		onAddReview={startResearchAppend}
+		onEditReview={startResearchEdit}
 		onFormChange={research.updateDraft}
 		onSave={research.saveDraft}
-		onCancelForm={research.cancelDraft}
+		onCancelForm={cancelResearchDraft}
 		onRetrySave={research.retrySave}
 		onAbandonSave={research.abandonSave}
 		onRebase={research.rebaseDraft}
-		onSelectPanel={research.selectPanel}
+		onSelectPanel={selectResearchPanel}
 		onLoadMoreHistory={research.loadMoreHistory}
 		onReloadHistory={research.reloadHistory}
+	/>
+{/if}
+
+<!--
+	Destructive confirmations (TASK-075): application-owned modal dialogs, mounted only while a
+	confirmation is pending. The discard dialog opens above the Research dialog; the topmost
+	modal owns focus and Escape.
+-->
+{#if pendingDeletion}
+	<ConfirmDialog
+		title="Delete watchlist?"
+		description={`Watchlist "${pendingDeletion.name}" will be deleted. This cannot be undone.`}
+		confirmLabel="Delete watchlist"
+		cancelLabel="Cancel"
+		onConfirm={handleDeleteConfirmed}
+		onCancel={() => (pendingDeletion = undefined)}
+	/>
+{/if}
+
+{#if pendingDiscard}
+	<ConfirmDialog
+		title={pendingDiscard.message}
+		description="Your changes to this review have not been saved and will be lost."
+		confirmLabel="Discard review"
+		cancelLabel="Keep editing"
+		onConfirm={pendingDiscard.confirm}
+		onCancel={pendingDiscard.cancel}
 	/>
 {/if}
 

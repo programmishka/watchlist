@@ -1,6 +1,6 @@
 # TASK-075 — Accessibility Semantics Remediation
 
-**Status:** Done (local technical completion, 2026-12-24; GitHub CI, Product Owner acceptance and the deployed recheck in TASK-056 B5-4 pending)  
+**Status:** Done; accepted by the Product Owner on 2026-12-24, subject to successful GitHub CI, with a documented Safari compatibility limitation (§6.11); the deployed Lighthouse recheck stays with TASK-056 B5-4  
 **Source:** TASK-056 Phase B, B2-2 Lighthouse audit (2026-12-23), [B2 record](056-phase-b-remote-operational-verification.md#162-browser-results-product-owner-2026-12-23)  
 **Release:** 4.0.0. Schedule before the production release; it does not block TASK-056 B3.
 
@@ -160,3 +160,253 @@ Build Verification, Dependency Audit, Dependency Review, CodeQL) and the CI Gate
 4. **Unrelated findings.** With the three rules fixed, a full axe scan (all default rules) of the empty and
    populated states in both projects reports no violations; `region` is resolved too. No other finding was
    recorded.
+
+### 6.7 Finding after completion: keyboard cancellation of the deletion confirmation (2026-12-24, resolved by 6.8)
+
+**Report (Product Owner, manual acceptance).** Deletion opened the confirmation, keyboard focus was moved
+to *Cancel*, Enter was pressed, and the Watchlist was deleted. Clicking *Cancel* did not delete.
+
+**Explanation (native browser behaviour, pre-existing, not a TASK-075 regression).**
+
+- The application deletes only when `window.confirm(...)` returns `true` (`handleDeleteClick` in
+  `src/routes/+page.svelte`, the explicit-target capture of TASK-069). That function, the workspace's
+  `deleteWatchlist` and the deletion transition are byte-identical between the develop baseline `8f29e3d`
+  and the TASK-075 commit `6fb67c2` (`git diff -w`). TASK-075 only moved the delete button in the DOM
+  and kept its `onclick`. No application key handler touches Enter: the only window `keydown` handler
+  closes the overflow disclosure on Escape.
+- Chrome's `confirm()` dialog is the Views dialog `JavaScriptTabModalDialogViewViews`, on every desktop
+  platform with no macOS exception. It sets *OK* as the default button. Chromium's
+  `ui/views/style/platform_style.h` defines `kReturnClicksFocusedControl = !BUILDFLAG(IS_MAC)`, commented
+  "On Mac, the Return key is used to perform the default action even when a control is focused". On
+  macOS, Return in that dialog therefore always triggers *OK*, even with *Cancel* focused. Space (on key
+  press) clicks the focused button and Escape cancels. This is the macOS platform convention.
+  The page cannot see or change it: `confirm()` lets a page choose neither the default button nor the
+  keys.
+- The same reasoning gives a second path that was not reported: the dialog opens on the keydown of an
+  Enter pressed on the delete button, so an auto-repeated Enter can reach the dialog and press its
+  default *OK*.
+
+**Why the regression test did not detect it.** Playwright handles dialogs through the DevTools protocol:
+`dialog.dismiss()` makes `confirm()` return `false` directly. Headless Chromium draws no native dialog,
+and Playwright's keyboard input goes to the page, never to browser UI. The test therefore proves only that
+the application honours a `false` result, not that a keyboard *Cancel* produces one. CI also runs on
+Linux, where Return clicks the focused button. The native interaction cannot be automated with the
+existing tooling. Driving the real macOS dialog would need OS-level keystroke injection with
+Accessibility permission, which was not used.
+
+**Status.** Alternatives were presented on 2026-12-24 (an application-owned `<dialog>`; keeping
+`window.confirm` with documentation; a type-the-name prompt; undo or soft delete). `window.confirm` also
+guarded discarding an unsaved Research review (`confirmDiscard`), with the same platform behaviour.
+**Product Owner decision (2026-12-24):** option A, an application-owned confirmation based on the native
+`<dialog>` element, for both Watchlist deletion and the Research discard. The browser behaviour is
+accepted as a pre-existing limitation, not a TASK-075 regression, but the resulting data-loss risk is to
+be fixed before the release. Implemented in 6.8.
+
+### 6.8 Application-owned destructive confirmation (2026-12-24)
+
+**Changes.**
+
+| File | Change |
+| --- | --- |
+| `src/lib/components/ConfirmDialog.svelte` (new) | One reusable modal `<dialog role="alertdialog">`, named by its title (`aria-labelledby`) and described by its text (`aria-describedby`). Mounted only while a confirmation is pending; `showModal()` on mount, initial focus on the safe button. Enter and Space activate the focused button (native button behaviour); keydowns with `repeat` for Enter or Space are suppressed, so auto-repeat never activates a button; Tab and Shift+Tab cycle between the two buttons. It settles once: only the destructive button confirms; the safe button, Escape (native `cancel`/`close`), the backdrop and any other close cancel. Before the outcome runs, focus returns to the control that opened it. Existing button classes and design tokens; no inline styles. |
+| `src/lib/client/deferredConfirmation.ts` (new) + `.spec.ts` | Bridges the Research workspace's synchronous `confirmDiscard(message): boolean` to the asynchronous dialog without changing the workspace: a guarded user action that asks is declined (nothing changes) and publishes a pending request; only `confirm()` re-runs the same action, with its arguments, once with a one-shot approval, and the action re-checks its own guards then. `cancel()` runs nothing; a request settles once; an approval never outlives its run; a question asked outside a guarded action is declined without a request; an action that throws publishes nothing. 8 unit tests. |
+| `src/routes/+page.svelte` | Watchlist deletion: `handleDeleteClick` captures `{ watchlistId, name }` (TASK-069) into `pendingDeletion` and opens the dialog (*Delete watchlist?*, *Watchlist "<name>" will be deleted. This cannot be undone.*, *Cancel* / *Delete watchlist*). Only the confirm callback deletes the captured ID, through the unchanged `workspace.deleteWatchlist` (its `managementBusy` guard and error handling unchanged). Afterwards focus moves to the now active Watchlist tab, or to the Watchlist name input when none remains; after a failure it returns to the delete control. Research: `confirmDiscard` is `deferredConfirmation.ask`; `openDrawer`, `closeDrawer`, `selectPanel`, `startAppend`, `startEdit` and `cancelDraft` are passed through `guard`. The discard dialog (title `DISCARD_DRAFT_MESSAGE`, *Your changes to this review have not been saved and will be lost.*, *Keep editing* / *Discard review*) is rendered at page level, outside the Research dialog, and opens above it in the top layer, so the topmost modal owns focus and Escape. |
+| `src/lib/client/researchWorkspace.svelte.ts` | Two comments only (they named `window.confirm` and a "native" confirmation); no logic change, its unit tests unchanged. |
+| `tests/e2e/destructive-confirmation.spec.ts` (new) | 16 tests, both projects, real keyboard and mouse input (below). |
+| `tests/e2e/support/confirmation.ts` (new), `tests/e2e/support/test.ts` | Helpers for the application dialog, and an automatic fixture that fails any test in which a native `alert`/`confirm`/`prompt` opens. |
+| `tests/e2e/accessibility.spec.ts` | The keyboard deletion test that answered the native dialog programmatically (6.7) is replaced by two axe scans of the open dialogs. |
+| `watchlist-management`, `watchlist-tabs`, `watchlist-filtering`, `watchlist-sorting`, `investment-allocation`, `research-drawer`, `research-history`, `research-overview`, `research-review-form` specs | Every `page.on/once('dialog')` handler replaced by real clicks on the application dialog (same intent: confirm, cancel, keep, discard; "no confirmation" checks now assert that no confirmation dialog is shown). One test (`research-drawer`, breakpoint switch) relied on Playwright auto-dismissing the native confirmation on a first Cancel click; it now keeps the draft explicitly, then discards it. |
+| `ARCHITECTURE.md`, `docs/development/development-guide.md`, `docs/ROADMAP.md` | Updated in place. |
+
+**Keyboard and mouse coverage (`destructive-confirmation.spec.ts`).** Watchlist deletion: initial focus,
+title and description; Enter on *Cancel*, Space (opening and cancelling), Escape: no DELETE, focus back on
+the delete control; Tab and Shift+Tab cycle and focus never leaves the dialog; a held Enter (one keydown,
+five repeats, keyup) on the delete control opens the dialog once with no dialog closing meanwhile, and on
+the destructive button only the fresh keypress confirms, exactly once; Enter on *Delete watchlist* deletes
+exactly `wl-2` once and focuses the remaining tab; mouse *Cancel* and backdrop cancel; two activations of
+*Delete watchlist* in one task delete once; deleting the last Watchlist focuses the name input; a failed
+deletion keeps the Watchlist, shows the error and refocuses the delete control. Research discard: Escape
+opens the confirmation above the Research dialog with *Keep editing* focused, Enter keeps the draft and
+returns focus to the comment field; Space keeps it; Escape closes only the confirmation, never the
+Research dialog; Tab cycling stays inside the confirmation; a held Enter on the form's Cancel opens it once
+and keeps the draft; only *Discard review* discards and the requested navigation (History) then happens
+with focus on its tab; mouse *Keep editing* and *Discard review*.
+
+**Mutation checks (temporary, reverted).** Disabling the auto-repeat guard made both held-Enter tests fail
+in both projects. With an earlier, weaker version of the test, six repeats closed and reopened the dialog
+an even number of times and hid the defect, so the test now counts `close` events and uses an odd number
+of repeats. This also showed that Chromium does activate a focused button on auto-repeated Enter.
+Disabling the Tab cycling made both Tab tests fail in both projects.
+
+**Accessibility.** axe over the open dialog (all default rules, scoped to it): no violations;
+`aria-dialog-name`, `aria-allowed-role` and `button-name` pass, for both dialogs. While a modal is open,
+axe treats the inert page as hidden and evaluates none of the page-level rules (`document-title`,
+`landmark-one-main`), so those are asserted in the closed states, as before.
+
+**Verification (local).** `npm run check` (0 errors, 0 warnings), `npm run lint`, `npm run build`,
+`npm audit --audit-level=high` (0 vulnerabilities) passed. Unit tests: `deferredConfirmation`,
+`researchWorkspace` and `researchHistoryWorkspace` specs, 123 passed. Complete Playwright suite (justified:
+the shared fixture and every deletion and discard flow changed): 634 passed, 136 skipped (existing
+per-project skips), 0 failed, 0 flaky. Visual check by temporary screenshots at 1280 and 375 px for both
+dialogs (removed). No dependency, CSP, API, persistence, server or CI change (`git diff` empty for
+`package*.json`, `src/lib/server`, `hooks.server.ts`, `vite.config.ts`, `.github`).
+
+**Remaining browser-specific limitations.**
+
+1. **Repeated Escape on the Research dialog (pre-existing; corrected in 6.10).** Chrome lets a page block a
+   dialog's Escape (`cancel` with `preventDefault`) only a limited number of times without new user
+   activation. A diagnostic (removed) pressed Escape repeatedly with a dirty draft and no other input.
+   On the committed baseline (`window.confirm`) Chrome closed the Research dialog natively on the third
+   Escape; with this change on the fifth (the confirmation itself opens and cancels in between). In both
+   cases the draft stays in the workspace, but the Research dialog element is closed while the workspace
+   still considers it open, so reopening the same stock does nothing until another stock is opened or the
+   page reloads. This is the Research dialog's own close handling (TASK-051/053), outside this scope and
+   not silently changed. A follow-up could treat an unrequested native `close` of the Research dialog like
+   a close request (reopen it, or run the close policy). Product Owner decision required.
+2. **Engines.** The suite runs Chromium only (desktop and mobile emulation). The dialog uses only standard
+   `<dialog>` behaviour (`showModal`, `cancel`/`close`, top layer, inertness) and plain key handling.
+   Safari and Firefox were not tested.
+3. **Focus after a Research discard** follows the existing behaviour: focus returns to the control that
+   asked and stays there if it remains (History tab); if the confirmed action removes it (the form's Cancel
+   button), focus falls back to the document inside the Research dialog, as it did after the native
+   confirmation and after a clean cancel.
+4. **Focus after deletion** moves once the whole transition has settled (the deletion and, when the active
+   Watchlist changes, its load); meanwhile the delete control is busy and disabled.
+5. The native macOS behaviour itself (6.7) is unchanged and accepted as pre-existing; the application no
+   longer uses native dialogs, and the suite fails if one opens.
+
+### 6.9 Safari keyboard finding: Delete button and Enter (2026-12-24)
+
+**Report (Product Owner).** In Safari on macOS with full keyboard navigation enabled, buttons are reachable
+with Tab and *Add watchlist* activates with Enter, but the focused Watchlist delete button does not
+activate with Enter (it does in Firefox).
+
+**Comparison.** Both are native `<button>` elements. *Add watchlist* is `type="submit"` inside the create
+`<form>`: Enter activates it, its click submits the form and `onsubmit` runs. The delete button is
+`type="button"` with an `onclick` (Svelte's delegated click handler), outside any form, disabled only while
+management is busy or a deletion is in flight. The application adds no Enter or Space handling to either
+button. The only window key handler closes the overflow menu on Escape, and `ConfirmDialog`'s key handler
+acts only inside the open dialog. `display: contents` applies to the tablist only, never to the delete
+button, which is an ordinary flex item. CSS `order` changes painting order, not focus order or activation.
+
+**Playwright WebKit (WebKit 26.5, the local Playwright build; not Safari).** Temporary diagnostics (removed),
+desktop and mobile viewports, the delete button focused programmatically:
+
+| Revision | Enter on Delete | Space on Delete |
+| --- | --- | --- |
+| develop baseline `8f29e3d` (`window.confirm`, button inside the tablist) | native click → native confirm | native click → native confirm |
+| TASK-075 commit `6fb67c2` (`window.confirm`, button outside the tablist) | native click → native confirm | native click → native confirm |
+| working tree (application dialog) | `keydown → keypress → click` → dialog opens, *Cancel* focused (the keyup already lands on *Cancel*) | `keydown → keyup → click` → dialog opens |
+
+*Add watchlist* (`keydown → keypress → click → submit`), the Watchlist tab and the stock remove button
+behave the same way. **The reported behaviour is not reproduced in Playwright WebKit on any revision.**
+Playwright WebKit is not Safari: it does not exercise Safari's own keyboard routing (AppKit, the
+full-keyboard-access setting) or Safari's native dialogs. Whether it happens in Safari, and on which
+revision the Product Owner observed it, is **not verified**. No speculative change was made to the
+delete button or its activation.
+
+**What WebKit did show (fixed).** Playwright WebKit runs with the macOS default, where Tab skips buttons:
+Shift+Tab from the Watchlist name input went to `body`, not to the delete button. In the open confirmation
+dialog, Tab from *Cancel* moved focus out of the modal to `body`, because `ConfirmDialog` handled Tab only at
+the two ends of its cycle. It now handles every Tab and Shift+Tab inside the dialog and alternates between
+its two buttons on every platform. This is a focus move, not an activation, and adds no button activation
+handler. On macOS a click does not focus a button, so after a mouse cancel in WebKit focus returns to the
+previously focused element (the document), not to the delete button; this is the platform convention.
+
+**Regression coverage added (`destructive-confirmation.spec.ts`).** Enter, and separately Space, on the
+focused delete control fire exactly one native `click` on it and open the confirmation with *Cancel*
+focused, with no DELETE. The delete control is reached with Tab directly after the active tab, opens with
+Enter, returns focus on Escape and opens again with Space. The Tab test is skipped in WebKit (Playwright
+cannot enable full keyboard access). The mouse test asserts focus return only where a click focuses
+buttons.
+
+**Results.** Chromium projects: `destructive-confirmation` 38 passed; `accessibility`, `research-drawer` and
+`research-history` 101 passed, 0 failed; `npm run check`, `npm run lint` and `npm run build` passed.
+Playwright WebKit (ad hoc, temporary configuration with WebKit desktop and mobile viewports; no permanent
+project or CI change): `destructive-confirmation` 36 passed, 2 skipped (Tab reachability, above). Before the
+Tab fix, 16 of 32 failed, all at a Tab step or a click-focus assertion. `accessibility`,
+`watchlist-management` and `watchlist-tabs` passed, apart from two tests that branch on the Chromium project
+names. Rerun with those names, they passed too.
+
+**Open.** Safari-on-macOS verification by the Product Owner is still needed: on the current working tree,
+with full keyboard access enabled, Tab to the delete button, then Enter, and separately Space, should open
+the application confirmation with *Cancel* focused. If Enter still does nothing there, please note the
+Safari version and whether anything appears briefly. A real-Safari automation run (`safaridriver`) is
+possible if the Product Owner enables Safari's remote automation.
+
+### 6.10 Research dialog closed by the browser (2026-12-24)
+
+**Product Owner decision (2026-12-24).** The confirmation dialog is accepted in principle, subject to final
+browser verification and GitHub CI. A narrowly scoped correction of the pre-existing repeated-Escape issue
+(6.8, limitation 1) is approved.
+
+**Cause.** Chrome lets a page block Escape on a dialog (`cancel` with `preventDefault()`) only a limited
+number of times without other user input; then it closes the dialog itself. The Research dialog handled
+`cancel` only, so its element could be closed while the workspace still held the drawer. Reopening the same
+stock did nothing, because `openDrawer` treats the same symbol as already open.
+
+**Correction (`ResearchDetailDrawer.svelte`, `+page.svelte`).** The application closes the Research dialog
+only by unmounting it, so a native `close` event while it is mounted is browser-initiated. The component now
+handles it:
+
+- **Never a discard.** Without a pending discard confirmation, the closure goes through the existing close
+  policy (`onClose`, now typed `() => boolean`, which the page's guarded `closeDrawer` already returned). A
+  clean draft closes in the application too; a dirty one opens the discard confirmation.
+- While the discard confirmation is open (`suspended`, passed by the page as `pendingDiscard !== undefined`),
+  the dialog stays closed beneath it, so it can never cover the confirmation in the top layer.
+- After *Keep editing* it is shown again with `showModal()` and focus returns to the element that last had
+  focus inside it (captured before `showModal()`, whose initial focus would otherwise overwrite it), or the
+  heading. After *Discard review* the existing path unmounts it, and the same stock opens again normally.
+
+No workspace, API, persistence or dependency change; the confirmation mechanism, the nested-dialog
+behaviour and the save safeguards are unchanged.
+
+**Regression tests (`destructive-confirmation.spec.ts`).**
+
+| Test | Asserts |
+| --- | --- |
+| Repeated Escape (8 presses, no other input) | Odd presses show the discard confirmation, even presses keep the draft with the Research dialog really open again; the comment is unchanged throughout; in Chromium the dialog was closed by the browser at least once (the scenario is reproduced); no Research request other than GET; an explicit discard then unmounts the dialog, and the same stock reopens without the draft |
+| Browser close without `cancel` (simulated `dialog.close()`) | The discard confirmation opens with *Keep editing* focused; Enter keeps the draft, the dialog is open and `:modal` again with focus back on the comment field; a second browser close, then *Discard review*, unmounts it, focus returns to the opener, and the same stock reopens cleanly; no mutation |
+| Browser close with no unsaved changes | The dialog closes in the application too, with no confirmation, and reopens |
+
+Mutation check (temporary, reverted): without the `close` handler all three tests fail. The repeated-Escape
+test fails with the original symptom (the Research dialog hidden while the application shows it).
+
+**Results.** Chromium (permanent projects): complete suite 646 passed, 136 skipped (existing per-project
+skips), 0 failed, 0 flaky; `destructive-confirmation` 44 passed. `npm run check`, `npm run lint`,
+`npm run build` and `npm audit --audit-level=high` (0 vulnerabilities) passed. Unit tests
+(`deferredConfirmation`, `researchWorkspace`, `researchHistoryWorkspace`): 123 passed. Playwright WebKit and
+Firefox (ad hoc, temporary configuration with desktop and mobile viewports, removed; no permanent project
+or CI change): `destructive-confirmation` 86 passed, 2 skipped (the WebKit Tab-reachability test, 6.9). One
+assertion is now limited to engines where a click focuses a button: on macOS WebKit a mouse-opened drawer
+has no focused opener to return to, a pre-existing platform convention. Whether Firefox and WebKit ever
+close the dialog themselves was not measured; the consistency assertions hold in both. Playwright WebKit and
+Firefox are not Safari or a released Firefox.
+
+**Remaining for final acceptance.** Safari-on-macOS verification by the Product Owner (6.9), GitHub CI and
+Product Owner acceptance; the deployed Lighthouse recheck stays with TASK-056 B5-4.
+
+### 6.11 Product Owner acceptance (2026-12-24)
+
+**Decision (Product Owner, 2026-12-24).** TASK-075 is accepted, subject to successful GitHub CI, with the
+documented Safari compatibility limitation below.
+
+**Manual browser verification (Product Owner).**
+
+| Browser | Result |
+| --- | --- |
+| Firefox | Successful. |
+| Safari on macOS | **Not passed.** Intermittent button activation problems, beyond the original delete-button finding (§6.9). The cause is unknown. An outdated Safari version is a possible explanation, but this has not been verified. |
+
+**Automated evidence (separate from the manual verification).** The Playwright WebKit and Firefox runs in §6.9
+and §6.10 (ad hoc, local, not part of CI) passed: `destructive-confirmation` 86 passed, 2 skipped (WebKit
+Tab reachability). Playwright WebKit is not Safari, and these runs are not a Safari verification.
+
+**Safari compatibility limitation.** Further Safari investigation is deferred until after release 4.0.0 and
+recorded as a carry-forward of TASK-057 in `docs/ROADMAP.md`. No speculative browser-specific workaround is
+introduced; no further application change is requested.
+
+**Still pending.** GitHub CI for the Product Owner's pull request (the acceptance is conditional on it) and
+the deployed authenticated Lighthouse recheck (`aria-required-children`, `document-title`,
+`landmark-one-main`) within TASK-056 Phase B5-4.
+

@@ -2,11 +2,9 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { expect, test } from './support/test';
 import { AAPL_STOCK, SAP_DE_STOCK } from './fixtures/stocks';
-import {
-	mockDeleteWatchlist,
-	mockWatchlistView,
-	mockWatchlistsMetadata
-} from './support/watchlistRoutes';
+import { assessedDetailDto } from './fixtures/research';
+import { mockResearch } from './support/researchRoutes';
+import { mockWatchlistView, mockWatchlistsMetadata } from './support/watchlistRoutes';
 
 /**
  * Accessibility semantics regression checks (TASK-075) for the three findings of the TASK-056 B2
@@ -40,6 +38,23 @@ async function expectSingleMainLandmark(page: Page): Promise<void> {
 	await expect(page.locator('[role="main"]')).toHaveCount(0);
 	// The page header stays a banner outside the main landmark.
 	await expect(page.getByRole('banner').getByRole('heading', { name: 'Watchlist' })).toBeVisible();
+}
+
+/**
+ * The open application confirmation dialog (TASK-075): every default axe rule over the dialog,
+ * which must be named (`aria-dialog-name`) and use its role legitimately (`aria-allowed-role`).
+ */
+async function expectAccessibleDialog(page: Page): Promise<void> {
+	const results = await new AxeBuilder({ page }).include('[role="alertdialog"]').analyze();
+	expect(
+		results.violations.map((violation) => ({
+			id: violation.id,
+			targets: violation.nodes.map((node) => node.target)
+		}))
+	).toEqual([]);
+	expect(results.passes.map((pass) => pass.id)).toEqual(
+		expect.arrayContaining(['aria-dialog-name', 'aria-allowed-role', 'button-name'])
+	);
 }
 
 const THREE_WATCHLISTS = {
@@ -156,9 +171,7 @@ test.describe('Accessibility semantics', () => {
 		await expectNoRemediatedViolations(page, REMEDIATED_RULES);
 	});
 
-	test('the delete control stays keyboard operable, confirms the explicit target and never selects a tab', async ({
-		page
-	}) => {
+	test('the Watchlist deletion confirmation is an accessible alert dialog', async ({ page }) => {
 		await mockWatchlistsMetadata(page, THREE_WATCHLISTS);
 		await mockWatchlistView(page, 'wl-2', {
 			id: 'wl-2',
@@ -166,52 +179,43 @@ test.describe('Accessibility semantics', () => {
 			stocks: [AAPL_STOCK],
 			warnings: []
 		});
-		await mockWatchlistView(page, 'wl-1', {
-			id: 'wl-1',
-			name: 'Main',
-			stocks: [SAP_DE_STOCK],
-			warnings: []
-		});
-		const deleteCalls = await mockDeleteWatchlist(page, 'wl-2', {
-			activeWatchlistId: 'wl-1',
-			watchlists: [
-				{ id: 'wl-1', name: 'Main' },
-				{ id: 'wl-3', name: 'Tech' }
-			]
-		});
 
 		await page.goto('/');
 		await expect(page.getByText('Apple Inc.')).toBeVisible();
+		await page.getByRole('button', { name: 'Remove watchlist "Dividend"' }).click();
 
-		const deleteButton = page.getByRole('button', { name: 'Remove watchlist "Dividend"' });
-		const confirmations: string[] = [];
+		const dialog = page.getByRole('alertdialog', { name: 'Delete watchlist?' });
+		await expect(dialog).toBeVisible();
+		await expectAccessibleDialog(page);
+		await expectSingleMainLandmark(page);
+	});
 
-		// Cancelled confirmation: nothing is deleted and the selection is unchanged.
-		page.once('dialog', (dialog) => {
-			confirmations.push(dialog.message());
-			void dialog.dismiss();
+	test('the Research discard confirmation is an accessible alert dialog above the Research dialog', async ({
+		page
+	}) => {
+		await mockWatchlistsMetadata(page, {
+			activeWatchlistId: 'wl-1',
+			watchlists: [{ id: 'wl-1', name: 'Main' }]
 		});
-		await deleteButton.focus();
-		await expect(deleteButton).toBeFocused();
-		await page.keyboard.press('Enter');
-		await expect.poll(() => confirmations).toEqual(['Delete watchlist "Dividend"?']);
-		expect(deleteCalls.calls).toEqual([]);
-		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveAttribute(
-			'aria-selected',
-			'true'
-		);
-
-		// Accepted confirmation: exactly the captured target is deleted.
-		page.once('dialog', (dialog) => {
-			confirmations.push(dialog.message());
-			void dialog.accept();
+		await mockWatchlistView(page, 'wl-1', {
+			id: 'wl-1',
+			name: 'Main',
+			stocks: [AAPL_STOCK],
+			warnings: []
 		});
-		await page.keyboard.press('Enter');
-		await expect.poll(() => deleteCalls.calls).toEqual(['wl-2']);
-		expect(confirmations).toEqual(['Delete watchlist "Dividend"?', 'Delete watchlist "Dividend"?']);
-		await expect(page.getByRole('tab', { name: 'Main' })).toHaveAttribute('aria-selected', 'true');
-		await expect(page.getByRole('tab', { name: 'Dividend' })).toHaveCount(0);
-		await expect(page.getByRole('button', { name: 'Remove watchlist "Main"' })).toBeVisible();
+		await mockResearch(page, { detail: (symbol) => assessedDetailDto(symbol) });
+
+		await page.goto('/');
+		await page.locator('[data-research-trigger][data-symbol="AAPL"]').click();
+		const drawer = page.locator('dialog[data-research-drawer]');
+		await drawer.getByRole('button', { name: 'Add review' }).click();
+		await drawer.getByLabel('Comment').fill('Unsaved thoughts');
+		await drawer.getByRole('button', { name: 'Cancel' }).click();
+
+		await expect(
+			page.getByRole('alertdialog', { name: 'Discard your unsaved review?' })
+		).toBeVisible();
+		await expectAccessibleDialog(page);
 	});
 
 	test('the main landmark is present while watchlists load and when loading fails', async ({
