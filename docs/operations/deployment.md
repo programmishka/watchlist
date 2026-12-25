@@ -4,15 +4,18 @@ Status of procedures:
 
 - **Proven:** the configuration, deploy and smoke-test steps for the single Valuation Worker were used
   for the production deployment and verified in TASK-028.
-- **Proven on the isolated candidate (TASK-056 Phase B), never run in production:** the two-Worker
+- **Proven on the isolated candidate (TASK-056 Phase B; the candidate was removed in B7 on
+  2026-12-25):** the two-Worker
   order (storage Worker, then application) as separate `wrangler deploy` commands with candidate
   configurations. That covers the storage Worker's first deployment with a JSON `--secrets-file`
   (B1-C, 2026-12-22) and an ordinary redeploy of both Workers that kept every Secret, listed no
   storage URL and left the storage Worker private (B5-4, 2026-12-24).
-- **Prepared, never executed remotely:** `npm run deploy` itself (`scripts/deploy-ordered.mjs`,
-  mock-tested only; it targets the production configurations and so could not be used on the
-  candidate). The [4.0.0 production deployment procedure](#400-production-deployment-procedure-task-058)
-  and the [rollback procedure](#rollback) below have not been run in production.
+- **Proven in production once (TASK-058, 4.0.0, deployed 2026-12-24, accepted 2026-12-25):** steps
+  1–12 of the [4.0.0 production deployment procedure](#400-production-deployment-procedure-task-058).
+  This includes the storage Worker's first deployment with a JSON `--secrets-file`, `npm run deploy`
+  (`scripts/deploy-ordered.mjs`), the private-exposure checks, the smoke test and the log review.
+  Results: [TASK-058 record](../tasks/058-production-deployment.md#22-approval-b-execution-record-2026-12-24).
+- **Never run in production:** the [rollback procedure](#rollback).
 - **Recovery** of user data is a separate runbook: [backup and recovery](recovery.md).
 
 Deployment is always performed manually by the Product Owner. This project does not automate
@@ -79,9 +82,13 @@ replace any value set in the dashboard on every deploy.
 
 ## 4.0.0 production deployment procedure (TASK-058)
 
-**State:** prepared for TASK-058 (2026-12-24). Not executed in production. Every step on this page
-that touches production is performed by the **Product Owner**; agents never run production reads,
-backups or deployments ([backup and recovery](recovery.md)). The candidate evidence it relies on is in
+**State:** executed for 4.0.0: steps 1–11 on 2026-12-24, step 12 and the acceptance on 2026-12-25.
+Use it as the procedure for later manual releases; steps 5 and 9 (first deployment with Secrets) do
+not apply again, because the storage Worker exists. Every step on this page that touches production is performed by
+the **Product Owner**; agents never run production reads, backups or deployments
+([backup and recovery](recovery.md)). One documented exception: for TASK-058 the Product Owner
+explicitly delegated steps 1–11 to the agent under Approval B (2026-12-24). Steps 7–8 needed one
+correction: use `${USER_ID}` with braces (see [backup and recovery](recovery.md#backup-procedure-read-only)). The candidate evidence it relies on is in
 the [TASK-056 Phase B record](../tasks/056-phase-b-remote-operational-verification.md) (B1-C, B3,
 B5-4).
 
@@ -120,7 +127,9 @@ acceptance and G4. The B7 cleanup needs its own approval (*Approval D*).
    `git rev-parse 4.0.0^{commit}` must print the release commit. If production verification fails
    later, the tag stays, and the release state is reported.
 2. **Workstation.** A clean checkout of the tag `4.0.0` (`git status` empty;
-   `git rev-parse HEAD` is the release commit) and `npm ci`. Record
+   `git rev-parse HEAD` is the release commit), `npm ci`, then `npm run gen`
+   (`worker-configuration.d.ts` is git-ignored, and without it `npm run build` fails at
+   `wrangler types --check`; observed in TASK-058). Record
    `node --version` and `npx wrangler --version`; the candidate was built with Node.js 26.8.1 and
    Wrangler 4.172.1 (the locked version; do not upgrade for the release).
    `env | grep -E '^(RESEARCH_STORE_|ACCESS_|CLOUDFLARE_|CF_)'` prints nothing. Use an operations folder outside the
@@ -297,8 +306,13 @@ KV data is not versioned and a code rollback restores no data. Data recovery is 
 allowlisted address (no address is recorded here). Step 5 was confirmed with a non-allowlisted
 address: Access shows the PIN step but delivers no PIN, so the application stays unreachable. This
 is expected Access behaviour (it avoids revealing allowlist membership) and need not be repeated
-unless the Access policy changes. Steps 6–8 have never been run in production; their candidate
-evidence is in the TASK-056 Phase B record (B1-C, B2, B5-4).
+unless the Access policy changes.
+
+**Verification record (TASK-058, 4.0.0):** steps 1–4 and 6–8 were confirmed in production by the
+Product Owner on 2026-12-24/25 with the existing Access identity: footer `v4.0.0`, existing data
+preserved, a genuine Research review saved and persisted, and `no-store`, CSP and immutable-asset
+headers as expected. Step 5 was not repeated (Access policy unchanged). Details:
+[TASK-058 §22.8](../tasks/058-production-deployment.md#228-authenticated-smoke-test-102105-product-owner-2026-12-2425).
 
 ## Research storage deployment
 
@@ -311,8 +325,17 @@ which is why the storage Worker always goes first.
 
 These are **release gates** for every deployment path: the manual procedure above, the candidate
 environment of TASK-056 Phase B, automated deployment (TASK-065) and the 4.0.0 release (TASK-058).
-None has been verified in production. Candidate evidence (TASK-056 Phase B record, §22.9, accepted
-2026-12-24): 1 in B1-C; 2, 5, 6 and 8 in B5-4; 3 in B5-4 as "no Secret change by the deployment" (log
+**Production (4.0.0, TASK-058 §22.5–22.9):**
+
+- 1: the first deployment with `--secrets-file`.
+- 2: `npm run deploy` kept both Secrets.
+- 3: no Secret change and 0 `generation_renewed`.
+- 4: not exercised (no recovery).
+- 5 and 6: verified unauthenticated (`1042`) and in the dashboard.
+- 7: `"eu"` configured and operational; physical placement unverified.
+- 8: smoke test and 0 gate failures.
+
+Candidate evidence (TASK-056 Phase B record, §22.9, accepted 2026-12-24): 1 in B1-C; 2, 5, 6 and 8 in B5-4; 3 in B5-4 as "no Secret change by the deployment" (log
 confirmation unavailable); 4 observed as a procedure in B3; 7 by configuration and the fail-closed
 factory (physical placement unverified).
 
