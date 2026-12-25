@@ -8,8 +8,8 @@ they are not required to follow this text.
 
 Accepted designs that are not yet implemented are kept out of this document. The only
 exception is a short, clearly labelled pointer in [§16](#16-stock-research-status) to the
-Stock Research target design. Research is implemented locally and not deployed: its storage and REST API
-are described in [§8.3](#83-research-storage-and-api-implemented-not-deployed) and
+Stock Research target design. Research is implemented and runs in production since release 4.0.0
+(2026-12-24): its storage and REST API are described in [§8.3](#83-research-storage-and-api-implemented-not-deployed) and
 [§7.5](#75-research-api), and its user interface (status indicators, the detail drawer and the Research
 Overview) in [§10.6](#106-research-workspace-indicators-and-detail-drawer).
 
@@ -70,11 +70,11 @@ not persist allocation results.
   screens.
 - Per-user isolation, using identities verified from Cloudflare Access.
 
-Stock Research (implemented locally, not deployed): a compact Research status per stock in the Valuation
+Stock Research (in production since release 4.0.0): a compact Research status per stock in the Valuation
 Table and Cards, a detail drawer to read, append and correct documented reviews with fiscal review
 scheduling, and a responsive Research Overview of the active Watchlist (a Valuation / Research view switch,
 a status dashboard, filtering and sorting) and a read-only, lazily loaded review history in the same drawer
-([§10.6](#106-research-workspace-indicators-and-detail-drawer)). What is still missing is operational; see
+([§10.6](#106-research-workspace-indicators-and-detail-drawer)). Its operational limits are listed in
 [§16](#16-stock-research-status).
 
 ### 1.3 Architectural goals
@@ -171,7 +171,7 @@ sit behind narrow interfaces chosen by the application.
 | Runtime and hosting | Cloudflare Workers via `@sveltejs/adapter-cloudflare` | Request-driven, serverless, no always-on server, free tier fits the usage. | Workers runtime rather than full Node.js; dependencies must be verified under `workerd`. | [ADR-002](docs/decisions/ADR-002-cloudflare-workers-runtime.md) |
 | Authentication | Cloudflare Access (email One-Time PIN) plus server-side JWT verification with `jose` | No passwords or account management in the application; identity is cryptographically verified in the Worker. Normal local preview has no Access token and is therefore unauthenticated; an authenticated local run needs temporary synthetic test setup. | [ADR-003](docs/decisions/ADR-003-cloudflare-access-jwt-identity.md) |
 | Persistence (Valuation) | Workers KV, two JSON documents per user | Tiny per-user datasets, no joins, no multi-user transactions. | Eventual consistency and no compare-and-swap (last writer wins). | [ADR-004](docs/decisions/ADR-004-kv-per-user-documents.md) |
-| Persistence (Research; implemented, used by the Research drawer through the REST API, not deployed) | One SQLite-backed Durable Object per user in a separate private Worker, reached by typed RPC | A history that must never silently lose an acknowledged review needs an atomic read-check-write, which KV cannot provide. | A second Worker, a two-process local workflow, ordered deployment, additive-only schema and RPC evolution. | [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md), [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) |
+| Persistence (Research; used by the Research UI through the REST API, in production) | One SQLite-backed Durable Object per user in a separate private Worker, reached by typed RPC | A history that must never silently lose an acknowledged review needs an atomic read-check-write, which KV cannot provide. | A second Worker, a two-process local workflow, ordered deployment, additive-only schema and RPC evolution. | [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md), [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) |
 | Market data and FX | `MarketDataProvider` (Yahoo via `yahoo-finance2`) and `ExchangeRateProvider` (Frankfurter) | Providers can be replaced; provider quirks stay in adapters. | An extra mapping layer. | [ADR-005](docs/decisions/ADR-005-provider-abstractions.md) |
 | Business logic placement | Pure server-side functions; small client-safe shared modules for input grammar and bounds | One implementation of each rule; the browser can pre-validate without duplicating logic. | The browser always waits for the server for derived values. | [ADR-006](docs/decisions/ADR-006-server-owned-business-logic.md) |
 | Frontend state | One `WatchlistWorkspace` rune class per page instance | Workflow and reset rules in one unit-testable place; no state leaks between SSR requests. | One more client layer. | [ADR-010](docs/decisions/ADR-010-per-instance-watchlist-workspace.md) |
@@ -290,8 +290,9 @@ code removal already used for an empty symbol. Values are never truncated or rew
 The limits are conservative guidance, not measurements of production data. Every symbol persisted
 through the API passed provider resolution at admission (TASK-012 onward; the canonical grammar
 and 20-character bound followed in TASK-029/TASK-038), and real provider symbols are far shorter
-than 256 bytes. The content of production KV was not inspected, so the absence of a stored
-over-limit symbol is an inference, not a verified fact.
+than 256 bytes. The documents of the single production user were inspected in aggregate during the 4.0.0
+deployment (TASK-058): every stored symbol and Target Price key was canonical. For any other user the
+absence of a stored over-limit symbol would remain an inference.
 
 **Why equities only:** the product values companies individually against a Target Price.
 Instruments without a comparable per-company valuation are out of scope. Symbols stored
@@ -892,12 +893,16 @@ reason the Research feature uses transactional storage instead
 
 There is no point-in-time recovery or backup for KV data in this application.
 
-### 8.3 Research storage and API (implemented, not deployed)
+<a id="83-research-storage-and-api-implemented-not-deployed"></a>
+
+### 8.3 Research storage and API
 
 > **Status.** Implemented and verified locally on real `workerd` and SQLite (TASK-049), and reachable through
 > the REST API ([§7.5](#75-research-api), TASK-050). The detail drawer and status indicators use it
 > ([§10.6](#106-research-workspace-indicators-and-detail-drawer)), as do the Overview and the read-only review
-> history. **Nothing is deployed**. Watchlists and Target Prices stay in KV and are untouched. This section describes the code; the decisions and their
+> history. **In production since release 4.0.0** (deployed 2026-12-24 and verified, TASK-058): the private
+> storage Worker `watchlist-research-store` and the application `watchlist` with the `"eu"` jurisdiction.
+> Watchlists and Target Prices stay in KV and are untouched. This section describes the code; the decisions and their
 > rationale are [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md) to
 > [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md).
 
@@ -1015,8 +1020,8 @@ rows), which the shared lifecycle needs; measured costs are in the TASK-049 task
 
 **Local workflow and tests.** `npm run dev` and `npm run preview` supervise the storage Worker and the
 app together; `npm run test:integration` runs the real-`workerd` suite; `npm run gen` types the binding
-from both Wrangler configurations; `npm run deploy` is an ordered, fail-fast script that was tested with
-mocks and never run remotely ([development guide](docs/development/development-guide.md),
+from both Wrangler configurations; `npm run deploy` is an ordered, fail-fast script, tested with mocks
+and used for the 4.0.0 production deployment ([development guide](docs/development/development-guide.md),
 [deployment](docs/operations/deployment.md)).
 
 ---
@@ -2001,7 +2006,7 @@ The private storage Worker `watchlist-research-store` (`src/research-store/wrang
 Durable Object class and its `new_sqlite_classes` migration `v1`, with `workers_dev: false`,
 `preview_urls: false`, no routes, `triggers.crons: []`, the required recovery Secrets
 `RESEARCH_STORE_RECOVERY_EPOCH` and `RESEARCH_STORE_HOLD` (names only; [§8.3](#83-research-storage-and-api-implemented-not-deployed))
-and observability enabled. It is **not deployed**. Wrangler generates `Env` types from the first
+and observability enabled. It is deployed in production (release 4.0.0). Wrangler generates `Env` types from the first
 configuration's Secrets only, so the store reads its recovery values through its own validated
 `RecoveryEnvironment`.
 
@@ -2015,10 +2020,13 @@ Miniflare-backed local KV under `.wrangler/` (Research state under `.wrangler/re
 `npm run dev:valuation` runs Vite alone. `npm run preview` supervises the storage Worker and the built
 Worker under local `workerd` with the production authentication path; without an Access token every API
 request is correctly unauthenticated ([§7.2](#72-authentication-and-user-identity)).
-`npm run preview:valuation` runs the built Worker alone. **Production today is a single Worker.** The
-Research design adds a second Worker, but that is not deployed. Deployment is a manual, human-controlled
-`npm run deploy`, which is prepared as an ordered, fail-fast sequence (build, storage Worker, then
-application); that sequence was tested with mocks only and has never been run remotely. GitHub Actions
+`npm run preview:valuation` runs the built Worker alone. **Production runs two Workers** (release
+4.0.0): the application `watchlist` behind Cloudflare Access, and the private storage Worker
+`watchlist-research-store`, which has no `workers.dev` hostname, preview URL, route, custom domain or
+Cron Trigger. Deployment is a manual, human-controlled `npm run deploy`: an ordered, fail-fast
+sequence (build, storage Worker, then application). It was first used for the 4.0.0 production
+deployment; the storage Worker's first deployment supplied its recovery Secrets once
+([deployment](docs/operations/deployment.md)). GitHub Actions
 CI verifies pull requests and pushes ([§15.1](#151-testability)) but never deploys: there is no
 deployment pipeline and no separate staging environment.
 
@@ -2164,7 +2172,7 @@ the first changes if usage grew.
 | Editable Target Price representability | A stored value below about `1e-18` cannot be shown as plain decimal text within the 20-character input; it falls back to exponent notation and is treated as unchanged on blur. No such value is known to exist. |
 | No built-in authenticated local mode | `npm run preview` is unauthenticated without temporary synthetic test setup; real Access behaviour can only be verified after deployment ([§7.2](#72-authentication-and-user-identity)). |
 | Allocation remainder | Rounding down leaves less than 1 € per participating stock unallocated (up to 999 € for 1,000 stocks), and everything when no stock has a usable distance ([§5.7](#57-investment-allocation)). |
-| Research not deployed | The infrastructure ([§8.3](#83-research-storage-and-api-implemented-not-deployed)) is verified locally only: no remote verification, and the ordered deployment was never run. Billing equivalence of SQL counters, dashboard usage and the actual exposure of the deployed storage Worker are unverified (release gates, TASK-056 and TASK-058). |
+| Research production verification is limited | Production ([§8.3](#83-research-storage-and-api-implemented-not-deployed)) was verified by a concise smoke test with one genuine review and the Cloudflare dashboard (TASK-058). Three things are unverified: the physical EU placement of the objects, billing (zero charges not independently confirmed) and behaviour at maximum capacity. The release is accepted for the single-user context only. |
 | Research drafts are in memory | An unsaved review draft lives only in the page instance: a reload loses it. A draft with an unresolved save is kept while the page stays open, not across a reload; the retry key and payload are not persisted either, so a reload during an unknown save outcome ends the ability to retry that exact attempt (the user checks the current data instead). |
 | Research history is not a snapshot | Pages are keyset-paginated and each carries the symbol's revision, but nothing isolates them from a concurrent write: a change stops pagination and the user reloads from the first page. The history lives in the open drawer only and is requested again when the drawer is reopened. The plan provenance (*Automatic* or *Manual*) of a historical review is derived only where the stored review proves it, and an explicitly cleared frequency cannot be told from one never set. |
 | Research status loads per Watchlist view | Summaries are requested for the shown Watchlist only; a stock added in another browser tab appears after the next membership change or reload. Beyond 1,000 stocks (legacy documents) a stock is *Research not loaded*. |
@@ -2177,9 +2185,10 @@ the first changes if usage grew.
 
 ## 16. Stock Research status
 
-> **Status: under development.** The pure domain, the persistence infrastructure, the application services,
-> the REST API and the user interface (status indicators, the detail drawer and the Research Overview) are
-> implemented and tested locally. **Nothing is deployed.**
+> **Status: in production since release 4.0.0** (deployed 2026-12-24, accepted 2026-12-25, TASK-058). The pure
+> domain, the persistence infrastructure, the application services, the REST API and the user interface
+> (status indicators, the detail drawer and the Research Overview) are implemented, tested locally and
+> deployed.
 
 **Implemented — pure domain** (`src/lib/shared/`, client-safe, with unit tests):
 
@@ -2224,12 +2233,14 @@ drawer with explicit change handling, described in
 
 **Demonstrated only on the candidate with a small dataset:** the Research recovery gate ([§8.3](#83-research-storage-and-api-implemented-not-deployed), [§15.4](#154-known-limitations)). The operational
 procedures (deployment checklist with the private-exposure check, diagnostics, backup and recovery) are
-written in [docs/operations/](docs/operations/deployment.md); they have been run only partially, against the temporary candidate environment (TASK-056 Phase B), never against production.
+written in [docs/operations/](docs/operations/deployment.md). The deployment procedure and the Valuation
+backup were run in production for 4.0.0 (TASK-058). Research recovery and every restore were run only on
+the temporary candidate environment (TASK-056 Phase B), never against production.
 The accepted target design is in
 [docs/architecture/research-target-architecture.md](docs/architecture/research-target-architecture.md);
-its realized parts are described here and in the ADRs, and it must not be read as deployed. The
-running system is the KV-based Valuation application described in §1–§15, plus Research storage, the API and
-the drawer-based Research UI and the Research Overview, all verified locally only.
+its realized parts are described here and in the ADRs. Parts of it that are not described here are not
+implemented. The running production system is the KV-based Valuation application described in §1–§15,
+plus Research storage, the API, the drawer-based Research UI and the Research Overview.
 
 ---
 
@@ -2249,11 +2260,11 @@ the drawer-based Research UI and the Research Overview, all verified locally onl
 | [ADR-010](docs/decisions/ADR-010-per-instance-watchlist-workspace.md) | Per-instance reactive `WatchlistWorkspace` | Accepted |
 | [ADR-011](docs/decisions/ADR-011-test-strategy.md) | Layered test strategy | Accepted |
 | [ADR-012](docs/decisions/ADR-012-research-domain-model.md) | Research domain: user + canonical symbol identity and fiscal checkpoint scheduling | Accepted (pure domain implemented; used by the storage layer) |
-| [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md) | Research storage: one SQLite-backed Durable Object per user in a separate Worker | Accepted (implemented locally; reachable through the API, not deployed) |
-| [ADR-014](docs/decisions/ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted (factory implemented locally; remote behaviour unverified) |
+| [ADR-013](docs/decisions/ADR-013-research-durable-object-storage.md) | Research storage: one SQLite-backed Durable Object per user in a separate Worker | Accepted (implemented; in production since 4.0.0) |
+| [ADR-014](docs/decisions/ADR-014-research-eu-jurisdiction.md) | EU jurisdiction for Research Durable Objects | Accepted (in production with `"eu"`; physical placement unverified) |
 | [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (implemented in the storage layer; transported by the REST API; handled by the Research client) |
 | [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted (capacity and budget enforced in the storage layer; 8 KiB request limit implemented) |
-| [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (implemented; demonstrated on the Cloudflare candidate with a small dataset; not deployed) |
+| [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (in production since 4.0.0; recovery demonstrated only on the Cloudflare candidate with a small dataset) |
 
 The full index, decision statuses and the Research decision register (O1–O17) are in
 [docs/decisions/README.md](docs/decisions/README.md).

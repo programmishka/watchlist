@@ -1,6 +1,6 @@
 # TASK-056 — Operational Readiness and Recovery
 
-**Status:** Ready  
+**Status:** Done (2026-12-25; Phase A accepted 2026-12-22, Phase B B0–B7 complete)  
 **Release:** 4.0.0  
 **Predecessors:** TASK-055, 069–072; confirm acceptance and CI evidence rather than inferring it from merges.  
 **Successors:** TASK-057, TASK-065, TASK-058
@@ -73,7 +73,7 @@ Provide a table of checks with PASS, FAIL, PARTIAL, NOT VERIFIED or NOT APPLICAB
 
 Stop after Phase A. TASK-056 stays Ready. Do not start TASK-057 or TASK-065. Product Owner must approve Phase B scope and any residual-risk decisions separately.
 
-## 10. Phase B — Remote verification (not yet authorized)
+## 10. Phase B — Remote verification (executed; record in the Phase B specification)
 
 After explicit approval, execute only the agreed checks. Prefer owner-operated dashboard/browser checks and aggregate evidence. Do not request tokens, cookies, private keys or production exports in chat or commit them. Verify account limits and usage, actual binding and private Worker exposure, Access and security behavior, and approved synthetic recovery tests. Separate read-only checks from remote creation/deployment, restore and deletion approvals. Do not bypass Access, change jurisdiction, alter production data, upgrade plans or enable new public endpoints. If a candidate environment cannot be verified safely, record the remaining release gate rather than claiming success.
 
@@ -418,3 +418,23 @@ user-visible behaviour changed), coverage, Dependency Audit and Review, CodeQL, 
 **Verdict: CONDITIONAL.** Phase A is complete. The task cannot be `Done` until the Product Owner approves
 or defers Phase B (criterion 9). Release blockers, kept apart from task completion: R1 (decision), the
 deployed and candidate verifications, and SDI-07.
+
+
+## 15. Completion (2026-12-25)
+
+Phase B was approved and executed in steps B0–B7 under its own specification and record:
+[TASK-056 Phase B](056-phase-b-remote-operational-verification.md), gate summary in
+[§23.6](056-phase-b-remote-operational-verification.md#236-phase-b-gate-summary-and-verdict).
+
+- **Criterion 9: met.**
+  - The approved Phase B scope is complete.
+  - B4 was stopped by a Product Owner decision, and its remaining checks were deferred after 4.0.0.
+  - The candidate was removed in B7 (Approval D, 2026-12-25).
+- **Criteria 1, 6 and 7:** now also backed by remote evidence (candidate and production); EU physical
+  placement and billing are still NOT VERIFIED.
+- **Release:** 4.0.0 is in production and accepted
+  ([TASK-058](058-production-deployment.md#23-product-owner-acceptance-and-release-completion-approval-c-2026-12-25)).
+- **Final verdict: CONDITIONAL.** Explicit, temporarily accepted limitations remain: R1 at maximum
+  capacity (TASK-077), SDI-07 beyond the demonstrated scope and Workers Free CPU (TASK-078), billing
+  and EU placement. None is resolved. Status `Done` records technical completion. It is not a
+  resolution of these risks.

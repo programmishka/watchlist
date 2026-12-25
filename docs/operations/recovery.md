@@ -5,7 +5,7 @@ differently:
 
 | Data | Store | Native backup | Native restore | State of this runbook |
 | --- | --- | --- | --- | --- |
-| Watchlists and Target Prices (Valuation) | Workers KV, two JSON values per user ([ARCHITECTURE.md §8.1](../../ARCHITECTURE.md#81-model)) | Wrangler `kv key get` / `kv bulk get` | Wrangler `kv key put --path` | **Validated locally with synthetic data** (TASK-056); never run against production |
+| Watchlists and Target Prices (Valuation) | Workers KV, two JSON values per user ([ARCHITECTURE.md §8.1](../../ARCHITECTURE.md#81-model)) | Wrangler `kv key get` / `kv bulk get` | Wrangler `kv key put --path` | **Validated locally with synthetic data** (TASK-056); backup and restore demonstrated on the candidate (TASK-056 B5); **backup run once against production** (TASK-058, 2026-12-24, read-only); restore never run against production |
 | Research reviews | One SQLite-backed Durable Object per user in the private Worker `watchlist-research-store` ([ARCHITECTURE.md §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)) | Documented `cf durable-objects export` (untested) | Point-in-time recovery API, **callable only from code inside the object** | **Demonstrated on the Cloudflare candidate with a small synthetic dataset** (TASK-056 B3, 2026-12-23; recovery gate, [Research](#research)); never run against production; maximum-capacity recovery not demonstrated (TASK-077, 4.0.0 release gate) |
 
 Rules that apply to every procedure here:
@@ -104,10 +104,10 @@ Run from the repository root (Wrangler resolves the `WATCHLIST_KV` binding from 
 umask 077
 USER_ID="$(cat "$DIR/user-id")"        # the verified sub; never typed into chat or history
 # 1. Which of the two keys exist (exact names; authoritative for absence)
-npx wrangler kv key list --binding WATCHLIST_KV --remote --prefix "user:$USER_ID:" > "$DIR/keys.json"
+npx wrangler kv key list --binding WATCHLIST_KV --remote --prefix "user:${USER_ID}:" > "$DIR/keys.json"
 # 2. Raw bytes of each key that exists (no --text: bytes are written unchanged)
-npx wrangler kv key get "user:$USER_ID:watchlists"    --binding WATCHLIST_KV --remote > "$DIR/watchlists.bin"
-npx wrangler kv key get "user:$USER_ID:target-prices" --binding WATCHLIST_KV --remote > "$DIR/target-prices.bin"
+npx wrangler kv key get "user:${USER_ID}:watchlists"    --binding WATCHLIST_KV --remote > "$DIR/watchlists.bin"
+npx wrangler kv key get "user:${USER_ID}:target-prices" --binding WATCHLIST_KV --remote > "$DIR/target-prices.bin"
 # 3. Manifest
 shasum -a 256 "$DIR"/*.bin > "$DIR/manifest.sha256"
 ```
@@ -116,6 +116,12 @@ shasum -a 256 "$DIR"/*.bin > "$DIR/manifest.sha256"
 `Value not found` to standard output (observed with Wrangler 4.172.1). A backup file is therefore
 valid only for a key that `keys.json` lists. For a key not listed, delete its `.bin` file and record
 the key as **absent** in the case record. Never restore a `Value not found` file.
+
+**Always write `${USER_ID}` with braces before a `:`.** In zsh (the macOS default shell),
+`"user:$USER_ID:watchlists"` is read as variable modifiers (`:w`, `:a`, `:t`, …) and addresses a
+different key; a read then fails with `404` and a write or delete would hit the wrong key. Observed
+in the TASK-058 production backup (2026-12-24): both reads failed harmlessly and were repeated with
+braces.
 
 Alternative: `wrangler kv bulk get <keys-file>` (open beta) returns a JSON object whose `value` is the
 exact string for present keys and `null` for absent ones; it gave byte-identical values locally.
@@ -133,10 +139,10 @@ procedure above (it is the rollback of the restore), and the files to restore ma
 
 ```sh
 shasum -a 256 -c "$DIR/backup/manifest.sha256"     # stop if anything differs
-npx wrangler kv key put "user:$USER_ID:watchlists"    --path "$DIR/backup/watchlists.bin"    --binding WATCHLIST_KV --remote
-npx wrangler kv key put "user:$USER_ID:target-prices" --path "$DIR/backup/target-prices.bin" --binding WATCHLIST_KV --remote
+npx wrangler kv key put "user:${USER_ID}:watchlists"    --path "$DIR/backup/watchlists.bin"    --binding WATCHLIST_KV --remote
+npx wrangler kv key put "user:${USER_ID}:target-prices" --path "$DIR/backup/target-prices.bin" --binding WATCHLIST_KV --remote
 # For a key recorded as ABSENT in the backup (exact absence, not an empty document):
-#   npx wrangler kv key delete "user:$USER_ID:<watchlists|target-prices>" --binding WATCHLIST_KV --remote
+#   npx wrangler kv key delete "user:${USER_ID}:<watchlists|target-prices>" --binding WATCHLIST_KV --remote
 ```
 
 Restore only the document(s) that need restoring; the two documents have no cross-document invariant
