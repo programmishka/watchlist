@@ -1,0 +1,189 @@
+# Production delivery (TASK-065, ADR-018). Merging a reviewed release PR into `main` is the routine
+# deployment authorization; this workflow then verifies, deploys and records that exact commit. The
+# `production` environment has no required reviewers: a successful merge needs no further approval.
+#
+# Trust boundaries:
+# - Triggered only by a push to `main` (the merged, reviewed workflow file of that commit) or by a
+#   manual dispatch on `main`; never by pull requests, forks or `workflow_run`. Every job is limited
+#   to this repository and `refs/heads/main`.
+# - `plan` has no secrets: it waits for the post-merge CI run of the exact commit (CI Gate success),
+#   finds the last verified delivery and classifies the changes since then.
+# - Only `deliver` uses the environment `production` (deployment branch `main` only). It builds first,
+#   then runs the final preflight (CI and branch recheck, live production state) immediately before
+#   the first deployment command. Each credential reaches only the step that needs it.
+# - `publish` gets `contents: write` and no Cloudflare credential; it runs only after a complete,
+#   verified deployment (or a verified reconciliation) and passed mandatory smoke tests.
+# - No Secret is ever supplied, read or changed; no rollback, retry, Cron Trigger or data operation.
+# - Actions are pinned to full commit SHAs verified against the upstream release tags (as in ci.yml).
+name: Production Delivery
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'deliver (default); verify: read-only check of production; reconcile: verify and record the current production state as this release (exceptions only)'
+        type: choice
+        options: [deliver, verify, reconcile]
+        default: deliver
+      confirm_backup:
+        description: 'Manual backup gate only: the release version whose production backup is complete'
+        type: string
+        default: ''
+      accept_production_versions:
+        description: 'Exceptions only: "<app-version-id>,<store-version-id>" as currently active, after reconciliation'
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  # One production delivery at a time; a running delivery is never cancelled midway. A newer pending
+  # run replaces an older pending one, which is safe: every run compares against the last verified
+  # delivery, so the newest commit carries all undelivered changes.
+  group: production-delivery
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 24.24.0
+  WRANGLER_SEND_METRICS: 'false'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan
+    if: ${{ github.repository == 'programmishka/watchlist' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    # Includes the bounded wait for the post-merge CI run (CI_WAIT_MINUTES).
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      decision: ${{ steps.plan.outputs.decision }}
+      version: ${{ steps.plan.outputs.version }}
+      risk_class: ${{ steps.plan.outputs.risk_class }}
+      expected_app: ${{ steps.plan.outputs.expected_app }}
+      expected_store: ${{ steps.plan.outputs.expected_store }}
+      expected_source: ${{ steps.plan.outputs.expected_source }}
+    steps:
+      - name: Check out (full history and tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Plan delivery
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DELIVERY_MODE: ${{ inputs.mode || 'deliver' }}
+          CONFIRM_BACKUP: ${{ inputs.confirm_backup }}
+          ACCEPT_PRODUCTION_VERSIONS: ${{ inputs.accept_production_versions }}
+          CI_WAIT_MINUTES: '60'
+        run: node scripts/delivery/cli.mjs plan
+
+  deliver:
+    name: Deliver
+    needs: plan
+    if: ${{ contains(fromJSON('["deploy","verify","reconcile"]'), needs.plan.outputs.decision) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: production
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      app_version: ${{ steps.deploy.outputs.app_version || steps.preflight.outputs.app_version }}
+      store_version: ${{ steps.deploy.outputs.store_version || steps.preflight.outputs.store_version }}
+      delivered_at: ${{ steps.deploy.outputs.deployed_at || steps.preflight.outputs.checked_at }}
+      smoke: ${{ steps.smoke.outputs.smoke }}
+    steps:
+      - name: Check out the planned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        # No dependency cache in the credentialed job.
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install dependencies
+        run: npm ci
+      - name: Generate Cloudflare Worker types
+        if: ${{ needs.plan.outputs.decision == 'deploy' }}
+        run: npm run gen
+      # The one build of the verified commit; the deployment uploads exactly this output.
+      - name: Production build
+        if: ${{ needs.plan.outputs.decision == 'deploy' }}
+        run: npm run build
+      - name: Preflight (read-only, immediately before writing)
+        id: preflight
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DELIVERY_MODE: ${{ needs.plan.outputs.decision == 'deploy' && 'deliver' || needs.plan.outputs.decision }}
+          EXPECTED_APP: ${{ needs.plan.outputs.expected_app }}
+          EXPECTED_STORE: ${{ needs.plan.outputs.expected_store }}
+          EXPECTED_SOURCE: ${{ needs.plan.outputs.expected_source }}
+          PRODUCTION_DELIVERY: ${{ vars.PRODUCTION_DELIVERY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
+        run: node scripts/delivery/cli.mjs preflight
+      - name: Deploy (storage Worker first, then application)
+        id: deploy
+        if: ${{ needs.plan.outputs.decision == 'deploy' && steps.preflight.outputs.proceed == 'true' }}
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
+          CLOUDFLARE_DEPLOY_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
+        run: node scripts/delivery/cli.mjs deploy
+      - name: Smoke tests
+        id: smoke
+        if: ${{ steps.preflight.outputs.proceed == 'true' && (needs.plan.outputs.decision != 'deploy' || steps.deploy.outcome == 'success') }}
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          APP_VERSION: ${{ steps.deploy.outputs.app_version || steps.preflight.outputs.app_version }}
+          STORE_VERSION: ${{ steps.deploy.outputs.store_version || steps.preflight.outputs.store_version }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
+          ACCESS_SERVICE_TOKEN_ID: ${{ secrets.ACCESS_SERVICE_TOKEN_ID }}
+          ACCESS_SERVICE_TOKEN_SECRET: ${{ secrets.ACCESS_SERVICE_TOKEN_SECRET }}
+        run: node scripts/delivery/cli.mjs smoke
+
+  publish:
+    name: Publish Release
+    needs: [plan, deliver]
+    if: ${{ (needs.plan.outputs.decision == 'deploy' || needs.plan.outputs.decision == 'reconcile') && needs.deliver.outputs.smoke == 'passed' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the delivered commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Publish tag, release and delivery record
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DELIVERY_MODE: ${{ needs.plan.outputs.decision == 'deploy' && 'deliver' || 'reconcile' }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          APP_VERSION: ${{ needs.deliver.outputs.app_version }}
+          STORE_VERSION: ${{ needs.deliver.outputs.store_version }}
+          DELIVERED_AT: ${{ needs.deliver.outputs.delivered_at }}
+        run: node scripts/delivery/cli.mjs publish

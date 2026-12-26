@@ -305,17 +305,29 @@ dependency change justifies it, or when the Product Owner asks for it. Every pul
    *CI Gate*) must succeed before a merge is accepted.
 7. The post-merge CI run verifies the resulting state of `develop`.
 
-The Product Owner alone commits, pushes, merges and deploys, unless a task explicitly states
-otherwise. GitHub enforces step 6 through the [branch ruleset](#branch-protection). Deployment stays
-manual; automated deployment is TASK-065.
+The Product Owner alone commits, pushes and merges, unless a task explicitly states otherwise. GitHub
+enforces step 6 through the [branch ruleset](#branch-protection).
+
+8. **Release.** A release PR from `develop` into `main` carries the new version in `package.json` and
+   `package-lock.json` (`npm version <x.y.z> --no-git-tag-version`) and reviewed release notes
+   `docs/releases/<version>.md` with their `## Delivery` declaration. Once the automated delivery is
+   enabled, merging that PR is the routine deployment approval. The *Production Delivery* workflow then
+   deploys the merged commit after its post-merge CI succeeds, and reports in its job summary
+   ([automated production delivery](../operations/deployment.md#automated-production-delivery-task-065)).
+   Until it is enabled, and for every change it refuses, the Product Owner deploys manually.
 
 ## Continuous integration
 
 GitHub Actions runs the existing verification commands in a clean, reproducible environment. The
 workflow is [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), named **CI**. CI only
 verifies: it has no deployment trigger, no secrets, no Cloudflare credentials, no remote Cloudflare
-bindings and no production data. Production deployment remains a manual Product Owner action
-([deployment](../operations/deployment.md)).
+bindings and no production data. Production deployment is the separate workflow *Production Delivery*
+([`.github/workflows/delivery.yml`](../../.github/workflows/delivery.yml),
+[ADR-018](../decisions/ADR-018-automated-production-delivery.md)). It runs only for `main`, uses the
+GitHub environment `production`, and is described with its bootstrap in the
+[deployment runbook](../operations/deployment.md#automated-production-delivery-task-065). Its logic is
+in `scripts/delivery/`, tested by the unit suite (`scripts/delivery/*.spec.ts`, including a static check
+of both workflows' trust boundaries).
 
 > **Status:** operational. Commissioned and accepted by the Product Owner with TASK-063: the PR run
 > and the post-merge run on `develop` passed. The `main` triggers have not run yet; the first normal

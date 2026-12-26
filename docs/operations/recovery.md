@@ -22,6 +22,15 @@ Rules that apply to every procedure here:
   Target Prices and review text. They never go into the repository, chat, tickets, CI artifacts or
   synced folders.
 
+**Backups and releases** ([automated delivery](deployment.md#automated-production-delivery-task-065),
+TASK-065). A routine release that changes no persistence needs no new production backup. A release
+whose notes declare `Production backup: required` keeps this manual gate. The delivery stops before
+any production access, the Product Owner takes the Valuation backup below, and only then dispatches
+the delivery with `confirm_backup=<version>`. Backups are never automated, never uploaded to GitHub
+artifacts, logs or caches, and no production user identifier is put into CI. A KV backup is **not**
+a Research backup: Research is recovered only through point-in-time recovery and the recovery gate
+(below). Restores and PITR are never automated.
+
 ## Incident checklist (both stores)
 
 1. **Identify.** What is wrong (lost, corrupted or unexpected data), for which user, since when,
@@ -236,7 +245,13 @@ unaffected. The first deployment of the gate has the same one-time effect.
 
 1. One recovery at a time, from the checklist; the plan, the epoch values and the case record are kept
    in the secure working location, never in the repository, chat or tickets.
-2. **Freeze storage-Worker deployments and rollbacks** from step 3 to step 11. A rollback to a version
+2. **Freeze storage-Worker deployments and rollbacks** from step 3 to step 11. **Before step 3**, set
+   the GitHub environment variable `PRODUCTION_DELIVERY` (environment `production`) to `frozen`.
+   Then confirm in the Actions tab that no *Production Delivery* run is queued or in progress, and wait
+   for a running one to finish: it read the variable when its job started. Set it back to `open` only
+   after step 11. The automated delivery also refuses to run while a plan Secret or a Cron Trigger
+   exists, and after the recovery it stops at the version check until the new versions are
+   acknowledged ([recovery freeze](deployment.md#recovery-freeze)). A rollback to a version
    without the gate, or a reverted epoch, would skip the renewal in the restored object (other objects
    then close with `epoch_reverted`). Whether a rollback restores earlier Secret values is undocumented.
 3. **Never reuse or revert an epoch value**; use the current UTC time, later than every earlier value.

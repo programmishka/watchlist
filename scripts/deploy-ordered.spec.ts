@@ -24,37 +24,46 @@ describe('ordered deployment', () => {
 		expect(storeIndex).toBeLessThan(appIndex);
 	});
 
-	it('runs every step in order when all succeed', () => {
+	it('runs every step in order when all succeed', async () => {
 		const mock = runner();
 		const logs: string[] = [];
-		expect(runOrderedDeployment({ run: mock.run, log: (message) => logs.push(message) })).toEqual({
+		expect(
+			await runOrderedDeployment({ run: mock.run, log: (message) => logs.push(message) })
+		).toEqual({
 			ok: true
 		});
 		expect(mock.executed).toEqual(DEPLOYMENT_STEPS.map((step) => step.command));
 	});
 
-	it('a failing build stops before any remote step', () => {
+	it('a failing build stops before any remote step', async () => {
 		const mock = runner('npm run build');
-		const result = runOrderedDeployment({ run: mock.run, log: () => {} });
+		const result = await runOrderedDeployment({ run: mock.run, log: () => {} });
 		expect(result).toEqual({ ok: false, failedStep: 'build', status: 3 });
 		expect(mock.executed).toEqual(['npm run build']);
 	});
 
-	it('a failing storage deployment never starts the application deployment and propagates the status', () => {
+	it('a failing storage deployment never starts the application deployment and propagates the status', async () => {
 		const storeCommand = DEPLOYMENT_STEPS[1].command;
 		const mock = runner(storeCommand, 7);
 		const logs: string[] = [];
-		const result = runOrderedDeployment({ run: mock.run, log: (message) => logs.push(message) });
+		const result = await runOrderedDeployment({
+			run: mock.run,
+			log: (message) => logs.push(message)
+		});
 		expect(result).toEqual({ ok: false, failedStep: 'research-store', status: 7 });
 		expect(mock.executed).toEqual(['npm run build', storeCommand]);
 		expect(logs.join('\n')).toContain('NOT started');
 	});
 
-	it('a dry run prints the plan and executes nothing', () => {
+	it('a dry run prints the plan and executes nothing', async () => {
 		const mock = runner();
 		const logs: string[] = [];
 		expect(
-			runOrderedDeployment({ run: mock.run, log: (message) => logs.push(message), dryRun: true })
+			await runOrderedDeployment({
+				run: mock.run,
+				log: (message) => logs.push(message),
+				dryRun: true
+			})
 		).toEqual({
 			ok: true
 		});

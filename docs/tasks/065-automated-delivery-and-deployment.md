@@ -1,6 +1,6 @@
 # TASK-065 — Automated Delivery and Deployment
 
-**Status:** Ready (implementation and local verification; remote bootstrap requires approval)  
+**Status:** Ready (implementation and local verification; remote bootstrap requires approval). Phase A/B implemented locally on 2026-12-26 ([§18](#18-implementation-record-2026-12-26)); stops at the Phase C enablement gate  
 **Target:** Before TASK-080 / release 4.1.0  
 **Branch:** `feature/065-Automated-Delivery-and-Deployment` (adapt to repository conventions)  
 **Baseline:** Production 4.0.0, Cloudflare Workers Free, single-user operation.
@@ -149,3 +149,194 @@ Out of scope: TASK-080 implementation, architecture redesign, paid-plan upgrade,
 ## 17. Completion report
 
 Report briefly: chosen trigger and trust model, changed files, tests and results, automated versus unavailable checks, required one-time setup, remaining risks and exact next approval. Escalate only material blockers or security decisions. Do not stage, commit, push, merge, provision credentials or modify remote resources without the applicable authorization. Stop at the enablement gate. The goal is a repeatable delivery pipeline, not another lengthy manual release verification exercise.
+
+## 18. Implementation record (2026-12-26)
+
+Phases A and B were implemented locally. Nothing was staged, committed or pushed. No remote resource,
+GitHub setting, credential or production system was read or changed. The status stays `Ready`: the
+acceptance criteria that need the bootstrap, GitHub CI and the first real delivery are still open
+(§18.6).
+
+### 18.1 Conflicts reported and Product Owner decisions (2026-12-26)
+
+| Conflict | Decision |
+| --- | --- |
+| The ROADMAP row and the TASK-063 record planned *Cloudflare Workers Builds, no Cloudflare deployment token at GitHub*. This specification asks for GitHub Actions with environment secrets. Workers Builds cannot gate on GitHub CI for an exact commit, order two Workers fail-fast, or run a preflight (Cloudflare documentation) | **GitHub Actions** with Cloudflare tokens in a protected environment; the earlier note is superseded ([ADR-018](../decisions/ADR-018-automated-production-delivery.md)) |
+| `workflow_run` runs the default branch's (`develop`) workflow file with `GITHUB_REF` = `develop`, so a `main`-only environment never gives it secrets. A job inside `ci.yml` would break the CLAUDE.md rule that `ci.yml` is verification only | **A separate push-on-`main` workflow** that waits for CI of the same commit |
+| Access service-token JWTs have `sub: ""` (Cloudflare documentation), which the identity policy rejects | **Service token, document-level coverage**; the authenticated data path and Research reachability are reported as unavailable |
+| ROADMAP dependency 065 → 057 (057 still deferred) | This specification schedules 065 before TASK-080; recorded in the ROADMAP |
+
+### 18.2 Design
+
+Summary as revised after the Product Owner's code review ([§18.8](#188-code-review-and-simplification-2026-12-26)).
+The details are in the [deployment runbook](../operations/deployment.md#automated-production-delivery-task-065).
+
+- **Trigger and trust:** `.github/workflows/delivery.yml` has three jobs:
+  - *Plan* (no secrets);
+  - *Deliver* (environment `production`);
+  - *Publish* (`contents: write`).
+
+  It runs on push and dispatch on `main` only; every job is limited to this repository and
+  `refs/heads/main`. `permissions: {}` at the top, concurrency group `production-delivery` without
+  cancellation, the same pins and Node.js version as `ci.yml`, no persisted credentials, no dependency
+  cache, no `${{ }}` in `run`. Each credential reaches only its step; the wrangler child process gets
+  only the deploy token.
+- **Exact commit:** the plan waits up to 60 minutes for the `push` CI run of the same commit on `main`
+  (`.github/workflows/ci.yml`, success, exactly one successful `CI Gate`). The final preflight rechecks
+  this, and that `main` still points to the commit.
+- **Last verified delivery:** the newest published release whose delivery record names an ancestor
+  commit; before the first one, the committed 4.0.0 baseline (`e111860`, `fb57b7a1`, `6e11c34d`). Tags
+  are not proof of delivery.
+- **Classification** (`plan.mjs`): paths only. Documentation and an explicit tooling list skip, runtime
+  paths deploy, anything else stops. The reviewed `## Delivery` declaration decides the class; path
+  minimums (`elevated` for security, persistence, the storage Worker, Wrangler and build configuration)
+  can only raise it. Critical releases stop, `Production backup: required` waits for `confirm_backup`.
+- **Deliver order:** `npm ci`, `npm run gen`, `npm run build`, then the **final preflight** (live,
+  read-only), then the deployment, then the smoke tests.
+- **Preflight** (`preflight.mjs`):
+  - the interlock;
+  - the committed configurations read by Wrangler's own reader (`experimental_readRawConfig`). These
+    invariants refuse critical configuration and migration changes;
+  - the active versions against the expected state;
+  - bindings, no recovery plan Secret, exposure, Cron Triggers, the SQLite namespace, routes (from the
+    account-level script list) and Custom Domains.
+
+  Unexpected response shapes and incomplete pages fail closed. Setting a Secret creates a new version,
+  so a hold or epoch change since the last delivery fails the version check.
+- **Deployment** (`deploySequence.mjs`): always both Workers, through `runOrderedDeployment` and the
+  remote `DEPLOYMENT_STEPS` of `scripts/deploy-ordered.mjs` (made `async`, behaviour unchanged). Each
+  step is followed by a 100 % verification of the version from Wrangler's ND-JSON output.
+- **Smoke tests** (`smoke.mjs`): at most 12 GET requests; normally 8. Checks:
+  - the exact version element;
+  - the committed security headers and CSP directives, imported from `responseSecurity.ts` and
+    `contentSecurityPolicy.ts`, with the CSP nonce equal to every script element's nonce;
+  - the API status before its body.
+
+  A `2xx` for the machine identity stops the suite without reading the body. Credentials go only to
+  the application origin.
+- **Release** (`publishRelease.mjs`): tag, release and delivery record for the exact commit,
+  idempotent, never edited on conflict.
+- **Exceptions:** `mode: verify` (read-only check). With `accept_production_versions`: a retry after a
+  partial delivery, or `mode: reconcile`, which verifies and records a manual deployment or a lost
+  publication without redeploying. A failed publication is normally completed by *Re-run failed jobs*.
+
+### 18.3 Changed files
+
+- New: `.github/workflows/delivery.yml`.
+- New: `scripts/delivery/`. Modules: `cli.mjs`, `ciEligibility.mjs`, `deploySequence.mjs`, `http.mjs`,
+  `plan.mjs`, `preflight.mjs`, `publishRelease.mjs`, `smoke.mjs`; with seven spec files.
+- Changed: `scripts/deploy-ordered.mjs` (async runner that passes the step to `run`; header comment)
+  and `scripts/deploy-ordered.spec.ts` (awaits).
+- New: `docs/decisions/ADR-018-automated-production-delivery.md`.
+- Updated in place:
+  - `ARCHITECTURE.md` §12.1 (rule 11), §14 and §17;
+  - `docs/operations/deployment.md` (status, section *Automated production delivery*, storage
+    requirements 4, 5, 6 and 8);
+  - `docs/operations/recovery.md` (release backup policy, freeze interlock in safeguard 2);
+  - `docs/operations/diagnostics.md` (delivery evidence);
+  - `docs/development/development-guide.md` (release step, CI boundary);
+  - `docs/decisions/README.md`, `docs/ROADMAP.md`, `CLAUDE.md` (delivery authorization boundary);
+  - this record.
+
+`ci.yml` and `package.json` are unchanged.
+
+### 18.4 Local verification (after the revision)
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run scripts/` (delivery specs plus the existing script specs) | 9 files, **151 tests passed** |
+| Document policy against the real SSR output and headers of the built application (`npm run preview`, local only) | version element `Application version v4.0.0`, no CSP or nonce deviation |
+| The delivery's own deploy commands with `--dry-run --outdir <temp>`, through the same shell path | Both accepted (status 0); bindings `RESEARCH_STORE`, `WATCHLIST_KV` (the production namespace), `ASSETS`, `RESEARCH_STORE_JURISDICTION ("eu")` |
+| Classification of this working tree against the 4.0.0 baseline commit | `none`, no runtime change. The untracked `scripts/delivery.zip` would be `unclassified` if it were committed |
+| CLI negative paths (no network) | unknown command exit 2; `plan` on `develop` stops; `deploy` without credentials stops before any command; verify-mode `preflight` reads the configuration with Wrangler, then stops without credentials |
+| `npm run lint` | passed |
+| `npm run check` | 0 errors, 0 warnings |
+| `npm run build` | passed |
+
+Not run locally (justified by scope: no file under `src/` or `tests/` changed): the complete unit
+suite, the integration suite and the E2E suite. They, *Dependency Audit*, *Dependency Review* and
+CodeQL **remain pending in GitHub CI**. No dependency was added.
+
+### 18.5 Automated versus unavailable checks
+
+- **Automated:**
+  - CI eligibility;
+  - classification;
+  - version and release-notes reconciliation;
+  - the preflight items in §18.2;
+  - the ordered deployment with per-Worker verification;
+  - the smoke tests;
+  - release publishing.
+- **Unavailable, reported in every run:**
+  - the authenticated data path and Research reachability (requirement 8 of the storage deployment
+    requirements stays a manual check after every delivery);
+  - resource headroom;
+  - the epoch and hold values (by design; covered by the version match, the plan and Cron checks and
+    the interlock).
+- **Not detected automatically:** destructive schema changes (declaration and CI compatibility tests).
+- **Assumptions to confirm in the validation run:** taken from Cloudflare's documentation, only
+  mock-tested, and failing closed if wrong:
+  - the response shapes of `deployments`, `versions/{id}` (`resources.bindings`), `subdomain`,
+    `schedules`, the script list (`routes`), `durable_objects/namespaces` and `workers/domains`;
+  - whether the deploy token needs *Account Settings: Read*;
+  - whether *Individual Workers* permissions can replace the account-wide *Workers Scripts: Edit*;
+  - that Workers Logs and Wrangler output stay free of the masked account subdomain.
+
+### 18.6 Acceptance criteria (§15)
+
+| Criterion | State |
+| --- | --- |
+| Existing CI and branch protection preserved; exact successful `main` SHA required | Met locally (`ci.yml` unchanged; exact-commit gate tested). GitHub CI pending |
+| Routine merge to `main` is the sole deployment approval after enablement | Implemented; effective only after Phase C |
+| No deployment for documentation-only changes; runtime, build and configuration changes detected | Met (tested; dry run); unknown paths stop |
+| Least-privilege credentials and trusted workflow boundaries documented and verified | Documented and statically tested. Token scopes are verified only with the bootstrap |
+| Automated preflight, risk classification and safe backup decision | Met (mock-tested) |
+| Worker order, serialized execution, partial-failure stop | Met (tested; concurrency statically checked) |
+| Bounded smoke tests with explicit authenticated coverage status | Met; coverage "document level, data path unavailable" |
+| No routine production mutations, provider load, recovery changes or automatic rollback | Met by design and tests |
+| Release metadata only after verification; reruns safe | Met (tested) |
+| Concise actionable summary; no sensitive data in logs or artifacts | Implemented; redaction tested; no artifacts are uploaded. Live log content unverified |
+| Local tests, static checks and required GitHub CI pass | Local passed; **GitHub CI pending** |
+| Runbooks and ROADMAP updated; residual risks retained | Met |
+| One-time bootstrap approved and completed before automatic production writes | **Open** (Phase C) |
+| First real automated production delivery verified, or explicitly recorded as pending | **Pending:** TASK-080 / 4.1.0 |
+
+### 18.7 Next approval (Phase C, consolidated)
+
+One Product Owner decision covers:
+
+- the two Cloudflare tokens with the listed permissions;
+- the Access service token and its *Service Auth* policy on the production Access application;
+- the GitHub environment `production` with its secrets and the variable `PRODUCTION_DELIVERY`;
+- one read-only validation dispatch with `mode: verify` against the running 4.0.0.
+
+Exact steps and the safe order are in the
+[deployment runbook](../operations/deployment.md#one-time-enablement-phase-c-product-owner). The
+account-wide scope of *Workers Scripts: Edit* needs explicit acceptance, unless *Individual Workers*
+permissions turn out to suffice.
+
+### 18.8 Code review and simplification (2026-12-26)
+
+The Product Owner's review accepted the architecture and asked for a smaller pipeline and for
+correctness fixes. Findings and their handling:
+
+| Review item | Accepted? | Change |
+| --- | --- | --- |
+| 1. Simplify classification | Accepted | Removed the import-closure resolver, the storage-affected detection, the added-line SQL heuristic and the content diffs of configurations and manifests. Classification is now by path only. The reviewed declaration decides; path minimums raise it. Both Workers deploy on every delivery (the documented safe order, as `npm run deploy`). Unknown paths, including any new script outside an explicit tooling list, stop. `src/**` test-support files and `worker-configuration.d.ts` now count as runtime |
+| 2. Preflight timing | Accepted | The build runs first; the final preflight (CI and head recheck, live state) is the last step before the first write. The interlock value is a job-start snapshot (a workflow token cannot read variables, GitHub documentation). The live signals are therefore the version match (Secret changes create versions), the plan Secret and the Cron Triggers. The recovery runbook now waits for running deliveries; the remaining seconds-wide race is documented |
+| 3. Response validation | Accepted | `list()` rejects non-arrays and incomplete pages; every object endpoint validates its shape; nothing defaults to an empty list. Routes come from the account-level script list (documented `routes` field), which removes the zone-visibility gap and the read token's zone permissions. The custom JSONC parser is replaced by Wrangler's own `experimental_readRawConfig`, which also reports a redirected deploy configuration |
+| 4. Smoke tests | Accepted | Checks the exact text of the version element, the committed CSP directives with exactly one `script-src` nonce equal to every script's nonce, and the committed header values. The API status is checked before the body, and a `2xx` stops the suite unread. Credentials go to the application origin only. Coverage reporting is unchanged |
+| 5. Release reconciliation | Accepted | Only delivery records (and the committed 4.0.0 baseline, which replaces the `DELIVERY_BASELINE_VERSIONS` variable) count as deliveries. A tag on the same commit no longer means "delivered". A failed publication is completed by *Re-run failed jobs*, or by `mode: reconcile` without redeployment. Tag and release conflict safeguards are unchanged |
+| 6. Workflow | Accepted | `plan` requires `refs/heads/main`. Three jobs kept; pins, permissions, environment and concurrency unchanged; no required reviewer |
+| 7. Scope | Accepted | No new dependency, service, staging environment or approval gate. Deployment reuses `scripts/deploy-ordered.mjs`; smoke tests reuse the application's policy modules. Tests for deleted mechanisms were removed |
+
+**Size** (lines, Prettier-formatted):
+
+| Part | Before | After |
+| --- | --- | --- |
+| Implementation, including the workflow | 2,465 (11 modules) | 2,124 (8 modules) |
+| Specs | 1,568 | 1,554 |
+
+The smoke module grew (from 245 to 332 lines) for the stricter checks.
+
+**Checks after the revision:** as in §18.4 (all run after the revision).
