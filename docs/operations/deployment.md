@@ -473,7 +473,8 @@ Nothing here writes to production; the first production write is the first real 
    GitHub-hosted runners). Give both an expiry date and record it in the operations folder.
    - *Deploy token:* Account → **Workers Scripts: Edit** (account-wide; accepted by the Product Owner
      as a residual risk, 2026-12-26) and Account → **Account Settings: Read** (read-only account
-     metadata for Wrangler's account lookup, as in Cloudflare's Workers template). The read-only
+     metadata for Wrangler's account lookup, as in Cloudflare's Workers template; approved by the
+     Product Owner as a least-privilege adjustment for Wrangler compatibility, 2026-12-26). The read-only
      validation never uses the deploy token, so it cannot show whether this permission is needed. No
      zone, KV, Access or user permission. If Cloudflare's *Individual Workers* permissions allow deploying named Workers,
      prefer them, limited to `watchlist` and `watchlist-research-store` (unverified).

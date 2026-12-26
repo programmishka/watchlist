@@ -376,6 +376,12 @@ these conditions:
 - no credential value reaches the agent, a log or the repository;
 - exactly one read-only verification against 4.0.0, and no redeployment of 4.0.0.
 
+**Approved adjustment (Product Owner, 2026-12-26):** the deploy token includes **Account Settings:
+Read** from the start, as a least-privilege adjustment for Wrangler compatibility. The read-only
+validation never uses the deploy token, so it could not show the need. All other permissions are
+unchanged and restricted to the intended Cloudflare account. No further permission investigation at
+this stage.
+
 The Product Owner performs every step. The agent provided the instructions and records the results it
 is given; it changed no GitHub or Cloudflare setting and dispatched no workflow.
 
