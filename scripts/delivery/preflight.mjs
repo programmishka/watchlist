@@ -23,6 +23,14 @@ export const DELIVERY_OPEN = 'open';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/**
+ * The release label that every delivery writes as the Worker version message (`--message`); the
+ * provenance check of a reconciliation requires it on both active versions.
+ */
+export function releaseLabel(version, sha) {
+	return `Watchlist ${version} (${sha.slice(0, 12)})`;
+}
+
 export function isVersionId(value) {
 	return typeof value === 'string' && UUID.test(value);
 }
@@ -55,10 +63,21 @@ export function activeVersion(result) {
 		: { ok: false, reason: 'the active version has no valid ID' };
 }
 
-/** Non-sensitive binding facts; a Secret's value is never copied. */
-function summarizeBindings(result) {
+/**
+ * Non-sensitive facts of a version: binding facts (a Secret's value is never copied) and the
+ * deployment message (`annotations["workers/message"]`, set by `wrangler deploy --message`).
+ */
+function summarizeVersion(result) {
 	const bindings = result?.resources?.bindings;
 	shape(Array.isArray(bindings), 'version bindings');
+	const message = result?.annotations?.['workers/message'];
+	return {
+		message: typeof message === 'string' ? message : undefined,
+		bindings: summarizeBindings(bindings)
+	};
+}
+
+function summarizeBindings(bindings) {
 	return bindings.map((binding) => ({
 		type: String(binding?.type),
 		name: String(binding?.name),
@@ -83,16 +102,18 @@ async function collectWorker(cf, name) {
 	const active = await attempt(async () =>
 		activeVersion(await cf.get(`/workers/scripts/${name}/deployments`))
 	);
+	const version =
+		active.ok && active.value.ok
+			? await attempt(async () =>
+					summarizeVersion(
+						await cf.get(`/workers/scripts/${name}/versions/${active.value.versionId}`)
+					)
+				)
+			: { ok: false, error: 'active version unknown' };
 	return {
 		active,
-		bindings:
-			active.ok && active.value.ok
-				? await attempt(async () =>
-						summarizeBindings(
-							await cf.get(`/workers/scripts/${name}/versions/${active.value.versionId}`)
-						)
-					)
-				: { ok: false, error: 'active version unknown' },
+		bindings: version.ok ? { ok: true, value: version.value.bindings } : version,
+		message: version.ok ? { ok: true, value: version.value.message } : version,
 		subdomain: await attempt(async () => {
 			const result = await cf.get(`/workers/scripts/${name}/subdomain`);
 			shape(
@@ -129,8 +150,12 @@ export async function collectProductionState(cf) {
 				})
 			);
 		}),
+		// Every entry must name its Worker: a malformed entry is never read as "not ours".
 		customDomains: await attempt(async () =>
-			(await cf.list('/workers/domains')).map((domain) => domain?.service)
+			(await cf.list('/workers/domains')).map((domain) => {
+				shape(typeof domain?.service === 'string' && domain.service !== '', 'custom domain');
+				return domain.service;
+			})
 		),
 		namespaces: await attempt(async () =>
 			(await cf.list('/workers/durable_objects/namespaces?per_page=100')).map((namespace) => ({
@@ -220,10 +245,12 @@ export function checkCommittedConfiguration({ app, store }) {
  *   state: Awaited<ReturnType<typeof collectProductionState>>,
  *   committed: ReturnType<typeof checkCommittedConfiguration>,
  *   expected: { app: string, store: string, source: string },
- *   deliveryState: string | undefined
- * }} input
+ *   deliveryState: string | undefined,
+ *   provenance?: { version: string, sha: string }
+ * }} input `provenance` (reconciliation only): both active versions must carry the deployment
+ *   message of exactly this release and commit, so a reconciliation never records another commit.
  */
-export function evaluatePreflight({ state, committed, expected, deliveryState }) {
+export function evaluatePreflight({ state, committed, expected, deliveryState, provenance }) {
 	const checks = [
 		check(
 			'delivery-interlock',
@@ -256,6 +283,29 @@ export function evaluatePreflight({ state, committed, expected, deliveryState })
 						? `matches the ${expected.source}`
 						: `differs from the ${expected.source}: production changed outside this pipeline (recovery, Secret change, manual or partial deployment); reconcile first`
 				)
+			);
+		}
+	}
+
+	if (provenance) {
+		const label = releaseLabel(provenance.version, provenance.sha);
+		for (const [key, name] of [
+			['app', APP_WORKER],
+			['store', STORE_WORKER]
+		]) {
+			const { message } = state[key];
+			const title = `${name}: deployed from the reconciled commit`;
+			checks.push(
+				message.ok
+					? check(
+							`${key}-provenance`,
+							title,
+							message.value?.startsWith(`${label},`) === true,
+							message.value?.startsWith(`${label},`)
+								? `version message names ${label}`
+								: `the version message does not name ${label}: not recorded`
+						)
+					: unreadable(`${key}-provenance`, title, message.error)
 			);
 		}
 	}

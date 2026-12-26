@@ -63,7 +63,10 @@ Findings from the official documentation, checked 2026-12-26:
    is never proof of delivery. The final preflight requires production to match the expected versions,
    so a run never silently repeats after a partial failure or a change outside the pipeline.
    Exceptions are operator-driven dispatches that acknowledge the reconciled active versions: a retry,
-   or a *reconcile* that verifies and records a production state without redeploying.
+   or a *reconcile* that records a production state without redeploying. A reconciliation names the
+   deployed commit explicitly and never records the run's head. Both active versions must carry the
+   deployment message that every delivery writes (`Watchlist <version> (<commit>)`, Cloudflare's
+   version annotation).
 6. **Risk policy:** the changed paths since the last verified delivery are classified by path only:
    documentation, an explicit list of tooling the build never reads, or runtime; anything else stops.
    The reviewed release notes declare the risk class and the backup decision. Paths set a minimum
@@ -79,7 +82,7 @@ Findings from the official documentation, checked 2026-12-26:
    The recovery runbook sets it to `frozen` before the hold and waits for running deliveries. The
    preflight also refuses a present plan Secret or a Cron Trigger. Because setting a Secret creates a
    new Worker version, any hold or epoch change after the last delivery also fails the version check.
-   Secret values are never read.
+   The variable is a job-start snapshot, not an atomic lock. Secret values are never read.
 
 ## Alternatives considered
 

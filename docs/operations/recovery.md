@@ -43,9 +43,16 @@ a Research backup: Research is recovered only through point-in-time recovery and
    If the user can re-enter a few values, that is usually safer than a restore.
 3. **Record the decision**: user (by an internal label, not the identifier), store, restore point,
    expected loss, approver, time (UTC).
-4. **Quiesce writes** for that user (below), take a **pre-restore backup**, restore, verify, reopen.
-5. **Inform the user** what was restored and which later changes they must re-enter.
-6. **Delete backup copies** when the retention period ends (below).
+4. **Freeze automated delivery before any production recovery action.** Set the GitHub environment
+   variable `PRODUCTION_DELIVERY` (environment `production`) to `frozen`. Then wait until no
+   *Production Delivery* run is queued or in progress (Actions tab); a run that is already in progress
+   is never cancelled midway. The variable is **not a lock**: each run reads it once, when its job
+   starts. It only stops runs that start later, which is why the wait is mandatory
+   ([recovery freeze](deployment.md#recovery-freeze)). Set it back to `open` only after the recovery
+   is complete.
+5. **Quiesce writes** for that user (below), take a **pre-restore backup**, restore, verify, reopen.
+6. **Inform the user** what was restored and which later changes they must re-enter.
+7. **Delete backup copies** when the retention period ends (below).
 
 ---
 
@@ -245,13 +252,14 @@ unaffected. The first deployment of the gate has the same one-time effect.
 
 1. One recovery at a time, from the checklist; the plan, the epoch values and the case record are kept
    in the secure working location, never in the repository, chat or tickets.
-2. **Freeze storage-Worker deployments and rollbacks** from step 3 to step 11. **Before step 3**, set
-   the GitHub environment variable `PRODUCTION_DELIVERY` (environment `production`) to `frozen`.
-   Then confirm in the Actions tab that no *Production Delivery* run is queued or in progress, and wait
-   for a running one to finish: it read the variable when its job started. Set it back to `open` only
-   after step 11. The automated delivery also refuses to run while a plan Secret or a Cron Trigger
-   exists, and after the recovery it stops at the version check until the new versions are
-   acknowledged ([recovery freeze](deployment.md#recovery-freeze)). A rollback to a version
+2. **Freeze storage-Worker deployments and rollbacks** from step 2 to step 11. **Before step 2**,
+   freeze the automated delivery as in [incident checklist](#incident-checklist-both-stores) step 4:
+   set `PRODUCTION_DELIVERY` to `frozen`, then wait until no *Production Delivery* run is queued or in
+   progress. The variable is a job-start snapshot, not an atomic lock, so a run that started earlier
+   does not see it. Set it back to `open` only after step 11. The automated delivery also refuses to
+   run while a plan Secret or a Cron Trigger exists. After the recovery it stops at the version check
+   until the new versions are acknowledged ([recovery freeze](deployment.md#recovery-freeze)). A
+   rollback to a version
    without the gate, or a reverted epoch, would skip the renewal in the restored object (other objects
    then close with `epoch_reverted`). Whether a rollback restores earlier Secret values is undocumented.
 3. **Never reuse or revert an epoch value**; use the current UTC time, later than every earlier value.

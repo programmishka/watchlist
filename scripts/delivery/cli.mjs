@@ -142,6 +142,16 @@ async function plan() {
 	const sha = env.GITHUB_SHA;
 	const checked = origin();
 	if (!checked.ok) return stop('Delivery plan', checked.reason);
+	// The commit to deliver or record. A reconciliation names the deployed commit explicitly; it is
+	// never the run's own head merely because the version and smoke tests match.
+	const reconcile = mode() === 'reconcile';
+	const commit = reconcile ? env.RECONCILE_COMMIT : sha;
+	if (reconcile && !(/^[0-9a-f]{40}$/.test(commit ?? '') && isAncestor(commit, sha))) {
+		return stop(
+			'Delivery plan',
+			'reconcile needs reconcile_commit: the full SHA of the deployed commit on main'
+		);
+	}
 	const client = github();
 	const releases = (await client.request('GET', '/releases?per_page=100')).data;
 	if (!Array.isArray(releases)) {
@@ -149,24 +159,24 @@ async function plan() {
 	}
 	const last = selectLastDelivery({
 		releases,
-		isAncestor: (candidate) => isAncestor(candidate, sha)
+		isAncestor: (candidate) => isAncestor(candidate, commit)
 	});
 
 	let isSupersededRun = false;
 	if (mode() !== 'verify') {
-		const ci = await ciForSha(client, sha, true);
+		const ci = await ciForSha(client, commit, !reconcile);
 		if (!ci.ok) return stop('Delivery plan', `CI is not successful for this commit: ${ci.reason}`);
-		isSupersededRun = await superseded(client, sha);
+		if (!reconcile) isSupersededRun = await superseded(client, sha);
 	}
 
-	const paths = last ? changedPaths(git('diff', '--name-status', '-M', last.sha, sha)) : [];
+	const paths = last ? changedPaths(git('diff', '--name-status', '-M', last.sha, commit)) : [];
 	const classification = classifyChanges(paths);
 	const version = readPackageVersion(
-		gitShow(sha, 'package.json') ?? '',
-		gitShow(sha, 'package-lock.json') ?? ''
+		gitShow(commit, 'package.json') ?? '',
+		gitShow(commit, 'package-lock.json') ?? ''
 	);
 	const notes = version.ok
-		? parseReleaseNotes(gitShow(sha, `docs/releases/${version.version}.md`), version.version)
+		? parseReleaseNotes(gitShow(commit, `docs/releases/${version.version}.md`), version.version)
 		: { ok: false, reason: version.reason };
 	const accepted = env.ACCEPT_PRODUCTION_VERSIONS || undefined;
 	let decision = decideDelivery({
@@ -176,7 +186,7 @@ async function plan() {
 		classification,
 		version,
 		existingTagCommit: version.ok ? tagCommitLocal(version.version) : undefined,
-		sha,
+		sha: commit,
 		notes,
 		accepted,
 		confirmBackup: env.CONFIRM_BACKUP || undefined
@@ -189,6 +199,7 @@ async function plan() {
 	output({
 		decision: decision.decision,
 		version: decision.decision === 'verify' ? last.version : version.ok ? version.version : '',
+		record_commit: commit,
 		risk_class: decision.riskClass ?? classification.riskClass,
 		expected_app: expected?.ok ? expected.app : '',
 		expected_store: expected?.ok ? expected.store : '',
@@ -201,7 +212,7 @@ async function plan() {
 			'',
 			'| Item | Value |',
 			'| --- | --- |',
-			`| Commit | \`${sha}\` |`,
+			`| Commit | \`${commit}\`${reconcile ? ' (reconcile_commit)' : ''} |`,
 			`| Mode | ${mode()} |`,
 			`| Last verified delivery | ${last ? `${last.version} (\`${last.sha.slice(0, 12)}\`, ${last.source})` : 'none'} |`,
 			`| Package version | ${version.ok ? version.version : `invalid (${version.reason})`} |`,
@@ -232,7 +243,7 @@ async function preflight() {
 	const checkedAt = new Date().toISOString();
 
 	// Final recheck, after the build and immediately before the first write.
-	if (mode() !== 'verify') {
+	if (mode() === 'deliver') {
 		const client = github();
 		const ci = await ciForSha(client, sha, false);
 		if (!ci.ok) return stop('Preflight', `pre-write recheck failed: ${ci.reason}`);
@@ -264,7 +275,9 @@ async function preflight() {
 		state: await collectProductionState(cloudflareRead()),
 		committed,
 		expected,
-		deliveryState: env.PRODUCTION_DELIVERY
+		deliveryState: env.PRODUCTION_DELIVERY,
+		provenance:
+			mode() === 'reconcile' ? { version: env.RELEASE_VERSION, sha: env.RECORD_COMMIT } : undefined
 	});
 	summary(
 		checkTable(`Preflight (${mode()}, expected: ${expected.source}, ${checkedAt})`, result.checks)
@@ -390,7 +403,7 @@ async function smoke() {
 }
 
 async function publish() {
-	const sha = env.GITHUB_SHA;
+	const sha = env.RECORD_COMMIT;
 	const version = env.RELEASE_VERSION;
 	const notes = gitShow(sha, `docs/releases/${version}.md`);
 	if (!notes) return stop('Release', 'release notes are missing');

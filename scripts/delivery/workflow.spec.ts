@@ -97,6 +97,14 @@ describe('production delivery workflow', () => {
 		expect(deliverSteps[6]).toContain("steps.preflight.outputs.proceed == 'true'");
 	});
 
+	it('deploys, checks and records only the planned commit', () => {
+		for (const job of [deliveryJobs.deliver, deliveryJobs.publish]) {
+			expect(job).toContain('ref: ${{ needs.plan.outputs.record_commit }}');
+			expect(job).not.toContain('ref: ${{ github.sha }}');
+		}
+		expect(deliveryJobs.plan).toContain('RECONCILE_COMMIT: ${{ inputs.reconcile_commit }}');
+	});
+
 	it('limits the run to this repository and main', () => {
 		expect(deliveryJobs.plan).toContain(
 			"if: ${{ github.repository == 'programmishka/watchlist' && github.ref == 'refs/heads/main' }}"

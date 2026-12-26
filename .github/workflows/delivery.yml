@@ -35,6 +35,10 @@ on:
         description: 'Exceptions only: "<app-version-id>,<store-version-id>" as currently active, after reconciliation'
         type: string
         default: ''
+      reconcile_commit:
+        description: 'reconcile only: full SHA of the deployed commit, as named in the original delivery run'
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -66,6 +70,7 @@ jobs:
     outputs:
       decision: ${{ steps.plan.outputs.decision }}
       version: ${{ steps.plan.outputs.version }}
+      record_commit: ${{ steps.plan.outputs.record_commit }}
       risk_class: ${{ steps.plan.outputs.risk_class }}
       expected_app: ${{ steps.plan.outputs.expected_app }}
       expected_store: ${{ steps.plan.outputs.expected_store }}
@@ -87,6 +92,7 @@ jobs:
           DELIVERY_MODE: ${{ inputs.mode || 'deliver' }}
           CONFIRM_BACKUP: ${{ inputs.confirm_backup }}
           ACCEPT_PRODUCTION_VERSIONS: ${{ inputs.accept_production_versions }}
+          RECONCILE_COMMIT: ${{ inputs.reconcile_commit }}
           CI_WAIT_MINUTES: '60'
         run: node scripts/delivery/cli.mjs plan
 
@@ -110,7 +116,7 @@ jobs:
       - name: Check out the planned commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.plan.outputs.record_commit }}
           persist-credentials: false
       - name: Set up Node.js
         # No dependency cache in the credentialed job.
@@ -134,6 +140,8 @@ jobs:
           EXPECTED_APP: ${{ needs.plan.outputs.expected_app }}
           EXPECTED_STORE: ${{ needs.plan.outputs.expected_store }}
           EXPECTED_SOURCE: ${{ needs.plan.outputs.expected_source }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RECORD_COMMIT: ${{ needs.plan.outputs.record_commit }}
           PRODUCTION_DELIVERY: ${{ vars.PRODUCTION_DELIVERY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
@@ -172,7 +180,7 @@ jobs:
       - name: Check out the delivered commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.plan.outputs.record_commit }}
           persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -183,6 +191,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DELIVERY_MODE: ${{ needs.plan.outputs.decision == 'deploy' && 'deliver' || 'reconcile' }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RECORD_COMMIT: ${{ needs.plan.outputs.record_commit }}
           APP_VERSION: ${{ needs.deliver.outputs.app_version }}
           STORE_VERSION: ${{ needs.deliver.outputs.store_version }}
           DELIVERED_AT: ${{ needs.deliver.outputs.delivered_at }}

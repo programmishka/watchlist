@@ -216,9 +216,14 @@ The details are in the [deployment runbook](../operations/deployment.md#automate
   the application origin.
 - **Release** (`publishRelease.mjs`): tag, release and delivery record for the exact commit,
   idempotent, never edited on conflict.
-- **Exceptions:** `mode: verify` (read-only check). With `accept_production_versions`: a retry after a
-  partial delivery, or `mode: reconcile`, which verifies and records a manual deployment or a lost
-  publication without redeploying. A failed publication is normally completed by *Re-run failed jobs*.
+- **Exceptions:**
+  - `mode: verify`: a read-only check.
+  - With `accept_production_versions`: a retry after a partial delivery.
+  - `mode: reconcile`: records a lost publication or a manual deployment without redeploying, for an
+    explicit `reconcile_commit` (never the run head). Both active versions must carry that commit's
+    deployment message.
+
+  A failed publication is normally completed by *Re-run failed jobs*.
 
 ### 18.3 Changed files
 
@@ -244,11 +249,11 @@ The details are in the [deployment runbook](../operations/deployment.md#automate
 
 | Check | Result |
 | --- | --- |
-| `npx vitest run scripts/` (delivery specs plus the existing script specs) | 9 files, **151 tests passed** |
+| `npx vitest run scripts/` (delivery specs plus the existing script specs) | 9 files, **155 tests passed** (after §18.9) |
 | Document policy against the real SSR output and headers of the built application (`npm run preview`, local only) | version element `Application version v4.0.0`, no CSP or nonce deviation |
 | The delivery's own deploy commands with `--dry-run --outdir <temp>`, through the same shell path | Both accepted (status 0); bindings `RESEARCH_STORE`, `WATCHLIST_KV` (the production namespace), `ASSETS`, `RESEARCH_STORE_JURISDICTION ("eu")` |
 | Classification of this working tree against the 4.0.0 baseline commit | `none`, no runtime change. The untracked `scripts/delivery.zip` would be `unclassified` if it were committed |
-| CLI negative paths (no network) | unknown command exit 2; `plan` on `develop` stops; `deploy` without credentials stops before any command; verify-mode `preflight` reads the configuration with Wrangler, then stops without credentials |
+| CLI negative paths (no network) | unknown command exit 2; `plan` on `develop` stops; `reconcile` without `reconcile_commit`, or with a commit outside the run's history, stops before any request; `deploy` without credentials stops before any command; verify-mode `preflight` reads the configuration with Wrangler, then stops without credentials |
 | `npm run lint` | passed |
 | `npm run check` | 0 errors, 0 warnings |
 | `npm run build` | passed |
@@ -307,8 +312,10 @@ One Product Owner decision covers:
 
 - the two Cloudflare tokens with the listed permissions;
 - the Access service token and its *Service Auth* policy on the production Access application;
-- the GitHub environment `production` with its secrets and the variable `PRODUCTION_DELIVERY`;
-- one read-only validation dispatch with `mode: verify` against the running 4.0.0.
+- the GitHub environment `production` (created first and frozen), its secrets and the variable
+  `PRODUCTION_DELIVERY`;
+- one read-only validation dispatch with `mode: verify` against the running 4.0.0, with its exit
+  criterion.
 
 Exact steps and the safe order are in the
 [deployment runbook](../operations/deployment.md#one-time-enablement-phase-c-product-owner). The
@@ -340,3 +347,17 @@ correctness fixes. Findings and their handling:
 The smoke module grew (from 245 to 332 lines) for the stricter checks.
 
 **Checks after the revision:** as in §18.4 (all run after the revision).
+
+### 18.9 Final code review (2026-12-26)
+
+The Product Owner accepted the revised architecture and asked for four points only:
+
+| Point | Change |
+| --- | --- |
+| 1. Recovery interlock | The recovery runbook's incident checklist (both stores, new step 4) and Research safeguard 2 now require `PRODUCTION_DELIVERY` = `frozen` **and** waiting until no delivery run is queued or in progress, before any production recovery action. Both runbooks and ADR-018 state that the variable is a job-start snapshot, not an atomic lock. There is no locking mechanism |
+| 2. Reconciliation provenance | `mode: reconcile` needs `reconcile_commit` (full SHA, on `main`, with successful CI), and that commit is checked out, read and recorded; the run head never is. The preflight additionally requires both active versions to carry the deployment message `Watchlist <version> (<12-character commit>),` (Cloudflare version annotation `workers/message`, written by every delivery's `--message`; field name confirmed in the installed Wrangler). The message format has one definition (`releaseLabel`). Manual deployments to be recorded set the same message (runbook) |
+| 3. Custom domain validation | Every Custom Domain entry must name its Worker; a malformed entry fails the check |
+| 4. Verification and Phase C | Focused tests added (provenance, malformed domains, checkout of the planned commit). The [Phase C procedure](../operations/deployment.md#one-time-enablement-phase-c-product-owner) is consolidated into one approval with steps, an exit criterion and an undo. It also corrects the order: create the protected environment first, frozen, because GitHub creates a referenced but missing environment without protection rules |
+
+Checks after this review: the script specs (9 files, 155 tests passed), `npm run lint` passed,
+`npm run check` 0 errors and 0 warnings, `npm run build` passed.

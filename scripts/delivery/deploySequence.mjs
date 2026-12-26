@@ -7,7 +7,7 @@
 // Deliberately absent: `--secrets-file`, `wrangler secret …`, rollback, retries, Cron Triggers and
 // any data operation. The commands keep every existing Secret (ADR-017 epoch and hold included).
 import { DEPLOYMENT_STEPS, runOrderedDeployment } from '../deploy-ordered.mjs';
-import { APP_WORKER, STORE_WORKER, activeVersion } from './preflight.mjs';
+import { APP_WORKER, STORE_WORKER, activeVersion, releaseLabel } from './preflight.mjs';
 
 const WORKER_OF_STEP = Object.freeze({ 'research-store': STORE_WORKER, app: APP_WORKER });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -17,7 +17,7 @@ export function deliverySteps({ version, sha }) {
 	if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[0-9a-f]{40}$/.test(sha)) {
 		throw new Error('deliverySteps: invalid version or commit');
 	}
-	const message = `Watchlist ${version} (${sha.slice(0, 12)}), production delivery`;
+	const message = `${releaseLabel(version, sha)}, production delivery`;
 	return DEPLOYMENT_STEPS.filter((step) => step.remote).map((step) => ({
 		...step,
 		command: `${step.command} --message "${message}"`

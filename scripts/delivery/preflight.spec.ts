@@ -12,6 +12,8 @@ const APP_VERSION = '11111111-1111-4111-8111-111111111111';
 const STORE_VERSION = '22222222-2222-4222-8222-222222222222';
 const SECRET_VALUE = 'never-print-this-secret-value';
 const EMAIL = 'owner@example.invalid';
+const COMMIT = 'c'.repeat(40);
+const LABEL = `Watchlist 4.1.0 (${'c'.repeat(12)})`;
 
 /** The raw Wrangler fields the edits below change. */
 type RawConfig = {
@@ -45,6 +47,7 @@ function productionResponses(): Responses {
 		'/workers/scripts/watchlist-research-store/deployments': deployments(STORE_VERSION),
 		[`/workers/scripts/watchlist/versions/${APP_VERSION}`]: {
 			metadata: { author_email: EMAIL },
+			annotations: { 'workers/message': `${LABEL}, production delivery` },
 			resources: {
 				bindings: [
 					{ type: 'kv_namespace', name: 'WATCHLIST_KV', namespace_id: KV_ID },
@@ -62,6 +65,7 @@ function productionResponses(): Responses {
 			}
 		},
 		[`/workers/scripts/watchlist-research-store/versions/${STORE_VERSION}`]: {
+			annotations: { 'workers/message': `${LABEL}, production delivery` },
 			resources: {
 				bindings: [
 					{ type: 'durable_object_namespace', name: 'RESEARCH_STORE', class_name: 'ResearchStore' },
@@ -110,6 +114,7 @@ async function evaluate(
 	options: {
 		deliveryState?: string;
 		expected?: { app: string; store: string; source: string };
+		provenance?: { version: string; sha: string };
 	} = {}
 ) {
 	const responses = productionResponses();
@@ -121,7 +126,8 @@ async function evaluate(
 			state,
 			committed,
 			expected: options.expected ?? { app: APP_VERSION, store: STORE_VERSION, source: 'record' },
-			deliveryState: options.deliveryState ?? 'open'
+			deliveryState: options.deliveryState ?? 'open',
+			provenance: options.provenance
 		})
 	};
 }
@@ -305,6 +311,48 @@ describe('production preflight', () => {
 		const { result } = await evaluate(change);
 		expect(result.ok).toBe(false);
 		expect(failed(result)).toContain(id);
+	});
+
+	it('refuses a malformed Custom Domain entry instead of reading it as not ours', async () => {
+		for (const entry of [{}, { service: '' }, { hostname: 'app.example' }, null]) {
+			const { result } = await evaluate((responses) => {
+				responses['/workers/domains'] = [entry];
+			});
+			expect(failed(result)).toEqual(['custom-domains']);
+		}
+	});
+
+	it('reconciles only versions whose deployment message names the reconciled release and commit', async () => {
+		const provenance = { version: '4.1.0', sha: COMMIT };
+		const appVersion = `/workers/scripts/watchlist/versions/${APP_VERSION}`;
+		const ok = await evaluate(() => {}, { provenance });
+		expect(failed(ok.result)).toEqual([]);
+		expect(ok.result.checks.map((item) => item.id)).toContain('store-provenance');
+
+		const otherCommit = await evaluate(() => {}, {
+			provenance: { version: '4.1.0', sha: 'd'.repeat(40) }
+		});
+		expect(failed(otherCommit.result)).toEqual(['app-provenance', 'store-provenance']);
+		const otherVersion = await evaluate(() => {}, {
+			provenance: { version: '4.1.1', sha: COMMIT }
+		});
+		expect(failed(otherVersion.result)).toEqual(['app-provenance', 'store-provenance']);
+
+		const noMessage = await evaluate(
+			(responses) => delete (responses[appVersion] as Record<string, unknown>).annotations,
+			{ provenance }
+		);
+		expect(failed(noMessage.result)).toEqual(['app-provenance']);
+	});
+
+	it('checks provenance only for a reconciliation', async () => {
+		const { result } = await evaluate((responses) => {
+			delete (
+				responses[`/workers/scripts/watchlist/versions/${APP_VERSION}`] as Record<string, unknown>
+			).annotations;
+		});
+		expect(result.ok).toBe(true);
+		expect(result.checks.map((item) => item.id)).not.toContain('app-provenance');
 	});
 
 	it('matches the bootstrap baseline by its recorded prefix and every other expectation exactly', () => {

@@ -310,8 +310,8 @@ declaration and on CI's schema and recovery compatibility tests.
 The final preflight runs after the build, as the last step before the first deployment command. It
 re-reads the live state and rechecks that CI succeeded and that `main` still points to the commit. The
 read-only token reads configuration metadata only, never data or Secret values. **Required**: every
-check must pass. An endpoint that fails, answers in an unexpected shape or returns only one page of
-several fails its check; it is never read as an empty list.
+check must pass. An endpoint that fails, answers in an unexpected shape, contains a malformed entry
+or returns only one page of several fails its check; it is never read as an empty list.
 
 - the delivery interlock `PRODUCTION_DELIVERY` = `open`. The value is the one at job start, because a
   workflow token cannot re-read variables;
@@ -332,7 +332,9 @@ several fails its check; it is never read as an empty list.
 - `workers.dev` and preview URLs: application enabled, previews off; storage Worker both off;
 - no Cron Trigger on either Worker; one SQLite `ResearchStore` namespace owned by the storage Worker;
 - no route for either Worker (from the account-level script list, so no zone permission is needed) and
-  no Custom Domain.
+  no Custom Domain (every entry must name its Worker);
+- for a reconciliation only: each active version's deployment message names the reconciled release
+  and commit ([exceptions](#failure-handling)).
 
 **Not verified, reported:** the epoch and hold *values* (write-only Secrets; covered by the version
 match, the absent plan, the absent Cron Trigger and the interlock; the deployment supplies no Secret),
@@ -401,20 +403,36 @@ different content, stops the job and is never edited. A failed delivery publishe
 
 - **Retry after a partial delivery:** `mode: deliver`. The preflight then expects the acknowledged
   versions; all other checks still apply, and both Workers are deployed again.
-- **Reconcile** after a manual deployment (critical release, emergency) or a lost publication:
-  `mode: reconcile`, dispatched while the deployed commit is the head of `main`. No build and no
-  deployment: the preflight must find exactly the acknowledged versions, the smoke tests must see the
-  commit's version, and then the release and its record are published. No redeployment is needed.
+- **Reconcile** after a lost publication or a manual deployment: `mode: reconcile` with
+  `reconcile_commit=<full SHA of the deployed commit>`. Take the commit and both version IDs from the
+  original delivery run's summary, or from the manual deployment's record. The recorded commit is
+  always this explicit one, never the head of `main`. It must be on `main` with a successful CI run,
+  and the version and release notes are read from it. There is no build and no deployment.
+  - **Provenance:** both active versions must equal the acknowledged ones. Each version's deployment
+    message (Cloudflare version annotation `workers/message`, set by `wrangler deploy --message`) must
+    start with `Watchlist <version> (<first 12 characters of the commit>),`. Every automated delivery
+    writes this message. A manual deployment that is to be recorded must set it on both Workers:
+    `npm run build`, then the two `wrangler deploy` commands of `npm run deploy`, in the same order,
+    each with `--message "Watchlist <version> (<12 characters>), manual deployment"`. Without a
+    matching message the reconciliation stops.
+  - The smoke tests must then see the commit's version before the release and its record are
+    published. No redeployment is needed.
 
 Nothing is ever rolled back, restored or retried automatically.
 
 ### Recovery freeze
 
-Before a hold, the [recovery runbook](recovery.md#mandatory-safeguards) sets `PRODUCTION_DELIVERY` to
-`frozen` and confirms that no *Production Delivery* run is queued or in progress. A run that started
-earlier still carries the old value, so the runbook waits for it to finish. The variable goes back to
-`open` only after the plan and the Cron Trigger are deleted. Missing or any other value stops every
-delivery, and disabling the workflow in the Actions tab pauses it too.
+Before any production recovery action, the
+[recovery runbook](recovery.md#incident-checklist-both-stores) sets `PRODUCTION_DELIVERY` to
+`frozen`. It then waits until no *Production Delivery* run is queued or in progress. The variable goes
+back to `open` only after the recovery is complete (for Research, after the plan and the Cron Trigger
+are deleted). Missing or any other value stops every delivery, and disabling the workflow in the
+Actions tab pauses it too.
+
+**The variable is a job-start snapshot, not an atomic lock.** GitHub resolves environment variables
+when a job starts, and the workflow token cannot re-read them. Setting `frozen` therefore stops only
+runs whose deliver job starts afterwards; a run already in progress keeps the old value. This is why
+the runbook's wait for running deliveries is mandatory.
 
 Independently of the variable, the recovery's Secret changes create new Worker versions, so the next
 delivery after a recovery stops at the version check until the operator acknowledges the new versions.
@@ -425,38 +443,63 @@ check for running deliveries closes this window procedurally.
 
 ### One-time enablement (Phase C, Product Owner)
 
-Prepared, **not performed**; it needs one consolidated approval. Safe order:
+Prepared, **not performed**. One consolidated Product Owner approval covers steps 1–6. Every step is
+performed by the Product Owner (the agent changes no GitHub setting and dispatches no workflow).
+Nothing here writes to production; the first production write is the first real release (step 7).
 
-1. **Merge without effect.** Merge TASK-065 into `develop` and, with the next release PR, into `main`.
-   Without the environment, the plan sees only documentation and tooling changes since the 4.0.0
-   baseline and skips: no production access, no redeployment of 4.0.0, no release. Without credentials
-   a deliver job would also stop before any write.
-2. **Cloudflare credentials** (dashboard → *My Profile* → *API Tokens*, custom tokens, *Account
-   resources*: include only this account; optional *Client IP filtering* is not usable with
-   GitHub-hosted runners):
-   - *Deploy token:* Account → **Workers Scripts: Edit** (account-wide). Add **Account Settings: Read**
-     only if Wrangler's account lookup requires it. No zone, KV, Access or user permission. The
-     Cloudflare API also lists *Individual Workers* permissions: if they allow deployment of named
-     Workers, prefer them and limit the token to the two Workers (unverified).
-   - *Read-only token:* Account → **Workers Scripts: Read**. No zone permission.
-   - Give both an expiry date and record it in the operations folder.
-3. **Access service token** (Zero Trust → *Access* → *Service credentials* → *Service Tokens*), named
-   for example `watchlist-delivery-smoke`, with an expiry date. On the existing production Access
-   application, add a policy with action **Service Auth** that includes only this token. Do not change
-   the existing allow policy.
-4. **GitHub environment** `production` (Settings → *Environments*):
+**The approval covers:**
+
+- two Cloudflare API tokens with exactly the permissions below, including acceptance of the
+  account-wide *Workers Scripts: Edit*;
+- one Access service token and one *Service Auth* policy on the production Access application;
+- the GitHub environment `production` with five secrets and one variable;
+- one read-only validation dispatch (`mode: verify`).
+
+**Safe order:**
+
+1. **Protected environment first, frozen** (Settings → *Environments* → `production`):
    - deployment branches: *Selected branches*, `main` only;
    - no required reviewer, no wait timer, administrators may **not** bypass;
-   - secrets: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_DEPLOY_TOKEN`, `CLOUDFLARE_READ_TOKEN`,
-     `ACCESS_SERVICE_TOKEN_ID`, `ACCESS_SERVICE_TOKEN_SECRET`;
-   - variable: `PRODUCTION_DELIVERY` = `open`.
-5. **Validation run (read-only):** *Actions* → *Production Delivery* → *Run workflow* on `main` with
+   - variable `PRODUCTION_DELIVERY` = `frozen`, no secrets yet.
+
+   It must exist before the workflow reaches `main`: GitHub creates a referenced but missing
+   environment automatically, *without* protection rules.
+2. **Merge without effect.** Merge TASK-065 into `develop` and, with the next release PR, into `main`.
+   While `develop` holds no runtime change since 4.0.0, the plan skips: no environment access, no
+   production access, no redeployment of 4.0.0, no release. Should a run reach the deliver job anyway,
+   it stops at the frozen interlock and the missing credentials before any write.
+3. **Cloudflare credentials** (dashboard → *My Profile* → *API Tokens*, custom tokens, *Account
+   resources*: include only this account; optional *Client IP filtering* is not usable with
+   GitHub-hosted runners). Give both an expiry date and record it in the operations folder.
+   - *Deploy token:* Account → **Workers Scripts: Edit** (account-wide). Add **Account Settings: Read**
+     only if the validation shows that Wrangler's account lookup needs it. No zone, KV, Access or user
+     permission. If Cloudflare's *Individual Workers* permissions allow deploying named Workers,
+     prefer them, limited to `watchlist` and `watchlist-research-store` (unverified).
+   - *Read-only token:* Account → **Workers Scripts: Read**. No zone permission.
+4. **Access service token** (Zero Trust → *Access* → *Service credentials* → *Service Tokens*), for
+   example `watchlist-delivery-smoke`, with an expiry date. On the existing production Access
+   application, add a policy with action **Service Auth** that includes only this token. Do not change
+   the existing allow policy.
+5. **Secrets and opening:** add the environment secrets `CLOUDFLARE_ACCOUNT_ID`,
+   `CLOUDFLARE_DEPLOY_TOKEN`, `CLOUDFLARE_READ_TOKEN`, `ACCESS_SERVICE_TOKEN_ID` and
+   `ACCESS_SERVICE_TOKEN_SECRET`. Then set `PRODUCTION_DELIVERY` = `open`.
+6. **Validation run (read-only):** *Actions* → *Production Delivery* → *Run workflow* on `main`,
    `mode: verify`. It runs the preflight and the smoke tests against the running 4.0.0 (configuration
-   metadata and the document only, no data, no write). This validates the tokens, the API response
-   shapes (including the script list's `routes` field) and the service-token path. Fix and repeat until
-   it passes; any failure there is pre-write.
-6. **First real delivery:** TASK-080 / 4.1.0, by merging its release PR. Record the delivery evidence
-   in the TASK-065 record. From then on the release's delivery record replaces the baseline.
+   metadata and the document only; no build, deployment, data access or release). It validates the
+   tokens, the API response shapes (including the script list's `routes` field and the version
+   annotations) and the service-token path.
+   - **Exit criterion:** the job summary shows every mandatory preflight and smoke check as passed.
+     Only the documented gaps (headroom, authenticated data path, Research reachability) may be
+     unavailable.
+   - On a failure (always pre-write), set `frozen`, report the job summary, fix in a reviewed PR and
+     repeat.
+7. **First real delivery** (not part of this approval's steps; it is authorized by its own merge):
+   TASK-080 / 4.1.0. Record the delivery evidence in the TASK-065 record. From then on the release's
+   delivery record replaces the baseline.
+
+**Undo at any time:** set `PRODUCTION_DELIVERY` = `frozen`, or disable the workflow in the Actions tab.
+To retire the pipeline entirely, also revoke both Cloudflare tokens and the service token, and remove
+the *Service Auth* policy and the environment. None of these changes production.
 
 Rotation and revocation: replace a token or the service token by updating the environment secret; an
 expired or revoked credential fails the preflight or the smoke tests, never silently.
