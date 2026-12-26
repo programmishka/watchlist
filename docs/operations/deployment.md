@@ -15,9 +15,9 @@ Status of procedures:
   This includes the storage Worker's first deployment with a JSON `--secrets-file`, `npm run deploy`
   (`scripts/deploy-ordered.mjs`), the private-exposure checks, the smoke test and the log review.
   Results: [TASK-058 record](../tasks/058-production-deployment.md#22-approval-b-execution-record-2026-12-24).
-- **Implemented, not enabled, never run against production:** the
-  [automated production delivery](#automated-production-delivery-task-065) (TASK-065, ADR-018).
-  Mock-tested only; its one-time enablement needs a separate Product Owner approval.
+- **Implemented; enablement approved 2026-12-26, in progress; never run against production yet:**
+  the [automated production delivery](#automated-production-delivery-task-065) (TASK-065, ADR-018).
+  Mock-tested only until its read-only validation run.
 - **Never run in production:** the [rollback procedure](#rollback).
 - **Recovery** of user data is a separate runbook: [backup and recovery](recovery.md).
 
@@ -471,9 +471,11 @@ Nothing here writes to production; the first production write is the first real 
 3. **Cloudflare credentials** (dashboard → *My Profile* → *API Tokens*, custom tokens, *Account
    resources*: include only this account; optional *Client IP filtering* is not usable with
    GitHub-hosted runners). Give both an expiry date and record it in the operations folder.
-   - *Deploy token:* Account → **Workers Scripts: Edit** (account-wide). Add **Account Settings: Read**
-     only if the validation shows that Wrangler's account lookup needs it. No zone, KV, Access or user
-     permission. If Cloudflare's *Individual Workers* permissions allow deploying named Workers,
+   - *Deploy token:* Account → **Workers Scripts: Edit** (account-wide; accepted by the Product Owner
+     as a residual risk, 2026-12-26) and Account → **Account Settings: Read** (read-only account
+     metadata for Wrangler's account lookup, as in Cloudflare's Workers template). The read-only
+     validation never uses the deploy token, so it cannot show whether this permission is needed. No
+     zone, KV, Access or user permission. If Cloudflare's *Individual Workers* permissions allow deploying named Workers,
      prefer them, limited to `watchlist` and `watchlist-research-store` (unverified).
    - *Read-only token:* Account → **Workers Scripts: Read**. No zone permission.
 4. **Access service token** (Zero Trust → *Access* → *Service credentials* → *Service Tokens*), for

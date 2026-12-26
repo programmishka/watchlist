@@ -1,6 +1,6 @@
 # TASK-065 — Automated Delivery and Deployment
 
-**Status:** Ready (implementation and local verification; remote bootstrap requires approval). Phase A/B implemented locally on 2026-12-26 ([§18](#18-implementation-record-2026-12-26)); stops at the Phase C enablement gate  
+**Status:** Ready (implementation and local verification; remote bootstrap requires approval). Phase A/B implemented locally on 2026-12-26 ([§18](#18-implementation-record-2026-12-26)); Phase C enablement **approved 2026-12-26** and in progress ([§19](#19-phase-c-enablement-record))  
 **Target:** Before TASK-080 / release 4.1.0  
 **Branch:** `feature/065-Automated-Delivery-and-Deployment` (adapt to repository conventions)  
 **Baseline:** Production 4.0.0, Cloudflare Workers Free, single-user operation.
@@ -361,3 +361,36 @@ The Product Owner accepted the revised architecture and asked for four points on
 
 Checks after this review: the script specs (9 files, 155 tests passed), `npm run lint` passed,
 `npm run check` 0 errors and 0 warnings, `npm run build` passed.
+
+## 19. Phase C enablement record
+
+**Approval (Product Owner, 2026-12-26):** the revised implementation and the final review findings are
+accepted. The account-wide scope of *Workers Scripts: Edit* is accepted as a residual security risk.
+Phase C is approved according to the
+[consolidated procedure](../operations/deployment.md#one-time-enablement-phase-c-product-owner), with
+these conditions:
+
+- the protected environment exists before the workflow is merged into `main`;
+- `PRODUCTION_DELIVERY` stays `frozen` until provisioning and configuration are complete;
+- production authentication and user-data isolation are unchanged;
+- no credential value reaches the agent, a log or the repository;
+- exactly one read-only verification against 4.0.0, and no redeployment of 4.0.0.
+
+The Product Owner performs every step. The agent provided the instructions and records the results it
+is given; it changed no GitHub or Cloudflare setting and dispatched no workflow.
+
+Before the merge, the committed `scripts/delivery.zip` had to be removed. It is an unknown path, so the
+merge run would have stopped (pre-write) instead of skipping.
+
+| Step | State |
+| --- | --- |
+| 1. Environment `production` (branch `main`, no reviewer, no bypass), `PRODUCTION_DELIVERY` = `frozen` | Pending |
+| 2. Merge into `main`; the *Production Delivery* run skips | Pending |
+| 3. Cloudflare deploy token and read-only token | Pending |
+| 4. Access service token and *Service Auth* policy | Pending |
+| 5. Environment secrets; `PRODUCTION_DELIVERY` = `open` | Pending |
+| 6. Read-only `mode: verify` run against 4.0.0 | Pending |
+
+**Distinction:** *pipeline enabled* means steps 1–6 completed, with the verification passed. *First
+automated production delivery* is TASK-080 / 4.1.0, and stays pending until it has been delivered and
+recorded. The deploy token is first exercised by that delivery.
