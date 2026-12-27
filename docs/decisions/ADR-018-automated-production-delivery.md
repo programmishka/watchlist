@@ -8,8 +8,9 @@
 - **Origin:** [TASK-065](../tasks/065-automated-delivery-and-deployment.md)
 - **Implementation:** Implemented locally (`.github/workflows/delivery.yml`, `scripts/delivery/`),
   tested with mocked Cloudflare and GitHub responses. Phase C enablement approved by the Product Owner on 2026-12-26 (the account-wide *Workers Scripts:
-  Edit* scope accepted as a residual risk); **not yet enabled:** the GitHub environment, the
-  credentials and the Access service token do not exist yet, and no run has accessed production.
+  Edit* scope accepted as a residual risk). **Enabled:** Phase C was accepted on 2026-12-27, after a
+  successful read-only validation against production 4.0.0. No automated deployment has run yet; the
+  first is TASK-080 / 4.1.0.
 - **Supersedes:** the planning note in the ROADMAP and in the TASK-063 record that TASK-065 would use
   Cloudflare Workers Builds with no Cloudflare deployment token at GitHub. No earlier ADR is affected.
   Production deployment stops being a manual Product Owner action only for routine releases.

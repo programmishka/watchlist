@@ -1,6 +1,6 @@
 # TASK-065 — Automated Delivery and Deployment
 
-**Status:** Ready (implementation and local verification; remote bootstrap requires approval). Phase A/B implemented locally on 2026-12-26 ([§18](#18-implementation-record-2026-12-26)); Phase C enablement **approved 2026-12-26** and in progress ([§19](#19-phase-c-enablement-record))  
+**Status:** Done. Phases A and B were implemented on 2026-12-26 ([§18](#18-implementation-record-2026-12-26)). Phase C (pipeline enablement) was **accepted by the Product Owner on 2026-12-27** ([§19.3](#193-final-verification-and-phase-c-acceptance-2026-12-27)). The **first automated production delivery is pending** (Phase D: TASK-080 / 4.1.0)  
 **Target:** Before TASK-080 / release 4.1.0  
 **Branch:** `feature/065-Automated-Delivery-and-Deployment` (adapt to repository conventions)  
 **Baseline:** Production 4.0.0, Cloudflare Workers Free, single-user operation.
@@ -292,19 +292,19 @@ CodeQL **remain pending in GitHub CI**. No dependency was added.
 | Criterion | State |
 | --- | --- |
 | Existing CI and branch protection preserved; exact successful `main` SHA required | Met locally (`ci.yml` unchanged; exact-commit gate tested). GitHub CI pending |
-| Routine merge to `main` is the sole deployment approval after enablement | Implemented; effective only after Phase C |
+| Routine merge to `main` is the sole deployment approval after enablement | Met; effective since Phase C was accepted (2026-12-27) |
 | No deployment for documentation-only changes; runtime, build and configuration changes detected | Met (tested; dry run); unknown paths stop |
-| Least-privilege credentials and trusted workflow boundaries documented and verified | Documented and statically tested. Token scopes are verified only with the bootstrap |
+| Least-privilege credentials and trusted workflow boundaries documented and verified | Met. The read-only token and the service token were verified by the read-only validation (§19.3). The deploy token is first used by the 4.1.0 delivery |
 | Automated preflight, risk classification and safe backup decision | Met (mock-tested) |
 | Worker order, serialized execution, partial-failure stop | Met (tested; concurrency statically checked) |
 | Bounded smoke tests with explicit authenticated coverage status | Met; coverage "document level, data path unavailable" |
 | No routine production mutations, provider load, recovery changes or automatic rollback | Met by design and tests |
 | Release metadata only after verification; reruns safe | Met (tested) |
 | Concise actionable summary; no sensitive data in logs or artifacts | Implemented; redaction tested; no artifacts are uploaded. Live log content unverified |
-| Local tests, static checks and required GitHub CI pass | Local passed; **GitHub CI pending** |
+| Local tests, static checks and required GitHub CI pass | Local passed. All corrections reached `main`, which the ruleset admits only with a successful *CI Gate*. No individual CI run result was supplied to the agent |
 | Runbooks and ROADMAP updated; residual risks retained | Met |
-| One-time bootstrap approved and completed before automatic production writes | **Open** (Phase C) |
-| First real automated production delivery verified, or explicitly recorded as pending | **Pending:** TASK-080 / 4.1.0 |
+| One-time bootstrap approved and completed before automatic production writes | Met: approved 2026-12-26, completed and accepted 2026-12-27 (§19), before any automated production write |
+| First real automated production delivery verified, or explicitly recorded as pending | Recorded as **pending:** TASK-080 / 4.1.0 |
 
 ### 18.7 Next approval (Phase C, consolidated)
 
@@ -412,7 +412,7 @@ merge run would have stopped (pre-write) instead of skipping.
 | 3. Cloudflare deploy token and read-only token | Performed (reported by the PO) |
 | 4. Access service token and *Service Auth* policy | Performed; the Access application was saved only after the first verification (19.1) |
 | 5. Environment secrets; `PRODUCTION_DELIVERY` = `open` | Performed; `PRODUCTION_DELIVERY` is `frozen` again since the failed verification |
-| 6. Read-only `mode: verify` run against 4.0.0 | **Failed** on the first run (19.1) and on the second (19.2); a further read-only verification follows after the 19.2 corrections are merged into `main` |
+| 6. Read-only `mode: verify` run against 4.0.0 | **Passed** on the third run (19.3), after the failed first (19.1) and second (19.2) runs and their corrections |
 
 **Distinction:** *pipeline enabled* means steps 1–6 completed, with the verification passed. *First
 automated production delivery* is TASK-080 / 4.1.0, and stays pending until it has been delivered and
@@ -530,4 +530,28 @@ longer depends on the wording of Cloudflare's error page.
 - **Local checks:** `npx vitest run scripts/` passed (9 files, 164 tests). `npm run lint` passed.
   `npm run check` reported 0 errors and 0 warnings. CI and CodeQL on the pull request are pending.
 
-`PRODUCTION_DELIVERY` stays `frozen` until these corrections are merged into `main`.
+`PRODUCTION_DELIVERY` was kept `frozen` until these corrections had been merged into `main`.
+
+### 19.3 Final verification and Phase C acceptance (2026-12-27)
+
+The final read-only `mode: verify` run against production 4.0.0 succeeded, with every mandatory
+preflight and smoke check passing, as reported by the Product Owner. Only the documented gaps are
+unavailable: headroom, the authenticated data path and Research reachability. Nothing was deployed or
+published. **The Product Owner accepted Phase C.** `PRODUCTION_DELIVERY` is `open`.
+
+- **Pipeline enabled:** steps 1–6 are complete. From now on, a merge of a reviewed release PR into
+  `main` authorizes the routine delivery of that commit.
+- **First automated production deployment: pending.** It will be release 4.1.0 (TASK-080), and its
+  evidence is recorded there when it happens (Phase D). Until then, the automated path has never
+  written to production. The deploy token and the deployment and publish steps have run only against
+  mocks. The delivery baseline is still the committed 4.0.0 record.
+- **Unchanged limitations and accepted residual risks:**
+  - the account-wide *Workers Scripts: Edit* scope (accepted 2026-12-26);
+  - *Account Settings: Read* (approved adjustment);
+  - `PRODUCTION_DELIVERY` is a job-start snapshot, not an atomic lock;
+  - smoke coverage stops at document level: the authenticated data path and Research reachability are
+    unavailable, so Research availability (TASK-073 requirement 8) stays a manual check after every
+    delivery;
+  - resource headroom is not measured;
+  - no automatic rollback, backup or recovery.
+
