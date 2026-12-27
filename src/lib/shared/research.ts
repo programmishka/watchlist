@@ -36,15 +36,8 @@ export type ReviewDate = string;
 export const MAX_MONITORING_FOCUS_LENGTH = 250;
 /** UTF-16 code units, measured after line-ending normalization and trimming. */
 export const MAX_REVIEW_COMMENT_LENGTH = 1000;
-/** UTF-16 code units of the *normalized* (`URL.href`) value, not of the raw input. */
-export const MAX_SOURCE_URL_LENGTH = 2048;
-/**
- * Defensive bound on the raw Source URL string handed to the URL parser. It
- * equals the future 8 KiB research transport cap (one UTF-16 code unit is at
- * least one byte), so it can never reject anything the transport would have
- * admitted, yet it keeps this pure validator bounded on its own.
- */
-export const MAX_SOURCE_URL_INPUT_LENGTH = 8192;
+/** UTF-16 code units, measured after line-ending normalization and trimming. */
+export const MAX_REASSESSMENT_TRIGGERS_LENGTH = 1000;
 
 export const MAX_REVIEWS_PER_SYMBOL = 200;
 export const MAX_RESEARCHED_SYMBOLS_PER_USER = 1000;
@@ -72,7 +65,8 @@ export interface ResearchReviewCore {
 	readonly nextReviewPeriodOverride?: FiscalPeriod;
 	readonly monitoringFocus?: string;
 	readonly comment?: string;
-	readonly sourceUrl?: string;
+	/** Developments that would warrant an unscheduled review. Informational only: no rule reads it. */
+	readonly reassessmentTriggers?: string;
 }
 
 /** The minimum a pure function needs to establish a deterministic total order. */
@@ -103,7 +97,7 @@ export interface ReviewDraftFields {
 	readonly thesisStatus: ThesisStatus;
 	readonly monitoringFocus?: string;
 	readonly comment?: string;
-	readonly sourceUrl?: string;
+	readonly reassessmentTriggers?: string;
 }
 
 /**
@@ -123,10 +117,15 @@ export interface AppendReviewDraft extends ReviewDraftFields {
  * Edit-current command: a full-representation correction. Both three-state
  * fields must state their intent explicitly (`null` or a value); a caller
  * that wants to preserve the existing value sends it back unchanged.
+ *
+ * `reassessmentTriggers` is the exception to the full representation:
+ * omitted → keep the stored text, `null` → clear, text → set. Clients that
+ * predate the field omit it, and a correction from them must not erase it.
  */
-export interface EditCurrentReviewDraft extends ReviewDraftFields {
+export interface EditCurrentReviewDraft extends Omit<ReviewDraftFields, 'reassessmentTriggers'> {
 	readonly reviewFrequency: ReviewFrequency | null;
 	readonly nextReviewPeriodOverride: FiscalPeriod | null;
+	readonly reassessmentTriggers?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -168,10 +167,6 @@ export type ResearchErrorCode =
 	| 'TOO_LONG'
 	| 'MALFORMED_UNICODE'
 	| 'CONTROL_CHARACTER'
-	| 'INVALID_URL'
-	| 'URL_SCHEME_NOT_ALLOWED'
-	| 'URL_CREDENTIALS_NOT_ALLOWED'
-	| 'URL_UNSAFE_CHARACTER'
 	| 'INVALID_SYMBOL'
 	| 'INVALID_REVIEW_ID'
 	| 'INVALID_CREATED_AT'

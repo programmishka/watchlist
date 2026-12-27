@@ -157,7 +157,7 @@ An assessed symbol:
     "id": "5f1e…", "createdAt": "2026-12-02T09:15:00.000Z", "reviewedAt": "2026-12-01",
     "reviewType": "EARNINGS", "reportingPeriod": { "fiscalYear": 2026, "period": "Q3" },
     "thesisStatus": "INTACT", "reviewFrequency": "QUARTERLY",
-    "monitoringFocus": "Margins", "comment": "…", "sourceUrl": "https://example.com/q3",
+    "monitoringFocus": "Margins", "comment": "…", "reassessmentTriggers": "Guidance cut\nCEO departure",
     "effectivePlannedPeriod": { "fiscalYear": 2026, "period": "Q4" },
     "lastModifiedRevision": 7
   },
@@ -217,7 +217,7 @@ Append a review. Body (all fields flat):
   "nextReviewPeriodOverride": null,
   "monitoringFocus": "Margins",
   "comment": "…",
-  "sourceUrl": "https://example.com/q3"
+  "reassessmentTriggers": "Guidance cut\nCEO departure"
 }
 ```
 
@@ -233,10 +233,11 @@ Append a review. Body (all fields flat):
 | `nextReviewPeriodOverride` | **Omit** = lifecycle default; **`null`** = clear; or a fiscal period. |
 | `monitoringFocus` | ≤ 250 UTF-16 code units after trimming, single line. |
 | `comment` | ≤ 1,000 code units after CR/CRLF → LF and trimming; LF is the only control character. |
-| `sourceUrl` | Absolute `http`/`https`, no credentials, normalized (`URL.href`) ≤ 2,048 characters, no `\` or `"` in the normalized form. **Never fetched.** |
+| `reassessmentTriggers` | Optional event-driven reassessment triggers, the same rules as `comment`. Informational only: no thesis, schedule or notification rule reads them. |
 
 Free text rejects malformed Unicode (lone surrogates) and control characters (including TAB). Empty text after
-trimming means absent.
+trimming means absent. Unknown fields are ignored; this includes `sourceUrl` (the retired Source link), which a
+page loaded before its retirement may still send and which is never stored or returned.
 
 Response (`201`, or `200` when `replayed` is `true`):
 
@@ -257,7 +258,10 @@ the append body with these differences:
 - `expectedSymbolRevision` is **required** (a safe integer ≥ 0);
 - `reviewFrequency` and `nextReviewPeriodOverride` are **required**: send `null` or a value. To preserve the
   existing value, send it back unchanged; omission is `REQUIRED`, so a form can never clear a value by forgetting a
-  field.
+  field;
+- `reassessmentTriggers` keeps three states: **omit** = keep the stored text (a page or application that predates
+  the field omits it, so its correction cannot erase it), **`null`** or blank text = clear, or the new text. The UI
+  always sends the text or `null`.
 
 The response has the same shape as 3.4 (always `200`). `reviewId` is 1–64 characters of `[A-Za-z0-9_-]`. A
 review that does not exist for the symbol is `404 RESEARCH_REVIEW_NOT_FOUND`; one that is not current is
@@ -303,9 +307,8 @@ check.
 requests always get `401` first. Every other JSON endpoint keeps its **4,096-byte** limit.
 
 The largest legal canonical body, with a 64-character retry key, a 64-character generation, a 16-digit revision,
-a 1,000-unit comment and 250-unit focus of 3-byte characters, a 2,048-character URL, both fiscal periods and both
-intents, serializes to **6,288 bytes** (`JSON.stringify`), leaving 1,904 bytes of headroom. The URL rule that
-rejects `\` and `"` (O16) is what keeps the worst case below the cap.
+a 1,000-unit comment, 1,000-unit reassessment triggers and a 250-unit focus of 3-byte characters, both fiscal
+periods and both intents, serializes to **7,251 bytes** (`JSON.stringify`), leaving 941 bytes of headroom.
 
 ## 7. Previews (for TASK-051)
 

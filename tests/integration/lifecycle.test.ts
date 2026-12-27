@@ -59,7 +59,7 @@ describe('domain lifecycle through real persistence', () => {
 						reviewFrequency: 'SEMI_ANNUALLY',
 						monitoringFocus: 'Margins',
 						comment: 'Line one\nLine two',
-						sourceUrl: 'https://example.com/report?q=1'
+						reassessmentTriggers: 'Guidance cut\nCEO departure'
 					})
 				})
 			)
@@ -74,7 +74,7 @@ describe('domain lifecycle through real persistence', () => {
 			reviewFrequency: 'SEMI_ANNUALLY',
 			monitoringFocus: 'Margins',
 			comment: 'Line one\nLine two',
-			sourceUrl: 'https://example.com/report?q=1',
+			reassessmentTriggers: 'Guidance cut\nCEO departure',
 			// Plan snapshot: Q4 FY2025 anchor, semi-annual => H1 FY2026, in the original label form.
 			effectivePlannedPeriod: { fiscalYear: 2026, period: 'H1' }
 		});

@@ -1,19 +1,14 @@
 # Stock Research — Target Architecture
 
-> **Status: accepted target design; persistence infrastructure, REST API and the first UI part implemented.**
-> Implemented: the pure Research domain in `src/lib/shared/` (TASK-048), the Research
-> persistence infrastructure (TASK-049) and the application services and REST API (TASK-050): the private storage Worker with its SQLite-backed
-> Durable Object, the application-owned repository and adapter, local development and the
-> integration tests. It is described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)
-> and [`docs/development/research-api.md`](../development/research-api.md). It is **in production since release
-> 4.0.0** (TASK-058, 2026-12-24). TASK-051 added the first UI part (per-stock status indicators and the detail drawer, realized in
-> [`ARCHITECTURE.md` §10.6](../../ARCHITECTURE.md#106-research-workspace-indicators-and-detail-drawer)).
-> TASK-052 added the Research Overview and TASK-053 the read-only review history in the drawer (both realized in the same section). The running production system is
-> described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md); parts of this design that it does not describe are
-> not implemented.
+> **Status: accepted design; Research is implemented and in production.** The domain, storage
+> Worker, REST API and user interface (indicators, detail drawer, review history and Research
+> Overview) run in production. The current behaviour is described in
+> [`ARCHITECTURE.md`](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)
+> and the [API contract](../development/research-api.md), which take precedence over this document.
+> Parts of this design that `ARCHITECTURE.md` does not describe are not implemented.
 >
-> This document is the **authoritative** consolidated description of the accepted Research
-> target design. It replaces reading the revision chain in
+> This document is the consolidated description of the accepted Research design and its rationale.
+> It replaces reading the revision chain in
 > [`stock-research-architecture-design.md`](stock-research-architecture-design.md), which is
 > kept as the historical record of alternatives and reasoning, together with the spike
 > reports listed in [§15](#15-evidence-and-history).
@@ -23,7 +18,7 @@ Every normative statement carries one of these labels:
 | Label | Meaning |
 | --- | --- |
 | **Accepted** | Approved by the Product Owner, or a binding requirement from a PO-authored task. Source given. |
-| **Implemented** | Exists in the repository today (pure domain; persistence infrastructure by TASK-049), with file reference. Realized parts are described in `ARCHITECTURE.md`, not here. |
+| **Implemented** | Exists in the repository today, with file reference. Realized parts are described in `ARCHITECTURE.md`, not here. |
 | **Proposed** | Recommended design detail that has **not** been explicitly approved. Final shape decided in the named task. |
 | **Open** | Undecided. Listed in the [decision register](../decisions/README.md#research-decision-register). |
 

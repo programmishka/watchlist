@@ -259,6 +259,84 @@ test.describe('Review form structure', () => {
 	});
 });
 
+test.describe('Event-driven reassessment triggers', () => {
+	const LABEL = 'Event-driven reassessment triggers';
+	const PLACEHOLDER =
+		'Specify material developments that would trigger an unscheduled fundamental review.';
+
+	/** The labels of the Research notes section, top to bottom. */
+	async function noteLabels(dialog: Locator): Promise<string[]> {
+		const labels = dialog.locator('section[aria-labelledby="rf-notes-heading"] .field > label');
+		return (await labels.allInnerTexts()).map((text) => text.replace(/\s*\(optional\)$/, ''));
+	}
+
+	test('sits directly below Comment in the create and edit forms, replacing Source link', async ({
+		page
+	}) => {
+		await openApp(page, { detail: (symbol) => assessedDetailDto(symbol) });
+		const dialog = await openDrawer(page);
+
+		for (const action of ['Add review', 'Edit current review']) {
+			await dialog.getByRole('button', { name: action }).click();
+			expect(await noteLabels(dialog)).toEqual(['Monitoring focus', 'Comment', LABEL]);
+			const field = dialog.getByLabel(LABEL);
+			await expect(field).toHaveJSProperty('tagName', 'TEXTAREA');
+			await expect(field).toHaveAttribute('placeholder', PLACEHOLDER);
+			await expect(field).toHaveAttribute('maxlength', '1000');
+			await expect(dialog.getByText(`${LABEL} (optional)`)).toBeVisible();
+			await expect(dialog.getByLabel('Source link')).toHaveCount(0);
+			// The untouched form is clean, so Cancel returns to read mode without a confirmation.
+			await dialog.getByRole('button', { name: 'Cancel' }).click();
+			await expect(dialog.getByRole('heading', { name: 'Current review' })).toBeVisible();
+		}
+	});
+
+	test('keeps typed line breaks, counts characters and sends the text unchanged otherwise', async ({
+		page
+	}) => {
+		const calls = await openApp(page, {
+			detail: (symbol) => unassessedDetailDto(symbol),
+			append: () => mutationDto(assessedDetailDto('AAPL', { symbolRevision: 8 }))
+		});
+		const dialog = await openDrawer(page);
+		await dialog.getByRole('button', { name: 'Add first review' }).click();
+		await fillMinimalReview(dialog);
+		const field = dialog.getByLabel(LABEL);
+		await field.click();
+		await page.keyboard.type('Guidance cut');
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('CEO departure');
+		await expect(dialog.getByText('26 / 1,000 characters')).toBeVisible();
+		await dialog.getByRole('button', { name: 'Save review' }).click();
+		await expect(dialog.getByTestId('research-feedback')).toBeVisible();
+
+		expect(calls.append[0].body.reassessmentTriggers).toBe('Guidance cut\nCEO departure');
+	});
+
+	test('a review without triggers sends no triggers and shows none', async ({ page }) => {
+		const calls = await openApp(page, {
+			detail: (symbol) => unassessedDetailDto(symbol),
+			append: () =>
+				mutationDto(
+					assessedDetailDto('AAPL', {
+						symbolRevision: 8,
+						review: { reassessmentTriggers: undefined }
+					})
+				)
+		});
+		const dialog = await openDrawer(page);
+		await dialog.getByRole('button', { name: 'Add first review' }).click();
+		await fillMinimalReview(dialog);
+		await dialog.getByLabel(LABEL).fill('   ');
+		await dialog.getByRole('button', { name: 'Save review' }).click();
+		await expect(dialog.getByTestId('research-feedback')).toBeVisible();
+
+		expect('reassessmentTriggers' in calls.append[0].body).toBe(false);
+		await expect(dialog.getByRole('heading', { name: 'Current review' })).toBeVisible();
+		await expect(dialog.getByText(LABEL)).toHaveCount(0);
+	});
+});
+
 test.describe('Fiscal-year selector', () => {
 	test('is bounded, keeps 1900-2100 reachable and lists nearby years first', async ({ page }) => {
 		await openApp(page, { detail: (symbol) => unassessedDetailDto(symbol) });
@@ -713,7 +791,7 @@ test.describe('Responsive drawer form', () => {
 				const panelBody = document.querySelector('.research-dialog .panel-body') as HTMLElement;
 				const header = document.querySelector('.research-dialog .panel-header') as HTMLElement;
 				const actions = document.querySelector('.review-form .actions') as HTMLElement;
-				const lastField = document.querySelector('#rf-sourceUrl') as HTMLElement;
+				const lastField = document.querySelector('#rf-reassessmentTriggers') as HTMLElement;
 				const date = document.querySelector('#rf-reviewedAt') as HTMLElement;
 				const type = document.querySelector('#rf-reviewType') as HTMLElement;
 				return {

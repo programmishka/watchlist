@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
 	MAX_MONITORING_FOCUS_LENGTH,
-	MAX_REVIEW_COMMENT_LENGTH,
-	MAX_SOURCE_URL_INPUT_LENGTH,
-	MAX_SOURCE_URL_LENGTH
+	MAX_REASSESSMENT_TRIGGERS_LENGTH,
+	MAX_REVIEW_COMMENT_LENGTH
 } from './research';
 import {
 	isValidReviewDate,
@@ -12,11 +11,11 @@ import {
 	validateEditCurrentReviewDraft,
 	validateFiscalPeriod,
 	validateMonitoringFocus,
+	validateReassessmentTriggers,
 	validateResearchSymbol,
 	validateReviewComment,
 	validateReviewDate,
-	validateReviewId,
-	validateSourceUrl
+	validateReviewId
 } from './researchValidation';
 
 function errorsOf(result: { ok: boolean; errors?: readonly unknown[] }) {
@@ -288,162 +287,50 @@ describe('Comment', () => {
 	});
 });
 
-describe('Source URL', () => {
+describe('Event-driven reassessment triggers', () => {
+	it('follows the comment rules: interior LF kept, CR and CRLF normalized, surrounding space trimmed', () => {
+		expect(
+			validateReassessmentTriggers('\n  Guidance cut\r\nCEO departure\rLoss of key customer \n')
+		).toEqual({
+			ok: true,
+			value: 'Guidance cut\nCEO departure\nLoss of key customer'
+		});
+	});
+
 	it('is absent for undefined, null, empty and whitespace-only input', () => {
-		for (const value of [undefined, null, '', '   ']) {
-			expect(validateSourceUrl(value)).toEqual({ ok: true, value: undefined });
+		for (const value of [undefined, null, '', '  \n \r\n ']) {
+			expect(validateReassessmentTriggers(value)).toEqual({ ok: true, value: undefined });
 		}
 	});
 
-	it('returns the normalized href, never the raw input', () => {
-		expect(validateSourceUrl('  HTTPS://Example.COM:443/a/../b?q=1#frag ')).toEqual({
-			ok: true,
-			value: 'https://example.com/b?q=1#frag'
-		});
-		expect(validateSourceUrl('http://example.com')).toEqual({
-			ok: true,
-			value: 'http://example.com/'
-		});
-	});
-
-	it('converts an internationalized host to punycode and percent-encodes non-ASCII', () => {
-		expect(validateSourceUrl('https://exämple.com/ä')).toEqual({
-			ok: true,
-			value: 'https://xn--exmple-cua.com/%C3%A4'
-		});
+	it('accepts exactly the maximum length after normalization and rejects one more', () => {
+		expect(validateReassessmentTriggers('a'.repeat(MAX_REASSESSMENT_TRIGGERS_LENGTH)).ok).toBe(
+			true
+		);
+		expect(validateReassessmentTriggers(`a${'\r\n'.repeat(998)}a`).ok).toBe(true);
+		expect(
+			errorsOf(validateReassessmentTriggers('a'.repeat(MAX_REASSESSMENT_TRIGGERS_LENGTH + 1)))
+		).toEqual([{ field: 'reassessmentTriggers', code: 'TOO_LONG' }]);
 	});
 
 	it.each([
-		['ftp', 'ftp://example.com/file'],
-		['javascript', 'javascript:alert(1)'],
-		['data', 'data:text/html,<b>x</b>'],
-		['file', 'file:///etc/passwd'],
-		['mailto', 'mailto:a@example.com']
-	])('rejects the %s scheme', (_name, value) => {
-		expect(errorsOf(validateSourceUrl(value))).toEqual([
-			{ field: 'sourceUrl', code: 'URL_SCHEME_NOT_ALLOWED' }
+		['TAB', 'a\tb', 'CONTROL_CHARACTER'],
+		['NUL', 'a\u0000b', 'CONTROL_CHARACTER'],
+		['C1', 'a\u0085b', 'CONTROL_CHARACTER'],
+		['a lone surrogate', 'a\ud800', 'MALFORMED_UNICODE']
+	])('rejects %s', (_name, value, code) => {
+		expect(errorsOf(validateReassessmentTriggers(value))).toEqual([
+			{ field: 'reassessmentTriggers', code }
 		]);
 	});
 
-	it.each([
-		['user and password', 'https://user:pass@example.com/a'],
-		['user only', 'https://user@example.com/a'],
-		['password only', 'https://:pass@example.com/a']
-	])('rejects credentials (%s)', (_name, value) => {
-		expect(errorsOf(validateSourceUrl(value))).toEqual([
-			{ field: 'sourceUrl', code: 'URL_CREDENTIALS_NOT_ALLOWED' }
+	it('rejects a non-string and does not interpret HTML', () => {
+		expect(errorsOf(validateReassessmentTriggers(5))).toEqual([
+			{ field: 'reassessmentTriggers', code: 'INVALID_TYPE' }
 		]);
-	});
-
-	it.each([
-		'not a url',
-		'/relative/path',
-		'example.com',
-		'//example.com',
-		'https://',
-		'http://exa mple.com'
-	])('rejects %j as not an absolute URL', (value) => {
-		expect(errorsOf(validateSourceUrl(value))).toEqual([
-			{ field: 'sourceUrl', code: 'INVALID_URL' }
-		]);
-	});
-
-	it('rejects control characters before parsing (the URL parser would otherwise strip them)', () => {
-		for (const value of [
-			'https://exa\tmple.com/',
-			'https://example.com/\n',
-			'https://example.com/a\u0000b',
-			'https://example.com/\u007f'
-		]) {
-			expect(errorsOf(validateSourceUrl(value))).toEqual([
-				{ field: 'sourceUrl', code: 'CONTROL_CHARACTER' }
-			]);
-		}
-	});
-
-	it('rejects malformed Unicode before parsing', () => {
-		expect(errorsOf(validateSourceUrl('https://example.com/\ud800'))).toEqual([
-			{ field: 'sourceUrl', code: 'MALFORMED_UNICODE' }
-		]);
-	});
-
-	describe('length is measured on the normalized URL', () => {
-		const prefix = 'https://example.com/';
-
-		it('accepts a normalized URL of exactly 2,048 characters and rejects 2,049', () => {
-			const exact = prefix + 'a'.repeat(MAX_SOURCE_URL_LENGTH - prefix.length);
-			const result = validateSourceUrl(exact);
-			expect(result).toEqual({ ok: true, value: exact });
-			expect(exact).toHaveLength(2048);
-			expect(errorsOf(validateSourceUrl(exact + 'a'))).toEqual([
-				{ field: 'sourceUrl', code: 'TOO_LONG' }
-			]);
-		});
-
-		it('rejects a CJK URL whose raw length fits but whose normalized form does not', () => {
-			const raw = prefix + '一'.repeat(MAX_SOURCE_URL_LENGTH - prefix.length);
-			expect(raw).toHaveLength(2048);
-			expect(errorsOf(validateSourceUrl(raw))).toEqual([{ field: 'sourceUrl', code: 'TOO_LONG' }]);
-		});
-
-		it('accepts a raw URL longer than 2,048 that normalizes to a shorter one', () => {
-			const raw = prefix + 'a/../'.repeat(600) + 'b'; // dot segments collapse
-			expect(raw.length).toBeGreaterThan(MAX_SOURCE_URL_LENGTH);
-			expect(validateSourceUrl(raw)).toEqual({ ok: true, value: 'https://example.com/b' });
-		});
-
-		it('bounds the raw input handed to the URL parser', () => {
-			const raw = prefix + 'a'.repeat(MAX_SOURCE_URL_INPUT_LENGTH);
-			expect(errorsOf(validateSourceUrl(raw))).toEqual([{ field: 'sourceUrl', code: 'TOO_LONG' }]);
-		});
-	});
-
-	describe('canonical JSON byte cost of the normalized URL', () => {
-		const bytes = (value: string) => new TextEncoder().encode(JSON.stringify(value)).length;
-
-		it('rejects a literal backslash that survives normalization in a query or fragment', () => {
-			for (const value of [
-				'https://example.com/#\\',
-				'https://example.com/?q=\\x',
-				'https://example.com/#a\\b'
-			]) {
-				expect(new URL(value).href).toContain('\\'); // the parser really keeps it
-				expect(errorsOf(validateSourceUrl(value))).toEqual([
-					{ field: 'sourceUrl', code: 'URL_UNSAFE_CHARACTER' }
-				]);
-			}
-		});
-
-		it('accepts the percent-encoded form and a path backslash (normalized to a slash)', () => {
-			expect(validateSourceUrl('https://example.com/#%5C')).toEqual({
-				ok: true,
-				value: 'https://example.com/#%5C'
-			});
-			expect(validateSourceUrl('https://example.com/a\\b')).toEqual({
-				ok: true,
-				value: 'https://example.com/a/b'
-			});
-		});
-
-		it('every accepted URL costs exactly one JSON byte per character (plus quotes)', () => {
-			const inputs = [
-				'https://example.com/',
-				'HTTP://EXAMPLE.COM:80/%7Efoo',
-				'https://exämple.com/日本語?q="x"&r=\'y\'#"frag"',
-				'https://example.com/a b?c d#e f',
-				'https://example.com/`<>{}|^[]',
-				'https://example.com/?x=%7F',
-				'https://[::1]:8080/path',
-				'https://example.com/😀?😀#😀',
-				'https://example.com/  ? # ',
-				'https://example.com/%00%1f%22%5c'
-			];
-			for (const input of inputs) {
-				const result = validateSourceUrl(input);
-				expect(result.ok, input).toBe(true);
-				const href = result.ok ? (result.value as string) : '';
-				expect(bytes(href), input).toBe(href.length + 2);
-			}
+		expect(validateReassessmentTriggers('<b>dividend cut</b> & <script>')).toEqual({
+			ok: true,
+			value: '<b>dividend cut</b> & <script>'
 		});
 	});
 });
@@ -523,7 +410,7 @@ describe('draft validation', () => {
 			nextReviewPeriodOverride: { fiscalYear: 2027, period: 'H1' },
 			monitoringFocus: '  margins  ',
 			comment: 'a\r\nb',
-			sourceUrl: 'HTTPS://Example.com',
+			reassessmentTriggers: ' Dividend cut\r\nCEO departure ',
 			ignoredField: 'dropped',
 			id: 'client-supplied-id'
 		});
@@ -538,9 +425,23 @@ describe('draft validation', () => {
 				nextReviewPeriodOverride: { fiscalYear: 2027, period: 'H1' },
 				monitoringFocus: 'margins',
 				comment: 'a\nb',
-				sourceUrl: 'https://example.com/'
+				reassessmentTriggers: 'Dividend cut\nCEO departure'
 			}
 		});
+	});
+
+	it('ignores a legacy Source link on append and edit, whatever its value', () => {
+		for (const sourceUrl of ['https://example.com/report', 'ftp://not-validated-any-more', 5]) {
+			const append = validateAppendReviewDraft({ ...validEarnings, sourceUrl });
+			const edit = validateEditCurrentReviewDraft({
+				...validEarnings,
+				reviewFrequency: null,
+				nextReviewPeriodOverride: null,
+				sourceUrl
+			});
+			expect(append.ok && append.value).not.toHaveProperty('sourceUrl');
+			expect(edit.ok && edit.value).not.toHaveProperty('sourceUrl');
+		}
 	});
 
 	it('distinguishes omitted from explicit null for frequency and override on append', () => {
@@ -599,7 +500,7 @@ describe('draft validation', () => {
 			nextReviewPeriodOverride: { fiscalYear: 1800, period: 'Q1' },
 			monitoringFocus: 'a'.repeat(251),
 			comment: 'x\u0000',
-			sourceUrl: 'ftp://example.com'
+			reassessmentTriggers: 'x\ty'
 		});
 		expect(errorsOf(result).map((error) => (error as { field: string }).field)).toEqual([
 			'reviewedAt',
@@ -607,7 +508,7 @@ describe('draft validation', () => {
 			'thesisStatus',
 			'monitoringFocus',
 			'comment',
-			'sourceUrl',
+			'reassessmentTriggers',
 			'reviewFrequency',
 			'nextReviewPeriodOverride.fiscalYear'
 		]);

@@ -132,7 +132,9 @@ function buildReview(
 		}),
 		...(fields.monitoringFocus !== undefined && { monitoringFocus: fields.monitoringFocus }),
 		...(fields.comment !== undefined && { comment: fields.comment }),
-		...(fields.sourceUrl !== undefined && { sourceUrl: fields.sourceUrl }),
+		...(fields.reassessmentTriggers !== undefined && {
+			reassessmentTriggers: fields.reassessmentTriggers
+		}),
 		...(effectivePlannedPeriod !== undefined && {
 			effectivePlannedPeriod: copyFiscalPeriod(effectivePlannedPeriod)
 		})
@@ -237,7 +239,8 @@ export function appendReview(input: AppendReviewInput): ResearchResult<ReviewMut
 /**
  * Corrects the current review in place: `id` and `createdAt` are preserved,
  * the mutable content is replaced by the (full-representation) draft, and the
- * review's plan snapshot is recomputed. Any non-current review is immutable.
+ * review's plan snapshot is recomputed. Omitted reassessment triggers keep the
+ * current review's text; `null` clears it. Any non-current review is immutable.
  * The summary is re-derived from the complete resulting history, so a
  * correction that demotes the current review or moves the earnings anchor is
  * fully reflected.
@@ -261,10 +264,18 @@ export function editCurrentReview(input: EditCurrentReviewInput): ResearchResult
 		return failWith(errors);
 	}
 
+	const { reassessmentTriggers: triggersIntent, ...draftFields } = draft;
+	const reassessmentTriggers =
+		triggersIntent === undefined ? current.reassessmentTriggers : (triggersIntent ?? undefined);
+	const fields: ReviewDraftFields = {
+		...draftFields,
+		...(reassessmentTriggers !== undefined && { reassessmentTriggers })
+	};
+
 	const unsnapshotted = buildReview(
 		current.id,
 		current.createdAt,
-		draft,
+		fields,
 		draft.reviewFrequency ?? undefined,
 		draft.nextReviewPeriodOverride ?? undefined,
 		undefined
@@ -279,7 +290,7 @@ export function editCurrentReview(input: EditCurrentReviewInput): ResearchResult
 	const review = buildReview(
 		current.id,
 		current.createdAt,
-		draft,
+		fields,
 		draft.reviewFrequency ?? undefined,
 		draft.nextReviewPeriodOverride ?? undefined,
 		summary.nextReviewPeriod

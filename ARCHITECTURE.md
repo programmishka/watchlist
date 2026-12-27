@@ -960,7 +960,7 @@ rejected, never reset; code rollback does not undo a migration):
 | --- | --- |
 | `meta` | The schema version, the recovery epoch the object last saw, and the recovery markers while a recovery runs. |
 | `store_state` | One row: the opaque **generation**, the user-wide **mutation revision** and the maintained **symbol count**. |
-| `review` | One row per review, key `(symbol, id)`. Domain fields as columns (original period labels, resolved frequency, plan snapshot), `logical_size`, `last_modified_revision`, the immutable **create** retry identity (generation, key, hash) and the latest accepted **edit** retry identity. |
+| `review` | One row per review, key `(symbol, id)`. Domain fields as columns (original period labels, resolved frequency, plan snapshot, `reassessment_triggers` added by migration 2), `logical_size`, `last_modified_revision`, the immutable **create** retry identity (generation, key, hash) and the latest accepted **edit** retry identity. The retired `source_url` column is kept: legacy values are never read into the domain, never written and never returned, but still count towards the row's logical size, so stored sizes stay equal to their recomputation. |
 | `symbol_summary` | One row per researched symbol, **maintained in the mutation transaction** from the shared pure functions and never repaired separately: review counter, symbol state revision, the derived summary and the IDs of the review that would become current and the anchor that would remain if the current review were set aside (the correction context). |
 
 Indexes: `review_history (symbol, reviewed_at DESC, created_at DESC, id DESC)` (the domain order; all
@@ -1415,8 +1415,8 @@ review period** with its schedule (*Automatic schedule*, *Manual schedule* or *N
 input named; a fiscal period is never presented as a calendar due date), the last review, review type, the
 current review's reporting period, the effective frequency, the **latest reviewed earnings period** (the
 user-facing name of the earnings anchor, kept apart from the current review's own period) and the review count;
-then monitoring focus, comment (line breaks kept) and the source URL (a link only for http(s), with
-`rel="noopener noreferrer nofollow"`, never fetched). Actions are *Add review* and *Edit current review*;
+then monitoring focus, comment and *Event-driven reassessment triggers* (both with line breaks kept, plain text
+only, each shown only when populated). Actions are *Add review* and *Edit current review*;
 historical reviews are not editable. A compact *Current review* / *History (N)* navigation sits below the
 Valuation strip (see *Review history* below). A save is confirmed by a compact
 `role="status"` line (and by the notification region when the drawer was closed meanwhile), not a dismissible
@@ -1425,7 +1425,10 @@ banner.
 **Form and preview.** The form has three sections. *Review details*: date and type, then period and fiscal
 year, then the thesis as three labelled radio options with the status glyphs (none preselected on a first
 review). *Review schedule*: frequency radios, the calculated **next review period** with its schedule, and the
-schedule source. *Research notes*: monitoring focus, comment and source link. The drawer's own width decides
+schedule source. *Research notes*: monitoring focus, comment and, directly below it, the optional multiline
+*Event-driven reassessment triggers*: the company-specific developments that would warrant an unscheduled
+review. They are informational only: no rule reads them, so they never change the thesis, the frequency, the
+schedule or any notification. The drawer's own width decides
 between one and two columns. Fiscal years are a bounded native `<select>` for both the reporting period and the
 manual next-review period: every year the shared domain accepts (1900–2100, `fiscalPeriod.ts`) stays reachable,
 with a window of nearby years first (`researchFiscalYears.ts`). A new review starts with the reporting year
@@ -1444,7 +1447,9 @@ radio wording follows what is stored (`frequencyChoices`, `overrideChoices` in `
 *Not set* / *Keep existing (Quarterly)* omit the field and *No scheduled review* sends `null`; *Use automatic
 schedule* / *Apply standard handling* omit the override, *Keep existing manual period* sends that period
 explicitly, *Reset to automatic schedule* sends `null` and *Set period manually* sends the chosen period; a
-correction always sends both explicitly and echoes the stored values. Reset and keep choices exist only where a
+correction always sends both explicitly and echoes the stored values. A correction also always states the
+reassessment triggers (the text, or `null` when emptied), because an omitted value keeps the stored text: that
+protects the triggers from clients that predate the field. Reset and keep choices exist only where a
 manual period is stored. The thesis-based frequency suggestion is offered, never applied. A correction identical
 to the stored review (compared semantically) is not sent. The date defaults to the local calendar date; the
 browser's future-date check is advisory and the server's O10b rule (UTC today + 1 day) decides. An error is
@@ -1504,8 +1509,8 @@ automatically after a change, so there is no retry loop.
 
 **Entries.** Each review is a read-only record in a list, newest first: the date (the existing date-only
 formatter), the thesis status with its glyph, the review type, the reported period (existing fiscal-period
-formatter), monitoring focus, comment (line breaks kept), source address (a link only for http(s) with
-`rel="noopener noreferrer nofollow"`, never fetched, notes never interpreted as HTML), the review frequency
+formatter), monitoring focus, comment and event-driven reassessment triggers (line breaks kept, notes never
+interpreted as HTML), the review frequency
 (*Not set* when none was stored) and **Plan after this review**. The plan is the stored snapshot
 (`effectivePlannedPeriod`) shown as recorded: it is never recalculated, compared with today's schedule or turned
 into a calendar date, and a missing snapshot reads *Not scheduled* (with *No review frequency was set* when the
@@ -1781,7 +1786,7 @@ it has been read (but before any provider call or write).
 | --- | --- | --- | --- |
 | Transport | JSON request body of `POST /api/watchlists`, `PUT /api/watchlists/active`, `POST …/stocks`, `PUT /api/target-prices/{symbol}`, `POST …/investment-allocation` | ≤ 4,096 bytes (`MAX_JSON_REQUEST_BODY_BYTES`) | After authentication, before parsing |
 | Transport | JSON request body of `POST /api/research/{symbol}/reviews` and `PUT …/reviews/{reviewId}` only | ≤ 8,192 bytes (`MAX_RESEARCH_REQUEST_BODY_BYTES`); the largest legal canonical body measures 6,288 bytes | After authentication, before parsing |
-| Field | Research review fields, retry key, version preconditions, review date | Shared validators (text 250 / 1,000 / 2,048 after normalization, no malformed Unicode or control characters, O16 URL rules); retry key 1–64 of `[A-Za-z0-9_-]`; safe-integer revisions; review date not after UTC today + 1 day (O10b) | Before services are built (the date check in the service, before storage) |
+| Field | Research review fields, retry key, version preconditions, review date | Shared validators (monitoring focus 250, comment and reassessment triggers 1,000 each after normalization, no malformed Unicode or control characters; a legacy `sourceUrl` is ignored); retry key 1–64 of `[A-Za-z0-9_-]`; safe-integer revisions; review date not after UTC today + 1 day (O10b) | Before services are built (the date check in the service, before storage) |
 | Field | Research history query | `limit` 1–25 plain digits, `cursor` 1–256 characters, no repeated or unsupported parameter | Before services are built |
 | Field | Watchlist name | 1–50 UTF-16 code units after trimming | Before repository access |
 | Field | Stock symbol for **addition** and the **Target Price** path | ≤ 20 characters after normalization, canonical grammar | Before repository access |
@@ -2038,8 +2043,8 @@ application, and nothing after a failed step.
 
 - *Manual:* `npm run deploy` (build, storage Worker, application), used for 4.0.0 and kept for
   emergencies and for changes excluded from automation.
-- *Automated* ([ADR-018](docs/decisions/ADR-018-automated-production-delivery.md), implemented,
-  **not yet enabled**): the GitHub Actions workflow *Production Delivery*
+- *Automated* ([ADR-018](docs/decisions/ADR-018-automated-production-delivery.md), enabled
+  2026-12-27; no automated deployment has run yet): the GitHub Actions workflow *Production Delivery*
   (`.github/workflows/delivery.yml`, `scripts/delivery/`). It runs for a push to `main` and does the
   following:
   - waits for the post-merge *CI Gate* of that exact commit;
@@ -2229,7 +2234,7 @@ the first changes if usage grew.
 | `researchSchedule.ts` | Fiscal checkpoint scheduling (`nextAutomaticReviewPeriod`), override comparison, thesis-based frequency suggestion |
 | `researchSummary.ts` | Review order, current-review and earnings-anchor selection, `deriveResearchSummary` |
 | `researchLifecycle.ts` | `appendReview` and `editCurrentReview`: resolved frequency, explicit intent, override and snapshot rules |
-| `researchValidation.ts` | Date, free-text, Source URL, identity and draft validation |
+| `researchValidation.ts` | Date, free-text, identity and draft validation |
 | `researchDatePolicy.ts` | The O10b future-date rule (UTC today + 1 day), with an injected instant |
 | `researchApi.ts` | Client-safe transport types of the Research REST API |
 | `researchPreview.ts` | Non-authoritative previews that run the shared lifecycle over the detail's preview context |
@@ -2295,7 +2300,7 @@ plus Research storage, the API, the drawer-based Research UI and the Research Ov
 | [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (implemented in the storage layer; transported by the REST API; handled by the Research client) |
 | [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted (capacity and budget enforced in the storage layer; 8 KiB request limit implemented) |
 | [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (in production since 4.0.0; recovery demonstrated only on the Cloudflare candidate with a small dataset) |
-| [ADR-018](docs/decisions/ADR-018-automated-production-delivery.md) | Automated production delivery through GitHub Actions after a merge into `main` | Accepted (implemented; not yet enabled) |
+| [ADR-018](docs/decisions/ADR-018-automated-production-delivery.md) | Automated production delivery through GitHub Actions after a merge into `main` | Accepted (implemented and enabled) |
 
 The full index, decision statuses and the Research decision register (O1–O17) are in
 [docs/decisions/README.md](docs/decisions/README.md).

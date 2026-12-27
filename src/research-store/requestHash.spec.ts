@@ -43,7 +43,24 @@ describe('canonical retry intent', () => {
 			append({ draft: { ...draft, nextReviewPeriodOverride: { fiscalYear: 2026, period: 'FY' } } }),
 			append({ draft: { ...draft, comment: 'x' } }),
 			append({ draft: { ...draft, monitoringFocus: 'x' } }),
-			append({ draft: { ...draft, sourceUrl: 'https://example.com/' } })
+			append({ draft: { ...draft, reassessmentTriggers: 'x' } }),
+			append({ draft: { ...draft, comment: 'x', reassessmentTriggers: 'x' } })
+		];
+		expect(new Set(variants).size).toBe(variants.length);
+	});
+
+	it('keeps an edit that omits the reassessment triggers apart from one that clears them', () => {
+		const edit = (reassessment: { reassessmentTriggers?: string | null }) =>
+			canonicalEditIntent({
+				symbol: 'AAPL',
+				reviewId: 'r1',
+				expectedSymbolRevision: 3,
+				draft: { ...editDraft, ...reassessment }
+			});
+		const variants = [
+			edit({}),
+			edit({ reassessmentTriggers: null }),
+			edit({ reassessmentTriggers: 'x' })
 		];
 		expect(new Set(variants).size).toBe(variants.length);
 	});
@@ -94,6 +111,8 @@ describe('canonical retry intent', () => {
 	});
 
 	it('is pinned: an accidental change of the canonical form is a deliberate, reviewed event', () => {
+		// These two forms predate the reassessment triggers and the retirement of Source link; they
+		// must stay identical so that a retry spanning that deployment is still recognized.
 		expect(append({ expectedSymbolRevision: 7 })).toBe(
 			'["research-intent",1,"append","AAPL",[2,7],["2026-01-15","EARNINGS",[2,[2025,"Q4"]],"INTACT",[0],[0],[0],[0],[0]]]'
 		);
@@ -106,6 +125,9 @@ describe('canonical retry intent', () => {
 			})
 		).toBe(
 			'["research-intent",1,"edit","AAPL","r1",2,["2026-01-15","EARNINGS",[2,[2025,"Q4"]],"INTACT",[1],[1],[0],[0],[0]]]'
+		);
+		expect(append({ draft: { ...draft, reassessmentTriggers: 'Guidance cut' } })).toBe(
+			'["research-intent",1,"append","AAPL",[0],["2026-01-15","EARNINGS",[2,[2025,"Q4"]],"INTACT",[0],[0],[0],[0],[0],[2,"Guidance cut"]]]'
 		);
 	});
 });

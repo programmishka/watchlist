@@ -6,8 +6,8 @@ import {
 } from '../shared/fiscalPeriod';
 import {
 	MAX_MONITORING_FOCUS_LENGTH,
+	MAX_REASSESSMENT_TRIGGERS_LENGTH,
 	MAX_REVIEW_COMMENT_LENGTH,
-	MAX_SOURCE_URL_LENGTH,
 	type AppendReviewDraft,
 	type EditCurrentReviewDraft,
 	type ResearchError,
@@ -56,7 +56,7 @@ export interface ReviewFormValues {
 	readonly overridePeriod: FiscalPeriodLabel | '';
 	readonly monitoringFocus: string;
 	readonly comment: string;
-	readonly sourceUrl: string;
+	readonly reassessmentTriggers: string;
 }
 
 /** Form fields an error can attach to. `form` is a message about the whole draft. */
@@ -73,7 +73,7 @@ export type ReviewFormField =
 	| 'overridePeriod'
 	| 'monitoringFocus'
 	| 'comment'
-	| 'sourceUrl'
+	| 'reassessmentTriggers'
 	| 'form';
 
 export type ReviewFormErrors = Partial<Record<ReviewFormField, string>>;
@@ -120,7 +120,7 @@ export function newReviewValues(now: Date, fiscalYear?: number): ReviewFormValue
 		overridePeriod: '',
 		monitoringFocus: '',
 		comment: '',
-		sourceUrl: ''
+		reassessmentTriggers: ''
 	};
 }
 
@@ -143,7 +143,7 @@ export function reviewValuesFromReview(review: ResearchReviewDto): ReviewFormVal
 		overridePeriod: override?.period ?? '',
 		monitoringFocus: review.monitoringFocus ?? '',
 		comment: review.comment ?? '',
-		sourceUrl: review.sourceUrl ?? ''
+		reassessmentTriggers: review.reassessmentTriggers ?? ''
 	};
 }
 
@@ -186,7 +186,7 @@ function rawDraftInput(values: ReviewFormValues): Record<string, unknown> {
 				: periodInput(values.fiscalYear, values.period, false),
 		monitoringFocus: values.monitoringFocus,
 		comment: values.comment,
-		sourceUrl: values.sourceUrl
+		reassessmentTriggers: values.reassessmentTriggers
 	};
 
 	// Explicit intent (TASK-051 §6): omitted / null / value are three different things.
@@ -237,27 +237,15 @@ function formFieldFor(field: string): ReviewFormField {
 	if (field === 'nextReviewPeriodOverride' || field.startsWith('nextReviewPeriodOverride.')) {
 		return 'override';
 	}
-	if (field === 'monitoringFocus' || field === 'comment' || field === 'sourceUrl') {
+	if (field === 'monitoringFocus' || field === 'comment' || field === 'reassessmentTriggers') {
 		return field;
 	}
 	return 'form';
 }
 
-/** Length of the URL as the shared validator normalizes it, when it can be parsed at all. */
-function normalizedUrlLength(raw: string): number | undefined {
-	try {
-		return new URL(raw.trim()).href.length;
-	} catch {
-		return undefined;
-	}
-}
+const MULTILINE_FIELDS: readonly ReviewFormField[] = ['comment', 'reassessmentTriggers'];
 
-function errorMessage(
-	field: ReviewFormField,
-	code: string,
-	values: ReviewFormValues,
-	subField: string
-): string {
+function errorMessage(field: ReviewFormField, code: string, subField: string): string {
 	if (field === 'fiscalYear' || field === 'overrideFiscalYear') {
 		return `Choose a fiscal year between ${MIN_FISCAL_YEAR} and ${MAX_FISCAL_YEAR}.`;
 	}
@@ -289,19 +277,14 @@ function errorMessage(
 				return `Use at most ${MAX_MONITORING_FOCUS_LENGTH} characters.`;
 			case 'comment':
 				return `Use at most ${MAX_REVIEW_COMMENT_LENGTH.toLocaleString('en')} characters.`;
-			case 'sourceUrl': {
-				const length = normalizedUrlLength(values.sourceUrl);
-				return length === undefined
-					? `The link must be at most ${MAX_SOURCE_URL_LENGTH.toLocaleString('en')} characters.`
-					: `The normalized link is ${length.toLocaleString('en')} characters; the maximum is ${MAX_SOURCE_URL_LENGTH.toLocaleString('en')}.`;
-			}
+			case 'reassessmentTriggers':
+				return `Use at most ${MAX_REASSESSMENT_TRIGGERS_LENGTH.toLocaleString('en')} characters.`;
 		}
 	}
-	if (code === 'CONTROL_CHARACTER' && field !== 'comment') {
-		return 'This field must be a single line without tabs or other control characters.';
-	}
 	if (code === 'CONTROL_CHARACTER') {
-		return 'Remove tabs and other control characters. Line breaks are allowed.';
+		return MULTILINE_FIELDS.includes(field)
+			? 'Remove tabs and other control characters. Line breaks are allowed.'
+			: 'This field must be a single line without tabs or other control characters.';
 	}
 	return fieldReasonMessage(code);
 }
@@ -320,12 +303,12 @@ export function mapServerFieldErrors(
 	return result;
 }
 
-function mapErrors(errors: readonly ResearchError[], values: ReviewFormValues): ReviewFormErrors {
+function mapErrors(errors: readonly ResearchError[]): ReviewFormErrors {
 	const result: ReviewFormErrors = {};
 	for (const error of errors) {
 		const field = formFieldFor(error.field);
 		// Keep the first message per field: it is the most fundamental one.
-		result[field] ??= errorMessage(field, error.code, values, error.field);
+		result[field] ??= errorMessage(field, error.code, error.field);
 	}
 	return result;
 }
@@ -341,12 +324,12 @@ export function parseReviewForm(values: ReviewFormValues, mode: ReviewFormMode):
 		const result = validateAppendReviewDraft(raw);
 		return result.ok
 			? { ok: true, mode: 'append', draft: result.value }
-			: { ok: false, errors: mapErrors(result.errors, values) };
+			: { ok: false, errors: mapErrors(result.errors) };
 	}
 	const result = validateEditCurrentReviewDraft(raw);
 	return result.ok
 		? { ok: true, mode: 'edit', draft: result.value }
-		: { ok: false, errors: mapErrors(result.errors, values) };
+		: { ok: false, errors: mapErrors(result.errors) };
 }
 
 /**
@@ -397,7 +380,8 @@ export function isUnchangedCorrection(
 		samePeriod(review.nextReviewPeriodOverride ?? null, draft.nextReviewPeriodOverride) &&
 		review.monitoringFocus === draft.monitoringFocus &&
 		review.comment === draft.comment &&
-		review.sourceUrl === draft.sourceUrl
+		(draft.reassessmentTriggers === undefined ||
+			(review.reassessmentTriggers ?? null) === draft.reassessmentTriggers)
 	);
 }
 

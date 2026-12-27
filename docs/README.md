@@ -10,13 +10,14 @@ Start with the repository [`README.md`](../README.md) for the product overview, 
 | Product overview, features, getting started | [`README.md`](../README.md) | Everyone |
 | **Current implemented architecture** | [`ARCHITECTURE.md`](../ARCHITECTURE.md) | Developers, reviewers |
 | Decisions, rationale, approval states | [`decisions/`](decisions/README.md): ADRs and the Research decision register | Developers, Product Owner |
-| **Accepted future design** (not implemented) | [`architecture/research-target-architecture.md`](architecture/research-target-architecture.md) | Developers of version 4.0.0 |
+| Accepted Research design and rationale (implemented and in production; `ARCHITECTURE.md` takes precedence for current behaviour) | [`architecture/research-target-architecture.md`](architecture/research-target-architecture.md) | Developers working on Research |
 | Planning, execution order, open decisions, release gates | [`ROADMAP.md`](ROADMAP.md) | Product Owner, agents |
 | Local development, scripts, testing, continuous integration (GitHub Actions) | [`development/development-guide.md`](development/development-guide.md) | Developers |
+| Development workflow: task specifications, risk-based execution, escalation, review, completion report | [`development/development-guide.md`](development/development-guide.md#development-and-pull-request-workflow) | Product Owner, agents |
 | Research REST API contract (endpoints, DTOs, errors, versions, retries, previews) | [`development/research-api.md`](development/research-api.md) | Developers, Research UI implementers |
 | How humans and AI agents collaborate | [`development/agent-collaboration.md`](development/agent-collaboration.md) | Everyone |
 | Agent working rules | [`CLAUDE.md`](../CLAUDE.md) | Implementation agent |
-| Production deployment, first 4.0.0 deployment checklist, rollback and smoke test | [`operations/deployment.md`](operations/deployment.md) | Product Owner (operator) |
+| Production deployment: automated delivery, manual procedure, rollback and smoke test | [`operations/deployment.md`](operations/deployment.md) | Product Owner (operator) |
 | Production diagnostics and health signals | [`operations/diagnostics.md`](operations/diagnostics.md) | Operator |
 | Backup and recovery (Valuation KV procedure; Research recovery, currently blocked) | [`operations/recovery.md`](operations/recovery.md) | Product Owner (operator) |
 | Task specifications and implementation history | [`tasks/`](tasks/) | Product Owner, agents, historians |

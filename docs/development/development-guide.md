@@ -295,26 +295,105 @@ dependency change justifies it, or when the Product Owner asks for it. Every pul
 
 ## Development and pull request workflow
 
-1. The Product Owner releases a task (status `Ready`).
-2. The implementation agent implements it and performs targeted local verification.
-3. The implementation agent provides a completion report, listing the checks run locally and those
-   left to CI.
-4. The Product Owner reviews, commits and pushes the changes.
-5. A pull request into `develop` triggers full CI verification.
-6. The Product Owner reviews the CI results and decides whether to merge. All CI jobs (and therefore
-   *CI Gate*) must succeed before a merge is accepted.
-7. The post-merge CI run verifies the resulting state of `develop`.
+The Product Owner defines requirements, makes material product and risk decisions, reviews
+user-facing behaviour where useful and authorizes releases. Routine implementation, verification and
+delivery need no further Product Owner involvement. Roles: [agent collaboration](agent-collaboration.md);
+binding agent rules: [`CLAUDE.md`](../../CLAUDE.md).
 
-The Product Owner alone commits, pushes and merges, unless a task explicitly states otherwise. GitHub
-enforces step 6 through the [branch ruleset](#branch-protection).
-
-8. **Release.** A release PR from `develop` into `main` carries the new version in `package.json` and
+1. **Task.** The Product Owner approves a task marked `Ready`, with its scope and acceptance criteria.
+   That is the only routine authorization the implementation needs. It covers no external operation
+   (remote resources, production, GitHub settings, workflow runs).
+2. **Implementation.** The implementation agent works on the task's branch, makes routine technical
+   decisions itself, runs the relevant automated checks
+   ([verification](#verification-before-completing-a-change)), updates the affected documentation and
+   marks the task `Done` when its criteria and local checks pass.
+3. **Report and integration.** The agent writes the [completion report](#completion-report). The
+   Product Owner reviews the feature where appropriate, commits, pushes and opens a PR into `develop`.
+   CI runs the complete suite; every job (and therefore *CI Gate*) must succeed before the merge,
+   which GitHub enforces through the [branch ruleset](#branch-protection). The post-merge run verifies
+   `develop`.
+4. **Release.** A release PR from `develop` into `main` carries the new version in `package.json` and
    `package-lock.json` (`npm version <x.y.z> --no-git-tag-version`) and reviewed release notes
-   `docs/releases/<version>.md` with their `## Delivery` declaration. Once the automated delivery is
-   enabled, merging that PR is the routine deployment approval. The *Production Delivery* workflow then
-   deploys the merged commit after its post-merge CI succeeds, and reports in its job summary
+   `docs/releases/<version>.md` with their `## Delivery` declaration. Merging it is the routine
+   deployment authorization; no further approval is needed (ADR-018).
+5. **Delivery.** The *Production Delivery* workflow deploys the merged commit after its post-merge CI
+   succeeds, runs the read-only preflight and the document-level smoke tests, publishes the release and
+   reports in its job summary
    ([automated production delivery](../operations/deployment.md#automated-production-delivery-task-065)).
-   Until it is enabled, and for every change it refuses, the Product Owner deploys manually.
+   The smoke tests cannot reach Research, so after each delivery the Product Owner opens Research once
+   and checks Workers Logs for gate failures
+   ([requirement 8](../operations/deployment.md#research-storage-deployment-requirements)); this stays
+   a short check, not a technical checklist. Failures follow the runbook's
+   [failure handling](../operations/deployment.md#failure-handling) and are escalated only when needed.
+   Changes the automation refuses, and emergencies, use the manual procedure. No real automated
+   delivery has run yet: until the first one (planned for 4.1.0), the deploy and publish steps are
+   tested only against mocks.
+
+The Product Owner alone commits, pushes and merges, unless a task explicitly states otherwise.
+
+### Task specifications
+
+- **Ordinary changes:** a short specification with the objective, requirements, relevant constraints,
+  acceptance criteria and, where useful, out-of-scope items. No mandatory long template, exhaustive
+  hypothetical scenarios or copied architecture.
+- **Complex or high-risk changes:** add only the design, compatibility, security, migration or
+  operational details needed to implement and review safely, and reference the authoritative
+  documents instead of copying them.
+- Statuses are `Draft`, `Ready` and `Done` ([`CLAUDE.md`](../../CLAUDE.md#task-status)). `Done` is local
+  technical completion, not CI verification or Product Owner acceptance; record pending evidence
+  explicitly where it matters.
+
+### Risk-based execution
+
+| Change type | Default approach |
+| --- | --- |
+| **Standard:** UI, presentation, isolated business logic, ordinary bug fixes | One `Ready` authorization; focused automated verification; routine PR and delivery. |
+| **Elevated:** persistence or schema, authentication, security, infrastructure, CI/CD | Targeted compatibility and security tests, and an [independent review](#simplicity-and-review) where warranted. Staging or a backup only when the actual risk and the existing release rules justify it. |
+| **Critical:** destructive migration, production restore, PITR, data deletion, credential or access changes | Explicit authorization and the applicable runbook ([deployment](../operations/deployment.md), [recovery](../operations/recovery.md)). Never automatic. |
+
+The delivery pipeline uses the same three classes; its path-based minimums and the backup gate are
+binding for releases ([risk classes](../operations/deployment.md#risk-classes)).
+
+#### Escalation
+
+The agent resolves routine implementation choices without asking. It escalates only:
+
+- material product ambiguity or scope expansion;
+- new dependencies with meaningful trade-offs;
+- security, privacy or data-loss risks;
+- unexpected failures that cannot be resolved safely within the scope;
+- consequential external operations that need authorization.
+
+Questions and approvals are consolidated. The Product Owner is not asked to choose between equivalent
+implementation details or to perform technical tests that can be automated safely. Nothing here
+relaxes recovery freezes, backup requirements, credential boundaries or production restrictions.
+
+### Simplicity and review
+
+- Before adding an abstraction, dependency, script or infrastructure component, check whether existing
+  code or native platform functionality suffices. Prefer straightforward code and reuse; avoid
+  speculative extensibility, custom parsers, generalized orchestration and duplicate sources of truth.
+- Review depth matches risk. Small changes get a focused self-review. Substantial architecture,
+  persistence, authentication, security, CI/CD or complex refactoring changes warrant an independent
+  review when practical (a separate review session or the Product Owner); the Product Owner may
+  request one at any time. No formal review is required for every task.
+- Classify findings as correctness or security defects, concrete simplifications, acceptable
+  trade-offs or deferred improvements. Fix material defects and unjustified complexity; avoid repeated
+  broad review cycles once the agreed scope is satisfied. Never suppress a legitimate finding or weaken
+  tests for simplicity.
+
+### Completion report
+
+Short by default:
+
+- **Outcome:** what changed and why.
+- **Verification:** relevant checks passed, failed or not run; which are left to CI.
+- **Decisions/limitations:** material deviations, risks or blockers only.
+- **Next step:** what the Product Owner actually needs to do, if anything.
+
+For review, add a concise diff summary and the relevant files. Do not repeat the specification, list
+every file or test case, or offer alternative workflows unless a real decision is needed. Expand the
+report only when complexity or risk warrants it.
 
 ## Continuous integration
 
@@ -329,10 +408,8 @@ GitHub environment `production`, and is described with its bootstrap in the
 in `scripts/delivery/`, tested by the unit suite (`scripts/delivery/*.spec.ts`, including a static check
 of both workflows' trust boundaries).
 
-> **Status:** operational. Commissioned and accepted by the Product Owner with TASK-063: the PR run
-> and the post-merge run on `develop` passed. The `main` triggers have not run yet; the first normal
-> release PR into `main` exercises them. Evidence: the
-> [TASK-063 record](../tasks/063-github-continuous-integration.md).
+> **Status:** operational for pull requests and pushes on `develop` and `main`. Commissioning
+> evidence: the [TASK-063 record](../tasks/063-github-continuous-integration.md).
 
 ### Triggers
 
@@ -550,13 +627,7 @@ Product Owner owns it; it is not configured in the repository.
 A direct push to a protected branch is rejected. The Product Owner verified this with a rejected
 push that reported all three rules. Copilot Autofix is disabled.
 
-**Not yet verified:**
-
-- A merge that succeeds under the ruleset. The next regular PR into `develop` verifies it.
-- The `main` triggers and the ruleset on `main`. The next normal release PR into `main` verifies
-  them.
-
-Evidence is in the
+Commissioning evidence is in the
 [TASK-064 record](../tasks/064-automated-quality-and-security-gates-revised.md#1017-phase-b-commissioning-product-owner-confirmation-2026-12-16).
 
 ### Dependabot and CodeQL
@@ -577,8 +648,7 @@ pull requests.
 - Pure, dependency-free rules needed by both sides (input grammar, bounds, Research domain) go in
   `src/lib/shared/` and must never import server modules. The browser may use them for early
   validation and non-authoritative previews; the server validates and calculates independently.
-- In new or updated code comments, refer to ADR identifiers or named architecture sections
-  rather than section numbers, which change.
+- Naming, comments and test names follow the [Clean Code rules](../../CLAUDE.md#clean-code).
 - Keep Svelte components presentational. Workflow state belongs in `WatchlistWorkspace`.
 - Validate mutation input on the server, and return application error codes, never raw provider or
   infrastructure errors.

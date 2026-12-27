@@ -147,6 +147,16 @@ export const MIGRATIONS: readonly Migration[] = [
 				generate()
 			);
 		}
+	},
+	{
+		// Event-driven reassessment triggers, one nullable column (no table rewrite).
+		// Source link was retired from the domain at the same time, but its
+		// `source_url` column stays: dropping it would destroy legacy values, and
+		// those values still count towards each row's stored logical size.
+		version: 2,
+		apply: ({ runner }) => {
+			runner.run('ALTER TABLE review ADD COLUMN reassessment_triggers TEXT');
+		}
 	}
 ];
 

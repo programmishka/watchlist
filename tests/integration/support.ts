@@ -120,7 +120,7 @@ export function editCommand(
 			nextReviewPeriodOverride: current.nextReviewPeriodOverride ?? null,
 			...(current.monitoringFocus && { monitoringFocus: current.monitoringFocus }),
 			...(current.comment && { comment: current.comment }),
-			...(current.sourceUrl && { sourceUrl: current.sourceUrl }),
+			...(current.reassessmentTriggers && { reassessmentTriggers: current.reassessmentTriggers }),
 			...draft
 		},
 		...rest
