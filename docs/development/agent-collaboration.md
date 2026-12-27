@@ -8,9 +8,10 @@ worked, what each party was allowed to do, and how much confidence the resulting
 
 | Role | Who | Responsibilities | Not allowed to |
 | --- | --- | --- | --- |
-| **Product Owner** | Human | Defines the investment problem and requirements, supplies real examples and production observations, makes product and architecture decisions, approves or rejects recommendations, reviews completion reports, controls Git history and every production deployment. | — |
+| **Product Owner** | Human | Defines the investment problem and requirements, supplies real examples and production observations, makes product, architecture and material risk decisions, approves or rejects recommendations, reviews completion reports and user-facing behaviour where useful, controls Git history and authorizes releases by merging reviewed release PRs into `main`. | — |
 | **Architecture agent** | AI (conversational) | Discusses requirements and design with the Product Owner, identifies ambiguities and risks, proposes architecture, writes task specifications under `docs/tasks/`, and reviews completion reports to decide follow-ups. | Approve decisions on the Product Owner's behalf. |
-| **Implementation agent** | AI (Claude Code, working in the repository) | Implements one `Ready` task at a time, writes tests, runs the verification commands, updates documentation as the task requires, and writes a completion report. | Change accepted architecture without approval; start the next task automatically; stage, commit or push; deploy to production. Rules: [`CLAUDE.md`](../../CLAUDE.md). |
+| **Implementation agent** | AI (Claude Code, working in the repository) | Implements one `Ready` task at a time, makes routine technical decisions, writes tests, runs targeted verification, updates the affected documentation, and writes a short completion report. | Change accepted architecture without approval; start the next task automatically; stage, commit or push; deploy to production or operate the delivery workflow. Rules: [`CLAUDE.md`](../../CLAUDE.md). |
+| ***Production Delivery*** | GitHub Actions workflow ([ADR-018](../decisions/ADR-018-automated-production-delivery.md)) | Deploys a merged release commit on `main` after its CI succeeded, runs read-only preflight and document-level smoke tests, publishes the release. | Roll back, restore, change Secrets, or deploy critical changes. |
 
 ## Workflow
 
@@ -31,8 +32,13 @@ flowchart TD
     commit --> ci["GitHub Actions CI: complete suite<br/>(independent execution)"]
     ci -->|failure| follow
     ci -->|all jobs green| merge["Product Owner accepts and merges;<br/>post-merge CI on develop"]
-    merge --> deploy["Production deployment<br/>(Product Owner, manual, when chosen)"]
+    merge --> release["Release PR merged into main<br/>(Product Owner: routine deployment authorization)"]
+    release --> deploy["Production Delivery workflow (automated, ADR-018)<br/>+ short manual Research check (Product Owner)"]
 ```
+
+The binding conventions (task specifications, risk-based execution, escalation, review and the
+completion report) are in the
+[development workflow](development-guide.md#development-and-pull-request-workflow).
 
 1. **Requirements.** The Product Owner describes desired behaviour or brings an observation from
    using the production application. Examples include a lowercase symbol not being normalized
@@ -40,15 +46,14 @@ flowchart TD
    allocation (TASK-046), and missing market caps without a diagnosable cause (TASK-040).
 2. **Design.** The architecture agent and the Product Owner discuss options. Decisions that change
    product behaviour or architecture are made explicitly by the Product Owner.
-3. **Task specification.** Each change becomes a Markdown task with context, required behaviour,
-   architecture constraints, non-goals, test scenarios, acceptance criteria, verification commands
-   and completion-report requirements. Only `Ready` tasks may be implemented.
+3. **Task specification.** Each change becomes a Markdown task whose length is proportionate to the
+   change: objective, requirements, constraints and acceptance criteria, plus design or operational
+   detail only where the risk needs it. Only `Ready` tasks may be implemented.
 4. **Implementation and technical completion.** The implementation agent has considerable autonomy
-   *inside* the task, but reports conflicts with the architecture instead of silently redesigning.
-   It verifies locally with targeted tests plus type check, lint and build. When every acceptance
-   criterion and required local check passes, it marks the task `Done` and writes a completion
-   report. The report lists the changes, the commands run locally with their results, the checks
-   left to CI, and any assumptions, deviations and open decisions.
+   *inside* the task and resolves routine choices itself, but reports conflicts with the architecture
+   instead of silently redesigning. It verifies locally with targeted checks. When every acceptance
+   criterion and required local check passes, it marks the task `Done` and writes a short completion
+   report (outcome, verification, decisions and limitations, next step).
 5. **Independent CI verification.** Since TASK-063, GitHub Actions runs the complete regression
    suite (static analysis, unit, storage integration and browser tests, build) on a clean runner for
    the Product Owner's pull request into `develop`, and again after the merge. This execution is
@@ -64,9 +69,12 @@ flowchart TD
    (TASK-002), Durable Object feasibility locally (TASK-048a) and remotely (TASK-048b). Spike
    results inform decisions; they do not make them.
 8. **Git and production stay under human control.** Agents never stage, commit, push, merge or
-   deploy to production, and never start CI runs. The temporary remote experiments of TASK-048b ran as separate, synthetic Workers on
-   the existing Cloudflare account, each step approved by the Product Owner, and the Workers were
-   deleted afterwards.
+   deploy to production, and never start CI or delivery runs. Routine production deployments are
+   performed by the *Production Delivery* workflow after the Product Owner merges a reviewed release
+   PR into `main`. Agent remote actions happened only with explicit, per-step
+   approval: the temporary synthetic Workers of TASK-048b (deleted afterwards), the TASK-056 Phase B
+   candidate environment, and the 4.0.0 deployment, which the Product Owner delegated under Approval B
+   (TASK-058).
 
 ## Case studies
 
@@ -131,7 +139,9 @@ Three short examples of how the process handled larger questions. Each links to 
 | GitHub Actions CI runs (since TASK-063) | GitHub-hosted runners, started by the Product Owner's pull requests and pushes | **Independently executed**: the complete suite on a clean Linux runner, with public run records and a pass/fail gate. Proves the checks pass in that environment for that commit, not that the tests are sufficient, and a green run does not rule out intermittent failures (CI retries a failed browser test up to twice). Found a cross-platform layout defect that local macOS runs missed (TASK-063). |
 | Spike measurements and remote observations | Implementation agent, with explicit Product Owner approval for remote steps | Reported with evidence labels (Observed / Documented / Unverified). Account dashboard facts are recorded only when the Product Owner supplied them. |
 | Production observations and smoke tests | Product Owner | Direct human observation (for example the TASK-028 Access smoke test). |
-| Review of completion reports | Product Owner and architecture agent | A review of the *reported* outcome and the changed documentation. It is **not** an independent line-by-line code review. No independent code review is recorded in the repository. |
+| Automated delivery preflight and smoke tests | *Production Delivery* workflow | **Independently executed** against production, read-only and at document level, with a public job summary. The authenticated data path and Research reachability are not covered; Research stays a manual check after every delivery. |
+| Review of completion reports | Product Owner and architecture agent | A review of the *reported* outcome and the changed documentation. It is **not** an independent line-by-line code review. |
+| Independent code review | Product Owner or a separate review session, when practical for higher-risk changes | Recorded in the task record only where performed. |
 | Architecture and decision records | All parties | Approval states are recorded only from explicit Product Owner decisions, never inferred from recommendations or successful experiments. |
 
 ## What this model is not
