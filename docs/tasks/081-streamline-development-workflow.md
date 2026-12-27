@@ -1,6 +1,6 @@
 # TASK-081 — Streamline Development Workflow
 
-**Status:** Ready  
+**Status:** Done (local technical completion, 2026-12-27; Product Owner acceptance pending)  
 **Priority:** High  
 **Suggested branch:** `feature/081-streamline-development-workflow`  
 **Prerequisite:** TASK-065 (Done; first automated delivery pending)  
@@ -83,14 +83,14 @@ Avoid repeating the specification, listing every file or test case, or providing
 
 ## 9. Acceptance criteria
 
-- [ ] Existing development guidance is simplified and internally consistent; superseded procedural requirements are identified.
-- [ ] Ready-task authorization, escalation boundaries and risk-based verification are clear.
-- [ ] Ordinary features do not require routine manual technical validation or repeated approvals.
-- [ ] Independent review and anti-overengineering principles are documented without creating a mandatory review bureaucracy.
-- [ ] Existing Git/CI protections, production authorization boundaries, recovery safeguards and accepted residual risks remain intact.
-- [ ] TASK-065 delivery behaviour and its limitations are represented accurately, including the pending first automated deployment and manual Research availability check.
-- [ ] TASK-080 can proceed using the streamlined conventions without a new process setup phase.
-- [ ] Relevant documentation links and applicable lint/diff checks pass; any unavailable checks are reported.
+- [x] Existing development guidance is simplified and internally consistent; superseded procedural requirements are identified.
+- [x] Ready-task authorization, escalation boundaries and risk-based verification are clear.
+- [x] Ordinary features do not require routine manual technical validation or repeated approvals.
+- [x] Independent review and anti-overengineering principles are documented without creating a mandatory review bureaucracy.
+- [x] Existing Git/CI protections, production authorization boundaries, recovery safeguards and accepted residual risks remain intact.
+- [x] TASK-065 delivery behaviour and its limitations are represented accurately, including the pending first automated deployment and manual Research availability check.
+- [x] TASK-080 can proceed using the streamlined conventions without a new process setup phase.
+- [x] Relevant documentation links and applicable lint/diff checks pass; any unavailable checks are reported.
 
 ## 10. Out of scope
 
@@ -99,3 +99,45 @@ Application feature implementation, changes to delivery scripts or CI, new infra
 ## 11. Execution and handover
 
 Implement this as a small documentation-only task. Inspect the existing rules before editing and prefer removing redundancy over adding text. No remote operations or application tests are required solely for documentation changes; run applicable documentation checks. Leave changes for the usual Product Owner review and Git integration. Report concise results and any material conflicts that could not be resolved within scope.
+
+## 12. Implementation record (2026-12-27)
+
+**Changes.**
+
+- `CLAUDE.md` rewritten as a concise rule file (about 2,900 → 1,760 words). It keeps every binding rule
+  and links to the development guide for details instead of repeating them (CI properties, browser
+  tests, generated files, the documentation-home table now in `docs/README.md`). The anchors
+  `#verification-policy`, `#task-status` and `#documentation-maintenance-policy` are unchanged.
+- Development guide, section *Development and pull request workflow* (same anchor), now holds the
+  conventions of §3–§8: default workflow including release and delivery, task specifications,
+  risk-based execution, escalation, simplicity and review, completion report.
+- `agent-collaboration.md`: roles (release authorization by merge, the *Production Delivery*
+  workflow), workflow diagram, evidence table (automated smoke tests, independent review) aligned.
+- `docs/README.md`, ROADMAP (TASK-081 row and diagram node before TASK-080, verification-policy note)
+  aligned. Stale "not yet verified" statements on the `main` CI triggers and ruleset merges corrected
+  in the development guide and the ROADMAP 063/064 rows, from the TASK-058 §22.1 evidence (PR #38 and
+  post-merge `main` CI successful).
+
+**Superseded procedural rules.**
+
+| Previous rule | Now |
+| --- | --- |
+| Long task structure with test scenarios, verification commands and report requirements (`agent-collaboration.md` step 3) | Proportionate specifications (development guide, *Task specifications*) |
+| Report listing every change, command and check (`CLAUDE.md` *Task Completion* step 7, collaboration step 4) | Short report: Outcome, Verification, Decisions/limitations, Next step |
+| "Production deployment (Product Owner, manual, when chosen)" (collaboration diagram) | Already superseded by ADR-018; documentation corrected, no rule changed |
+| `check`, `lint`, `build` before every completion | Required for code changes; documentation-only changes check links and `git diff --check` (and `lint` for formatted files). CI still runs everything on every PR |
+| TASK-062 exemption from the execution limits | Removed as obsolete (TASK-062 `Done`) |
+| "No independent code review is recorded" | Risk-based independent review where practical, recorded only where performed |
+
+**Unchanged safeguards.** Git rules, CI workflow properties and branch protection, the production and
+remote-resource restrictions, the recovery freeze, the backup gate, credential boundaries, Access
+Secret handling, the completion-state distinction and every accepted residual risk. The manual
+Research availability check after each delivery stays as the runbook describes it.
+
+**Verification (local).** Link and anchor check of every relative link in the changed files and in
+the files linking to `CLAUDE.md` anchors (throwaway script outside the repository, removed; 0 broken;
+a negative control detected a missing anchor); `git diff --check` reports only the intentional
+Markdown hard line break on this record's status line (the header convention of the specification);
+`npm run lint` passed. No
+application tests, `check` or `build` (documentation only, §11). Mermaid diagrams not rendered
+locally. GitHub CI: pending the Product Owner's PR.
