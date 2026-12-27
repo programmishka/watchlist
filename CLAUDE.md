@@ -10,22 +10,26 @@ Authoritative documentation (map: `docs/README.md`):
 
 * `ARCHITECTURE.md`: the current implemented architecture
 * `docs/decisions/`: ADRs and the decision register
-* `docs/architecture/research-target-architecture.md`: accepted, not yet implemented Research design
+* `docs/architecture/research-target-architecture.md`: the accepted Research design and its
+  rationale. Research is implemented and in production; `ARCHITECTURE.md` describes the current
+  behaviour and takes precedence
 * `docs/ROADMAP.md`: execution order, carry-forward requirements, open decisions, release gates
 * `docs/development/development-guide.md`: scripts, testing, CI, and the
   [development workflow](docs/development/development-guide.md#development-and-pull-request-workflow)
   (task specifications, risk-based execution, escalation, review, completion report)
 * `docs/tasks/`: task specifications and records
 
-Historical and evidence documents (Research design revisions, spike reports, audits,
+Historical and evidence documents (task records, Research design revisions, spike reports, audits,
 `docs/architecture/history/`) explain how decisions were reached; they are not current rules.
+Consult them only when they are relevant to the current task.
 
 ## Working on a Task
 
 1. Implement only tasks with status `Ready`. A `Ready` task authorizes implementation within its
    scope, not external operations (see *Production and Remote Resources*).
-2. Read `ARCHITECTURE.md`, the complete task, the relevant ADRs, decision-register entries and
-   target-design sections, and the task's carry-forward requirements in `docs/ROADMAP.md`.
+2. Read the complete task, then the documentation relevant to it: the affected `ARCHITECTURE.md`
+   sections, ADRs, decision-register entries and the task's carry-forward requirements in
+   `docs/ROADMAP.md`. Do not routinely load unrelated architecture or historical records.
 3. Inspect the existing code and reuse its patterns.
 4. Make routine technical decisions yourself. Escalate only what the
    [development workflow](docs/development/development-guide.md#escalation) lists (material product
@@ -67,9 +71,26 @@ Historical and evidence documents (Research design revisions, spike reports, aud
   No speculative extensibility. New production dependencies need a clear task-level benefit.
 * Validate mutation input on the server; return application-level errors, never raw infrastructure or
   provider errors.
-* In new or updated code comments, cite stable ADR identifiers or named `ARCHITECTURE.md` sections,
-  not section numbers. Existing stale comments are deferred to TASK-057; do not edit source only to
-  fix them.
+
+## Clean Code
+
+These rules apply to source code, tests, scripts, configuration and CI/CD workflows.
+
+* Prefer self-documenting code: descriptive names for methods, classes, variables and parameters,
+  clear responsibilities, straightforward control flow and the domain's terminology.
+* Prefer readability over cleverness or unnecessary compactness.
+* Comments explain non-obvious intent, constraints or reasoning; they do not restate the code.
+  Keep meaningful comments on security requirements, recovery safeguards, external platform
+  behaviour, provider workarounds and non-obvious algorithms.
+* No TASK identifiers, task section references, implementation chronology or completion notes in
+  code or tests.
+* Avoid routine ADR and documentation references in comments. Use one only to explain a significant
+  architectural constraint or safety invariant, citing an ADR identifier or a named section, never a
+  section number.
+* No commented-out implementations.
+* Test names describe behaviour and expected outcomes, not the task that introduced them.
+* Remove unnecessary comments and historical references opportunistically when legitimately changing
+  the affected code; no repository-wide cleanup (a broader one may be considered in TASK-057).
 
 ## Verification Policy
 
@@ -92,8 +113,11 @@ Locally, verify proportionately to the change
 * Run complete suites locally only when scope, risk or a dependency change justifies it, or when the
   Product Owner asks. Do not repeat successful runs to demonstrate stability. Explicit task
   requirements take precedence.
-* Never remove, weaken or reduce test coverage. Never present unavailable or untested evidence as a
-  pass, and never claim a CI result you did not see or the Product Owner did not supply.
+* Preserve meaningful behavioural regression coverage. Obsolete, redundant or
+  implementation-specific tests may be removed or replaced when justified (say why in the report),
+  never in a way that weakens a relevant guarantee.
+* Never present unavailable or untested evidence as a pass, and never claim a CI result you did not
+  see or the Product Owner did not supply.
 
 **Failure handling:** investigate with logs, traces and targeted reproduction; classify a failure as a
 regression, intermittent or environmental only with stated evidence. Do not add timeouts or retries or
@@ -177,7 +201,8 @@ Task files use `Draft` (not ready), `Ready` (approved for implementation) and `D
 ## Task Completion
 
 1. Verify every acceptance criterion and run the checks of the Verification Policy.
-2. Review the change against `ARCHITECTURE.md` and the accepted ADRs, at a depth matching its risk
+2. Review the change against the relevant architecture, ADRs and Clean Code rules, at a depth
+   matching its risk
    ([review](docs/development/development-guide.md#simplicity-and-review)); check that no secret was
    introduced.
 3. Update only the documentation the change makes inaccurate (policy below) and keep the task record
@@ -189,23 +214,40 @@ Task files use `Draft` (not ready), `Ready` (approved for implementation) and `D
 
 ## Documentation Maintenance Policy
 
-Each kind of information has one authoritative home, listed in `docs/README.md`.
+Each kind of information has one authoritative home, listed in `docs/README.md`. Use the existing
+documents; do not introduce an agent-memory system, documentation framework or parallel hierarchy.
 
-1. `ARCHITECTURE.md` describes the **current implemented** architecture by system responsibility. It
-   is not a task log: update affected sections in place, never append task headings or supersession
-   notes. A task that does not change the architecture does not change it.
+**Living documentation.** Current documentation (`README.md`, `ARCHITECTURE.md`, the development
+guides, the operational runbooks and `CLAUDE.md`) describes the current implemented system and the
+procedures that apply now:
+
+* Update existing sections in place when behaviour or architecture changes. Describe
+  responsibilities, behaviour, constraints and rationale independently of the task that introduced
+  them.
+* No implementation chronology, historical task references, supersession narratives or repeated
+  completion evidence. Link to the authoritative current document instead of repeating it; keep ADR
+  references where the architectural rationale is genuinely useful.
+* Remove historical references opportunistically when legitimately changing a section; no wholesale
+  rewrite of existing documents.
+
+**Records** (`docs/ROADMAP.md`, ADRs, task records, audits, spike reports, release notes) keep task
+history, implementation evidence, historical decisions and investigation results, with the historical
+references their purpose needs.
+
+1. `ARCHITECTURE.md` is organized by system responsibility, not a task log. A task that does not
+   change the architecture does not change it.
 2. Significant decisions belong in ADRs. When a decision changes, update the ADR's status and add a
    superseding ADR rather than rewriting history.
 3. Task scope, implementation details, test counts and completion evidence belong in the task record
    or the relevant audit or spike report.
 4. Accepted future design stays separate from the implemented architecture until realized; then move
-   the realized parts into `ARCHITECTURE.md` and mark the target design.
+   the realized parts into `ARCHITECTURE.md` and mark the design document accordingly.
 5. Update `docs/ROADMAP.md` and the decision register when a task's status, dependencies or a
    decision's state changes.
 6. Operational instructions live in their runbook and distinguish proven from proposed procedures.
 7. Update documentation only where a change makes statements inaccurate or adds information needed
-   for maintenance or use. Verify it against code and configuration, link instead of copying rules,
-   and check that changed links and section references resolve.
+   for maintenance or use. Verify it against code and configuration and check that changed links and
+   section references resolve.
 8. Never infer Product Owner approval from a recommendation, a completed task or a successful
    experiment; leave undecided items Open or Proposed.
 9. Historical and evidence documents may be marked historical or superseded; their findings are never

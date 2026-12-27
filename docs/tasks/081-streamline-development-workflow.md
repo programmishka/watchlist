@@ -141,3 +141,25 @@ Markdown hard line break on this record's status line (the header convention of 
 `npm run lint` passed. No
 application tests, `check` or `build` (documentation only, §11). Mermaid diagrams not rendered
 locally. GitHub CI: pending the Product Owner's PR.
+
+## 13. Final refinement: clean code and living documentation (2026-12-27)
+
+Requested by the Product Owner within this task.
+
+- `CLAUDE.md`: new *Clean Code* section (self-documenting code, purposeful comments, no task
+  references, chronology or commented-out code, behaviour-named tests; also for scripts,
+  configuration and workflows), replacing the comment-reference rule and its blanket TASK-057
+  deferral; the cleanup is opportunistic. The *Documentation Maintenance Policy* gained the
+  living-documentation rules and the split between current documents and records. Agents read only
+  task-relevant documentation. "Never remove test coverage" became "preserve meaningful behavioural
+  coverage; obsolete, redundant or implementation-specific tests may be removed or replaced when
+  justified".
+- Research target design: status header and the two documentation maps now state that Research is
+  implemented and in production, with `ARCHITECTURE.md` taking precedence.
+- The task-history wording added earlier by this task to the development guide and
+  `agent-collaboration.md` was rewritten as current descriptions; the development guide's
+  *Conventions* links to the Clean Code rules. No source code and no other documentation was
+  changed.
+
+Verification: link and anchor check of the changed files (0 broken; negative control detected),
+`git diff --check` clean, `npm run lint` passed.

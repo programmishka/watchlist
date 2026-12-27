@@ -325,8 +325,9 @@ binding agent rules: [`CLAUDE.md`](../../CLAUDE.md).
    ([requirement 8](../operations/deployment.md#research-storage-deployment-requirements)); this stays
    a short check, not a technical checklist. Failures follow the runbook's
    [failure handling](../operations/deployment.md#failure-handling) and are escalated only when needed.
-   Changes the automation refuses, and emergencies, use the manual procedure. The pipeline is enabled
-   (2026-12-27); the first real automated delivery is pending (TASK-080 / 4.1.0).
+   Changes the automation refuses, and emergencies, use the manual procedure. No real automated
+   delivery has run yet: until the first one (planned for 4.1.0), the deploy and publish steps are
+   tested only against mocks.
 
 The Product Owner alone commits, pushes and merges, unless a task explicitly states otherwise.
 
@@ -407,11 +408,8 @@ GitHub environment `production`, and is described with its bootstrap in the
 in `scripts/delivery/`, tested by the unit suite (`scripts/delivery/*.spec.ts`, including a static check
 of both workflows' trust boundaries).
 
-> **Status:** operational. Commissioned and accepted by the Product Owner with TASK-063: the PR run
-> and the post-merge run on `develop` passed. The `main` triggers ran first with the 4.0.0 release
-> (PR #38 and the post-merge run on `main`, both successful). Evidence: the
-> [TASK-063 record](../tasks/063-github-continuous-integration.md) and
-> [TASK-058 §22.1](../tasks/058-production-deployment.md#221-release-commit-tag-and-ci-step-1).
+> **Status:** operational for pull requests and pushes on `develop` and `main`. Commissioning
+> evidence: the [TASK-063 record](../tasks/063-github-continuous-integration.md).
 
 ### Triggers
 
@@ -629,8 +627,6 @@ Product Owner owns it; it is not configured in the repository.
 A direct push to a protected branch is rejected. The Product Owner verified this with a rejected
 push that reported all three rules. Copilot Autofix is disabled.
 
-Merges under the ruleset have since succeeded into `develop` and, with the 4.0.0 release PR #38, into
-`main` ([TASK-058 §22.1](../tasks/058-production-deployment.md#221-release-commit-tag-and-ci-step-1)).
 Commissioning evidence is in the
 [TASK-064 record](../tasks/064-automated-quality-and-security-gates-revised.md#1017-phase-b-commissioning-product-owner-confirmation-2026-12-16).
 
@@ -652,8 +648,7 @@ pull requests.
 - Pure, dependency-free rules needed by both sides (input grammar, bounds, Research domain) go in
   `src/lib/shared/` and must never import server modules. The browser may use them for early
   validation and non-authoritative previews; the server validates and calculates independently.
-- In new or updated code comments, refer to ADR identifiers or named architecture sections
-  rather than section numbers, which change.
+- Naming, comments and test names follow the [Clean Code rules](../../CLAUDE.md#clean-code).
 - Keep Svelte components presentational. Workflow state belongs in `WatchlistWorkspace`.
 - Validate mutation input on the server, and return application error codes, never raw provider or
   infrastructure errors.

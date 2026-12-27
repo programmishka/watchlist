@@ -142,7 +142,7 @@ and [Continuous integration](docs/development/development-guide.md#continuous-in
 | [ARCHITECTURE.md](ARCHITECTURE.md)                                          | The implemented architecture, its rationale and its limitations |
 | [docs/decisions/](docs/decisions/README.md)                                 | Architecture Decision Records and decision register             |
 | [docs/ROADMAP.md](docs/ROADMAP.md)                                          | Completed foundations, planned work, open decisions             |
-| [Research target design](docs/architecture/research-target-architecture.md) | Accepted design for Stock Research (partly implemented)         |
+| [Research target design](docs/architecture/research-target-architecture.md) | Accepted Stock Research design and rationale (implemented)      |
 | [docs/development/](docs/development/development-guide.md)                  | Development guide                                               |
 | [docs/operations/](docs/operations/deployment.md)                           | Deployment, smoke test and diagnostics                          |
 | [docs/README.md](docs/README.md)                                            | Full documentation map, including historical evidence           |
