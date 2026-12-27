@@ -1,9 +1,8 @@
 import { isFiscalPeriodLabel, isFiscalYear, type FiscalPeriod } from './fiscalPeriod';
 import {
 	MAX_MONITORING_FOCUS_LENGTH,
+	MAX_REASSESSMENT_TRIGGERS_LENGTH,
 	MAX_REVIEW_COMMENT_LENGTH,
-	MAX_SOURCE_URL_INPUT_LENGTH,
-	MAX_SOURCE_URL_LENGTH,
 	REVIEW_FREQUENCIES,
 	REVIEW_TYPES,
 	THESIS_STATUSES,
@@ -38,17 +37,18 @@ import { parseStockSymbol } from './stockSymbol';
  *
  * ## Free-text rules (exact behavior)
  *
- * For every free-text field the order is: type check → bounded-length guard
- * (URL only) → **scan the raw value** for malformed Unicode and control
- * characters → (comment only: line-ending normalization happens *before* the
- * scan) → trim → measure → store. Scanning precedes trimming because
+ * For every free-text field the order is: type check → **scan the raw value**
+ * for malformed Unicode and control characters → (multiline fields only:
+ * line-ending normalization happens *before* the scan) → trim → measure →
+ * store. Scanning precedes trimming because
  * `String.prototype.trim` removes `\t \n \v \f \r`, which would otherwise
  * hide prohibited characters at the edges.
  *
  * - Rejected: lone surrogates (malformed Unicode) and C0 (U+0000–U+001F),
  *   DEL (U+007F) and C1 (U+0080–U+009F) controls — including TAB.
- * - Only the comment may contain LF; its CRLF and lone CR are normalized to
- *   LF first. Monitoring Focus and Source URL accept no control characters.
+ * - Only the multiline fields (comment, reassessment triggers) may contain LF;
+ *   their CRLF and lone CR are normalized to LF first. Monitoring Focus
+ *   accepts no control characters.
  * - Lengths are UTF-16 code units (`string.length`), measured after
  *   normalization and trimming; an astral character counts as two.
  * - No Unicode (NFC/NFKC) normalization is applied and no HTML is
@@ -257,68 +257,12 @@ export function validateReviewComment(
 	return validateOptionalText(value, field, MAX_REVIEW_COMMENT_LENGTH, true);
 }
 
-/**
- * Source URL: absolute `http`/`https`, no credentials, never fetched. The
- * value is normalized with `URL.href` and the 2,048 limit applies to the
- * **normalized** string. Returns the normalized href, never the raw input.
- *
- * Normalized hrefs are always ASCII (IDN hosts become punycode; other
- * characters are percent-encoded), but ASCII alone does not imply one JSON
- * byte per character: a literal `\` survives in a query or fragment and
- * costs two bytes in canonical JSON. A maximal 2,048-character backslash
- * fragment would push a worst-case create body past the 8 KiB transport cap
- * (measured: 8,197 bytes). To keep every accepted payload within the cap, a
- * normalized URL containing `\` (or `"`) is rejected with
- * `URL_UNSAFE_CHARACTER`. This is a policy decision flagged for Product
- * Owner confirmation; real URLs essentially never contain a literal
- * backslash (the encoded form `%5C` is unaffected).
- */
-export function validateSourceUrl(
+/** Same rules as the comment: LF allowed (CR/CRLF → LF), ≤ 1,000 UTF-16 code units. */
+export function validateReassessmentTriggers(
 	value: unknown,
-	field = 'sourceUrl'
+	field = 'reassessmentTriggers'
 ): ResearchResult<string | undefined> {
-	if (value === undefined || value === null) {
-		return ok(undefined);
-	}
-	if (typeof value !== 'string') {
-		return fail(field, 'INVALID_TYPE');
-	}
-	if (value.length > MAX_SOURCE_URL_INPUT_LENGTH) {
-		return fail(field, 'TOO_LONG');
-	}
-
-	const prohibited = findProhibitedCharacter(value, false);
-	if (prohibited !== undefined) {
-		return fail(field, prohibited);
-	}
-
-	const trimmed = value.trim();
-	if (trimmed.length === 0) {
-		return ok(undefined);
-	}
-
-	let url: URL;
-	try {
-		url = new URL(trimmed);
-	} catch {
-		return fail(field, 'INVALID_URL');
-	}
-
-	if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-		return fail(field, 'URL_SCHEME_NOT_ALLOWED');
-	}
-	if (url.username !== '' || url.password !== '') {
-		return fail(field, 'URL_CREDENTIALS_NOT_ALLOWED');
-	}
-
-	const normalized = url.href;
-	if (normalized.length > MAX_SOURCE_URL_LENGTH) {
-		return fail(field, 'TOO_LONG');
-	}
-	if (normalized.includes('\\') || normalized.includes('"')) {
-		return fail(field, 'URL_UNSAFE_CHARACTER');
-	}
-	return ok(normalized);
+	return validateOptionalText(value, field, MAX_REASSESSMENT_TRIGGERS_LENGTH, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -409,7 +353,10 @@ function validateDraftFields(input: Record<string, unknown>): DraftFieldOutcome 
 
 	const monitoringFocus = collect(validateMonitoringFocus(input.monitoringFocus), errors);
 	const comment = collect(validateReviewComment(input.comment), errors);
-	const sourceUrl = collect(validateSourceUrl(input.sourceUrl), errors);
+	const reassessmentTriggers = collect(
+		validateReassessmentTriggers(input.reassessmentTriggers),
+		errors
+	);
 
 	if (
 		errors.length > 0 ||
@@ -429,7 +376,7 @@ function validateDraftFields(input: Record<string, unknown>): DraftFieldOutcome 
 			...(reportingPeriod !== undefined && { reportingPeriod }),
 			...(monitoringFocus !== undefined && { monitoringFocus }),
 			...(comment !== undefined && { comment }),
-			...(sourceUrl !== undefined && { sourceUrl })
+			...(reassessmentTriggers !== undefined && { reassessmentTriggers })
 		}
 	};
 }
@@ -486,7 +433,9 @@ export function validateAppendReviewDraft(input: unknown): ResearchResult<Append
  * Validates and normalizes an edit-current command. Unlike append, both
  * three-state fields **must** be stated explicitly (`null` or a value);
  * omission is `REQUIRED`, so a client can never wipe a deliberate choice by
- * forgetting a field.
+ * forgetting a field. `reassessmentTriggers` stays optional for clients that
+ * predate it: omitted keeps the stored text, while a present `null` or blank
+ * value becomes `null`, the explicit clear.
  */
 export function validateEditCurrentReviewDraft(
 	input: unknown
@@ -514,5 +463,12 @@ export function validateEditCurrentReviewDraft(
 	) {
 		return { ok: false, errors };
 	}
-	return ok({ ...fields, reviewFrequency, nextReviewPeriodOverride });
+	const clearsReassessmentTriggers =
+		input.reassessmentTriggers !== undefined && fields.reassessmentTriggers === undefined;
+	return ok({
+		...fields,
+		reviewFrequency,
+		nextReviewPeriodOverride,
+		...(clearsReassessmentTriggers && { reassessmentTriggers: null })
+	});
 }

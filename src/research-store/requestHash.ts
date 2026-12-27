@@ -31,6 +31,17 @@ const tag = (value: unknown): Tagged => {
 const period = (value: FiscalPeriod | null | undefined): Tagged =>
 	tag(value === undefined || value === null ? value : [value.fiscalYear, value.period]);
 
+/**
+ * The slot of the retired Source link, permanently "omitted". Keeping it, and
+ * appending the reassessment triggers only when present, leaves the hash of
+ * every intent without either field unchanged, so a retry that spans the
+ * deployment which retired the one and introduced the other is still
+ * recognized. The triggers are the last element of a fixed-length prefix, so
+ * their presence cannot collide with any other encoding; an edit's explicit
+ * clear (`null`) is tagged `[1]`, distinct from an omission that keeps them.
+ */
+const RETIRED_SOURCE_LINK: Tagged = [0];
+
 function content(fields: ResearchReviewCore | AppendReviewDraft | EditCurrentReviewDraft) {
 	return [
 		fields.reviewedAt,
@@ -41,7 +52,8 @@ function content(fields: ResearchReviewCore | AppendReviewDraft | EditCurrentRev
 		period(fields.nextReviewPeriodOverride),
 		tag(fields.monitoringFocus),
 		tag(fields.comment),
-		tag(fields.sourceUrl)
+		RETIRED_SOURCE_LINK,
+		...(fields.reassessmentTriggers === undefined ? [] : [tag(fields.reassessmentTriggers)])
 	];
 }
 

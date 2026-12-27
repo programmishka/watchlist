@@ -6,7 +6,7 @@ import {
 	loadSummaryRow,
 	recordFromRow,
 	summaryFromRow,
-	type ReviewRow,
+	type StoredReviewRow,
 	type SummaryRow
 } from './reviewRows';
 import { SqlRunner, type StoreStorage } from './sqlRunner';
@@ -45,7 +45,10 @@ export function checkIntegrity(storage: StoreStorage): string[] {
 			problems.push('review_without_summary');
 		}
 		for (const row of summaries) {
-			const reviewRows = runner.all<ReviewRow>('SELECT * FROM review WHERE symbol = ?', row.symbol);
+			const reviewRows = runner.all<StoredReviewRow>(
+				'SELECT * FROM review WHERE symbol = ?',
+				row.symbol
+			);
 			const reviews = reviewRows.map(recordFromRow);
 			if (reviewRows.length !== row.review_count) {
 				problems.push(`review_counter_mismatch:${row.symbol}`);
@@ -73,7 +76,10 @@ export function checkIntegrity(storage: StoreStorage): string[] {
 				}
 			}
 			for (const reviewRow of reviewRows) {
-				if (reviewRow.logical_size !== reviewLogicalSize(recordFromRow(reviewRow))) {
+				if (
+					reviewRow.logical_size !==
+					reviewLogicalSize(recordFromRow(reviewRow), reviewRow.source_url)
+				) {
 					problems.push(`logical_size_mismatch:${row.symbol}`);
 				}
 				if (reviewRow.last_modified_revision > row.state_revision) {

@@ -67,7 +67,9 @@ export function toReviewDto({ review, lastModifiedRevision }: VersionedReview): 
 		}),
 		...(review.monitoringFocus !== undefined && { monitoringFocus: review.monitoringFocus }),
 		...(review.comment !== undefined && { comment: review.comment }),
-		...(review.sourceUrl !== undefined && { sourceUrl: review.sourceUrl }),
+		...(review.reassessmentTriggers !== undefined && {
+			reassessmentTriggers: review.reassessmentTriggers
+		}),
 		...(review.effectivePlannedPeriod !== undefined && {
 			effectivePlannedPeriod: copyFiscalPeriod(review.effectivePlannedPeriod)
 		}),

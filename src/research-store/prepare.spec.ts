@@ -127,16 +127,31 @@ describe('prepareAppend', () => {
 		expect(hashes.size).toBe(6);
 	});
 
-	it('normalizes through the shared validators (CRLF, URL) before hashing', async () => {
+	it('normalizes through the shared validators (CRLF, trimming) before hashing', async () => {
 		const crlf = await prepareAppend(
-			append({ draft: { ...append().draft, comment: 'a\r\nb', sourceUrl: 'HTTPS://Example.com' } })
+			append({
+				draft: { ...append().draft, comment: 'a\r\nb', reassessmentTriggers: ' c\r\nd ' }
+			})
 		);
 		const lf = await prepareAppend(
-			append({ draft: { ...append().draft, comment: 'a\nb', sourceUrl: 'https://example.com/' } })
+			append({ draft: { ...append().draft, comment: 'a\nb', reassessmentTriggers: 'c\nd' } })
 		);
 		if (!crlf.ok || !lf.ok) throw new Error('expected valid');
 		expect(crlf.value.draft.comment).toBe('a\nb');
+		expect(crlf.value.draft.reassessmentTriggers).toBe('c\nd');
 		expect(crlf.value.requestHash).toBe(lf.value.requestHash);
+	});
+
+	it('ignores a legacy Source link from an older caller: same draft, same hash', async () => {
+		const command = append();
+		const legacy = await prepareAppend({
+			...command,
+			draft: { ...command.draft, sourceUrl: 'https://example.com/report' }
+		});
+		const current = await prepareAppend(command);
+		if (!legacy.ok || !current.ok) throw new Error('expected valid');
+		expect(legacy.value.draft).not.toHaveProperty('sourceUrl');
+		expect(legacy.value.requestHash).toBe(current.value.requestHash);
 	});
 
 	it('collects every structural and domain error and rejects malformed commands', async () => {

@@ -94,6 +94,37 @@ describe('parseAppendReviewRequest', () => {
 		);
 	});
 
+	it('accepts and drops a Source link sent by a page loaded before its retirement', () => {
+		for (const sourceUrl of ['https://example.test/report', 'ftp://example.test/x', 42]) {
+			const append = parseAppendReviewRequest('AAPL', validAppend({ sourceUrl }));
+			const edit = parseEditReviewRequest('AAPL', 'r1', validEdit({ sourceUrl }));
+			expect(append.draft).not.toHaveProperty('sourceUrl');
+			expect(edit.draft).not.toHaveProperty('sourceUrl');
+		}
+	});
+
+	it('maps the reassessment triggers, normalized like the comment', () => {
+		const parsed = parseAppendReviewRequest(
+			'AAPL',
+			validAppend({ reassessmentTriggers: '  Dividend cut\r\nCEO departure  ' })
+		);
+		expect(parsed.draft.reassessmentTriggers).toBe('Dividend cut\nCEO departure');
+	});
+
+	it('distinguishes an omitted reassessment-triggers field from an explicit clear on an edit', () => {
+		const omitted = parseEditReviewRequest('AAPL', 'r1', validEdit()).draft;
+		expect(omitted).not.toHaveProperty('reassessmentTriggers');
+		for (const clear of [null, '', ' \n ']) {
+			expect(
+				parseEditReviewRequest('AAPL', 'r1', validEdit({ reassessmentTriggers: clear })).draft
+					.reassessmentTriggers
+			).toBeNull();
+		}
+		expect(
+			parseAppendReviewRequest('AAPL', validAppend({ reassessmentTriggers: null })).draft
+		).not.toHaveProperty('reassessmentTriggers');
+	});
+
 	it.each([
 		['null', null],
 		['an array', []],
@@ -114,7 +145,7 @@ describe('parseAppendReviewRequest', () => {
 				reviewType: 'NOPE',
 				thesisStatus: 5,
 				comment: 'x'.repeat(1001),
-				sourceUrl: 'ftp://example.test/secret'
+				reassessmentTriggers: 'secret\u0000'
 			})
 		);
 		expect(fields).toEqual(
@@ -126,7 +157,7 @@ describe('parseAppendReviewRequest', () => {
 				{ field: 'reviewType', reason: 'INVALID_ENUM' },
 				{ field: 'thesisStatus', reason: 'INVALID_ENUM' },
 				{ field: 'comment', reason: 'TOO_LONG' },
-				{ field: 'sourceUrl', reason: 'URL_SCHEME_NOT_ALLOWED' }
+				{ field: 'reassessmentTriggers', reason: 'CONTROL_CHARACTER' }
 			])
 		);
 		expect(JSON.stringify(fields)).not.toMatch(/secret|bad key/);
@@ -211,7 +242,7 @@ describe('parseAppendReviewRequest', () => {
 		expect(parsed.expectedSymbolRevision).toBe(Number.MAX_SAFE_INTEGER);
 	});
 
-	it('rejects invalid fiscal years, malformed Unicode, control characters and unsafe URLs through the shared validators', () => {
+	it('rejects invalid fiscal years, malformed Unicode and control characters through the shared validators', () => {
 		const fields = fieldsOf(() =>
 			parseAppendReviewRequest(
 				'AAPL',
@@ -219,7 +250,7 @@ describe('parseAppendReviewRequest', () => {
 					reportingPeriod: { fiscalYear: 1899.5, period: 'Q9' },
 					monitoringFocus: 'bad\ud800',
 					comment: 'tab\there',
-					sourceUrl: 'https://example.test/#a\\b'
+					reassessmentTriggers: 'x'.repeat(1001)
 				})
 			)
 		);
@@ -229,7 +260,7 @@ describe('parseAppendReviewRequest', () => {
 				{ field: 'reportingPeriod.period', reason: 'INVALID_FISCAL_PERIOD' },
 				{ field: 'monitoringFocus', reason: 'MALFORMED_UNICODE' },
 				{ field: 'comment', reason: 'CONTROL_CHARACTER' },
-				{ field: 'sourceUrl', reason: 'URL_UNSAFE_CHARACTER' }
+				{ field: 'reassessmentTriggers', reason: 'TOO_LONG' }
 			])
 		);
 	});
@@ -350,7 +381,6 @@ describe('parseHistoryQuery', () => {
 // ---------------------------------------------------------------------------
 
 /** The longest normalized URL: ASCII, no `\` or `"`, exactly 2,048 characters after `URL.href`. */
-const MAX_URL = `https://example.test/${'a'.repeat(2048 - 'https://example.test/'.length)}`;
 const THREE_BYTE = '€'; // 1 UTF-16 code unit, 3 UTF-8 bytes, no JSON escape
 
 const maximalAppendBody = () => ({
@@ -365,7 +395,7 @@ const maximalAppendBody = () => ({
 	nextReviewPeriodOverride: { fiscalYear: 2100, period: 'Q4' },
 	monitoringFocus: THREE_BYTE.repeat(250),
 	comment: THREE_BYTE.repeat(1000),
-	sourceUrl: MAX_URL
+	reassessmentTriggers: THREE_BYTE.repeat(1000)
 });
 
 const maximalEditBody = () => ({
@@ -383,8 +413,7 @@ describe('serialized maximal legal payloads (real JSON.stringify)', () => {
 		const parsed = parseAppendReviewRequest('AAPL', JSON.parse(serialized));
 		expect(parsed.draft.comment).toHaveLength(1000);
 		expect(parsed.draft.monitoringFocus).toHaveLength(250);
-		expect(parsed.draft.sourceUrl).toHaveLength(2048);
-		// Recorded for the task report.
+		expect(parsed.draft.reassessmentTriggers).toHaveLength(1000);
 		expect(size).toBe(MEASURED_APPEND_BYTES);
 	});
 
@@ -452,5 +481,5 @@ describe('serialized maximal legal payloads (real JSON.stringify)', () => {
 // Measured with real serialization (see the test above). Pinning them makes any
 // change to a limit or to the metadata shape visible in review.
 const MAX_JSON_BYTES_NOT_ENOUGH = 4096;
-const MEASURED_APPEND_BYTES = 6_288;
-const MEASURED_EDIT_BYTES = 6_288;
+const MEASURED_APPEND_BYTES = 7_251;
+const MEASURED_EDIT_BYTES = 7_251;

@@ -59,16 +59,16 @@ export interface ResearchReviewDto {
 	readonly nextReviewPeriodOverride?: FiscalPeriod;
 	readonly monitoringFocus?: string;
 	readonly comment?: string;
-	readonly sourceUrl?: string;
+	readonly reassessmentTriggers?: string;
 	readonly effectivePlannedPeriod?: FiscalPeriod;
 	/** The mutation revision of this review's last change. Informational; never a precondition. */
 	readonly lastModifiedRevision: number;
 }
 
 /**
- * The scheduling-only projection of a review (no free text, no URL, no
- * snapshot): everything the shared pure lifecycle needs to order a review and
- * derive the anchor.
+ * The scheduling-only projection of a review (no free text, no snapshot):
+ * everything the shared pure lifecycle needs to order a review and derive the
+ * anchor.
  */
 export interface ResearchSchedulingReviewDto {
 	readonly id: string;

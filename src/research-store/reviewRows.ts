@@ -46,11 +46,20 @@ export interface ReviewRow extends Record<string, SqlStorageValue> {
 	override_period: Nullable<string>;
 	monitoring_focus: Nullable<string>;
 	comment: Nullable<string>;
-	source_url: Nullable<string>;
+	reassessment_triggers: Nullable<string>;
 	planned_year: Nullable<number>;
 	planned_period: Nullable<string>;
 	logical_size: number;
 	last_modified_revision: number;
+}
+
+/**
+ * A review row including the retired `source_url` column. Legacy Source link
+ * values are kept, never written and never mapped into the domain; only the
+ * logical size still accounts for them.
+ */
+export interface StoredReviewRow extends ReviewRow {
+	source_url: Nullable<string>;
 }
 
 export type SchedulingRow = Pick<
@@ -69,7 +78,7 @@ export type SchedulingRow = Pick<
 
 const SCHEDULING_COLUMNS =
 	'id, created_at, reviewed_at, review_type, reporting_year, reporting_period, thesis_status, review_frequency, override_year, override_period';
-const REVIEW_COLUMNS = `symbol, ${SCHEDULING_COLUMNS}, monitoring_focus, comment, source_url, planned_year, planned_period, logical_size, last_modified_revision`;
+const REVIEW_COLUMNS = `symbol, ${SCHEDULING_COLUMNS}, monitoring_focus, comment, reassessment_triggers, planned_year, planned_period, logical_size, last_modified_revision`;
 
 function period(year: Nullable<number>, label: Nullable<string>): FiscalPeriod | undefined {
 	if (year === null && label === null) {
@@ -106,7 +115,9 @@ export function recordFromRow(row: ReviewRow): ResearchReviewRecord {
 		...schedulingFromRow(row),
 		...(row.monitoring_focus !== null && { monitoringFocus: row.monitoring_focus }),
 		...(row.comment !== null && { comment: row.comment }),
-		...(row.source_url !== null && { sourceUrl: row.source_url }),
+		...(row.reassessment_triggers !== null && {
+			reassessmentTriggers: row.reassessment_triggers
+		}),
 		...(planned !== undefined && { effectivePlannedPeriod: planned })
 	};
 }
@@ -355,7 +366,7 @@ export function insertReview(
 	runner.run(
 		`INSERT INTO review (symbol, id, created_at, reviewed_at, review_type, reporting_year,
 			reporting_period, thesis_status, review_frequency, override_year, override_period,
-			monitoring_focus, comment, source_url, planned_year, planned_period, logical_size,
+			monitoring_focus, comment, reassessment_triggers, planned_year, planned_period, logical_size,
 			last_modified_revision, create_generation, create_key, create_hash)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		symbol,
@@ -371,10 +382,11 @@ export function insertReview(
 		review.nextReviewPeriodOverride?.period ?? null,
 		review.monitoringFocus ?? null,
 		review.comment ?? null,
-		review.sourceUrl ?? null,
+		review.reassessmentTriggers ?? null,
 		review.effectivePlannedPeriod?.fiscalYear ?? null,
 		review.effectivePlannedPeriod?.period ?? null,
-		reviewLogicalSize(review),
+		// A new review never has a Source link.
+		reviewLogicalSize(review, null),
 		revision,
 		create.generation,
 		create.key,
@@ -385,21 +397,23 @@ export function insertReview(
 /**
  * Column-level correction of the current review. Only the mutable content, the
  * plan snapshot, the size, the last-modified revision and the latest edit
- * retry identity are written; `id`, `created_at` and the immutable create
- * retry identity are never touched, and columns added by a newer deployment
- * are left alone.
+ * retry identity are written; `id`, `created_at`, the immutable create retry
+ * identity and the retired `source_url` are never touched, and columns added
+ * by a newer deployment are left alone. `logicalSize` must account for the
+ * row's retained Source link (see `reviewLogicalSize`).
  */
 export function updateReviewContent(
 	runner: SqlRunner,
 	symbol: string,
 	review: ResearchReviewRecord,
+	logicalSize: number,
 	revision: number,
 	edit: RetryIdentity
 ): void {
 	runner.run(
 		`UPDATE review SET reviewed_at = ?, review_type = ?, reporting_year = ?, reporting_period = ?,
 			thesis_status = ?, review_frequency = ?, override_year = ?, override_period = ?,
-			monitoring_focus = ?, comment = ?, source_url = ?, planned_year = ?, planned_period = ?,
+			monitoring_focus = ?, comment = ?, reassessment_triggers = ?, planned_year = ?, planned_period = ?,
 			logical_size = ?, last_modified_revision = ?, edit_generation = ?, edit_key = ?, edit_hash = ?
 		 WHERE symbol = ? AND id = ?`,
 		review.reviewedAt,
@@ -412,10 +426,10 @@ export function updateReviewContent(
 		review.nextReviewPeriodOverride?.period ?? null,
 		review.monitoringFocus ?? null,
 		review.comment ?? null,
-		review.sourceUrl ?? null,
+		review.reassessmentTriggers ?? null,
 		review.effectivePlannedPeriod?.fiscalYear ?? null,
 		review.effectivePlannedPeriod?.period ?? null,
-		reviewLogicalSize(review),
+		logicalSize,
 		revision,
 		edit.generation,
 		edit.key,

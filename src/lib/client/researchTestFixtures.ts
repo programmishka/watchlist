@@ -27,7 +27,7 @@ export function review(overrides: Partial<ResearchReviewDto> = {}): ResearchRevi
 		reviewFrequency: 'QUARTERLY',
 		monitoringFocus: 'Margins',
 		comment: 'Solid quarter.',
-		sourceUrl: 'https://example.com/q3',
+		reassessmentTriggers: 'Guidance cut\nCEO departure',
 		effectivePlannedPeriod: { fiscalYear: 2026, period: 'FY' },
 		lastModifiedRevision: 5,
 		...overrides

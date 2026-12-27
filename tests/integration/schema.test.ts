@@ -8,9 +8,12 @@ import {
 	UnsupportedSchemaVersionError,
 	type Migration
 } from '../../src/research-store/schema';
+import type { FiscalPeriod } from '../../src/lib/shared/fiscalPeriod';
+import type { ResearchReviewRecord } from '../../src/lib/shared/research';
 import {
 	appendOk,
 	dumpTables,
+	earnings,
 	editCommand,
 	freshUser,
 	generationOf,
@@ -44,6 +47,19 @@ describe('schema creation and reopening (real SQLite)', () => {
 		expect(found.indexes).toEqual(['review_create_key', 'review_edit_key', 'review_history']);
 		expect(found.version).toBe(String(CURRENT_SCHEMA_VERSION));
 		expect(found.state).toEqual({ revision: 0, symbol_count: 0 });
+	});
+
+	it('keeps the retired source_url column next to the reassessment_triggers column', async () => {
+		const store = storeFor(freshUser());
+		await generationOf(store);
+		const columns = await runInDurableObject(store, (_instance, state) =>
+			state.storage.sql
+				.exec(`SELECT name FROM pragma_table_info('review')`)
+				.toArray()
+				.map((row) => row.name)
+		);
+		expect(CURRENT_SCHEMA_VERSION).toBe(2);
+		expect(columns).toEqual(expect.arrayContaining(['source_url', 'reassessment_triggers']));
 	});
 
 	it('uses the intended indexes for history, create retry and edit retry lookups', async () => {
@@ -106,7 +122,7 @@ describe('schema creation and reopening (real SQLite)', () => {
 			ensureSchema(state.storage),
 			ensureSchema(state.storage, MIGRATIONS, () => 'ignored-generation-never-used-xx')
 		]);
-		expect(found).toEqual([1, 1, 1]);
+		expect(found).toEqual([CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION]);
 		expect(await dumpTables(store)).toEqual(before);
 	});
 
@@ -130,7 +146,10 @@ describe('schema creation and reopening (real SQLite)', () => {
 
 		// The data is untouched: restore the version marker and compare every row.
 		await runInDurableObject(store, (_instance, state) => {
-			state.storage.sql.exec(`UPDATE meta SET value = '1' WHERE key = 'schema_version'`);
+			state.storage.sql.exec(
+				`UPDATE meta SET value = ? WHERE key = 'schema_version'`,
+				String(CURRENT_SCHEMA_VERSION)
+			);
 		});
 		expect(await dumpTables(store)).toEqual(before);
 	});
@@ -154,7 +173,7 @@ describe('schema creation and reopening (real SQLite)', () => {
 		await appendOk(store, generation);
 		const before = await dumpTables(store);
 		const failing: Migration = {
-			version: 2,
+			version: CURRENT_SCHEMA_VERSION + 1,
 			apply: ({ runner }) => {
 				runner.run('CREATE TABLE half_migrated (x INTEGER)');
 				runner.run('ALTER TABLE review ADD COLUMN extra TEXT');
@@ -187,13 +206,13 @@ describe('schema creation and reopening (real SQLite)', () => {
 		const generation = await generationOf(store);
 		const created = await appendOk(store, generation, { reviewId: 'keep-1' });
 		const additive: Migration = {
-			version: 2,
+			version: CURRENT_SCHEMA_VERSION + 1,
 			apply: ({ runner }) => {
 				runner.run('ALTER TABLE review ADD COLUMN extra TEXT');
 			}
 		};
 		await runInDurableObject(store, (_instance, state) => {
-			expect(ensureSchema(state.storage, [...MIGRATIONS, additive])).toBe(1);
+			expect(ensureSchema(state.storage, [...MIGRATIONS, additive])).toBe(CURRENT_SCHEMA_VERSION);
 			// A newer deployment wrote a value into the column this version does not know.
 			state.storage.sql.exec(`UPDATE review SET extra = 'written-by-a-newer-version'`);
 		});
@@ -242,6 +261,144 @@ describe('schema creation and reopening (real SQLite)', () => {
 			secondStateRow: 'rejected',
 			badType: 'rejected'
 		});
+	});
+});
+
+describe('upgrade of a schema version 1 database with legacy Source links', () => {
+	const LEGACY_LINK = 'https://example.com/legacy-report?q=1';
+	const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+	const period = (value: FiscalPeriod | undefined) =>
+		value === undefined ? null : [value.fiscalYear, value.period];
+
+	/** The logical size exactly as schema version 1 computed it, Source link included. */
+	function versionOneLogicalSize(review: ResearchReviewRecord, sourceUrl: string): number {
+		return utf8Length(
+			JSON.stringify([
+				review.id,
+				review.createdAt,
+				review.reviewedAt,
+				review.reviewType,
+				period(review.reportingPeriod),
+				review.thesisStatus,
+				review.reviewFrequency ?? null,
+				period(review.nextReviewPeriodOverride),
+				review.monitoringFocus ?? null,
+				review.comment ?? null,
+				sourceUrl,
+				period(review.effectivePlannedPeriod)
+			])
+		);
+	}
+
+	/**
+	 * A database as version 1 left it: no reassessment_triggers column, schema version 1, and
+	 * reviews carrying a Source link counted in their stored logical size. The next object
+	 * start runs the pending migration.
+	 */
+	async function versionOneStore() {
+		const store = storeFor(freshUser('legacy'));
+		const generation = await generationOf(store);
+		const older = await appendOk(store, generation, {
+			reviewId: 'legacy-older',
+			draft: earnings('2025-11-01', 2025, 'Q3', { comment: 'Older note' })
+		});
+		const current = await appendOk(store, generation, {
+			reviewId: 'legacy-current',
+			draft: earnings('2026-02-01', 2025, 'Q4', {
+				reviewFrequency: 'QUARTERLY',
+				monitoringFocus: 'Margins',
+				comment: 'Line one\nLine two'
+			})
+		});
+		await runInDurableObject(store, (_instance, state) => {
+			const sql = state.storage.sql;
+			sql.exec('ALTER TABLE review DROP COLUMN reassessment_triggers');
+			sql.exec(`UPDATE meta SET value = '1' WHERE key = 'schema_version'`);
+			for (const { review } of [older.review, current.review]) {
+				sql.exec(
+					'UPDATE review SET source_url = ?, logical_size = ? WHERE id = ?',
+					LEGACY_LINK,
+					versionOneLogicalSize(review, LEGACY_LINK),
+					review.id
+				);
+			}
+		});
+		await evictDurableObject(store);
+		return { store, generation, current: current.review.review };
+	}
+
+	it('migrates without touching existing rows: content, sizes and Source links are kept, nothing is exposed', async () => {
+		const { store, current } = await versionOneStore();
+		const before = await runInDurableObject(store, (_instance, state) =>
+			state.storage.sql.exec('SELECT * FROM review ORDER BY id').toArray()
+		);
+		const detail = ok(await store.getDetail('AAPL'));
+		if (!detail.assessed) throw new Error('unexpected');
+
+		const after = await runInDurableObject(store, (_instance, state) => ({
+			version: state.storage.sql.exec(`SELECT value FROM meta WHERE key = 'schema_version'`).one()
+				.value,
+			rows: state.storage.sql.exec('SELECT * FROM review ORDER BY id').toArray()
+		}));
+		expect(after.version).toBe(String(CURRENT_SCHEMA_VERSION));
+		expect(after.rows).toEqual(before.map((row) => ({ ...row, reassessment_triggers: null })));
+		expect(after.rows.map((row) => row.source_url)).toEqual([LEGACY_LINK, LEGACY_LINK]);
+
+		expect(detail.currentReview.review).toStrictEqual(current);
+		expect(detail.currentReview.review).not.toHaveProperty('sourceUrl');
+		const history = ok(await store.getHistory({ symbol: 'AAPL' }));
+		expect(history.reviews.map(({ review }) => review.comment)).toEqual([
+			'Line one\nLine two',
+			'Older note'
+		]);
+		expect(JSON.stringify(history)).not.toContain('legacy-report');
+		// The recovery gate reopens an object only when this check is clean.
+		expect(await integrityProblems(store)).toEqual([]);
+	});
+
+	it('edits a legacy review: triggers are added and cleared, the retained Source link still counts', async () => {
+		const { store, generation } = await versionOneStore();
+		const detail = ok(await store.getDetail('AAPL'));
+		if (!detail.assessed) throw new Error('unexpected');
+
+		const withTriggers = ok(
+			await store.editCurrentReview(
+				editCommand(generation, detail, {
+					draft: { reassessmentTriggers: 'Guidance cut\nCEO departure' }
+				})
+			)
+		);
+		expect(withTriggers.review.review).toMatchObject({
+			comment: 'Line one\nLine two',
+			monitoringFocus: 'Margins',
+			reassessmentTriggers: 'Guidance cut\nCEO departure'
+		});
+		expect(withTriggers.detail.summary).toStrictEqual(detail.summary);
+		expect(await integrityProblems(store)).toEqual([]);
+
+		const cleared = ok(
+			await store.editCurrentReview(
+				editCommand(generation, withTriggers.detail, {
+					draft: { reassessmentTriggers: null }
+				})
+			)
+		);
+		expect(cleared.review.review).not.toHaveProperty('reassessmentTriggers');
+		expect(cleared.review.review).toStrictEqual(detail.currentReview.review);
+
+		const stored = await runInDurableObject(store, (_instance, state) =>
+			state.storage.sql
+				.exec(
+					`SELECT source_url, reassessment_triggers, logical_size FROM review WHERE id = 'legacy-current'`
+				)
+				.one()
+		);
+		expect(stored).toEqual({
+			source_url: LEGACY_LINK,
+			reassessment_triggers: null,
+			logical_size: versionOneLogicalSize(detail.currentReview.review, LEGACY_LINK)
+		});
+		expect(await integrityProblems(store)).toEqual([]);
 	});
 });
 

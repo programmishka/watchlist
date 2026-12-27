@@ -168,7 +168,7 @@ describe('error wording', () => {
 
 	it('words every server field reason and falls back safely', () => {
 		expect(fieldReasonMessage('DATE_IN_FUTURE')).toContain('UTC');
-		expect(fieldReasonMessage('URL_SCHEME_NOT_ALLOWED')).toContain('http');
+		expect(fieldReasonMessage('CONTROL_CHARACTER')).toContain('control characters');
 		expect(fieldReasonMessage('NEW_REASON')).toBe('This value was rejected.');
 	});
 });

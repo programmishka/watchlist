@@ -7,7 +7,6 @@
 		nextReviewScheduleLabel,
 		notScheduledReason,
 		REVIEW_TYPE_LABELS,
-		safeHttpUrl,
 		scheduleKindOf
 	} from '#lib/client/researchPresentation.js';
 
@@ -20,14 +19,12 @@
 	let summary = $derived(detail.summary);
 	let current = $derived(detail.currentReview);
 	let schedule = $derived(scheduleKindOf(summary.nextReviewPeriodSource));
-	let sourceHref = $derived(safeHttpUrl(current.sourceUrl));
 </script>
 
 <!--
-	Read-only, plain-text presentation of the authoritative detail. Comments keep
-	their line breaks through CSS only; nothing is interpreted as HTML and the
-	source URL is shown as text (a link only for http/https) and never fetched.
-	The thesis is shown once, in the drawer header.
+	Read-only, plain-text presentation of the authoritative detail. Multiline notes
+	keep their line breaks through CSS only; nothing is interpreted as HTML. The
+	thesis is shown once, in the drawer header.
 -->
 <section class="details" aria-labelledby="research-current-heading">
 	<h3 id="research-current-heading">Current review</h3>
@@ -75,7 +72,7 @@
 		</div>
 	</dl>
 
-	{#if current.monitoringFocus || current.comment || current.sourceUrl}
+	{#if current.monitoringFocus || current.comment || current.reassessmentTriggers}
 		<dl class="notes">
 			{#if current.monitoringFocus}
 				<div>
@@ -86,21 +83,14 @@
 			{#if current.comment}
 				<div>
 					<dt>Comment</dt>
-					<dd class="comment">{current.comment}</dd>
+					<dd class="multiline">{current.comment}</dd>
 				</div>
 			{/if}
-			{#if current.sourceUrl}
+			{#if current.reassessmentTriggers}
 				<div>
-					<dt>Source</dt>
-					<dd class="source-url">
-						{#if sourceHref}
-							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an external, validated http(s) address, not an application route -->
-							<a href={sourceHref} target="_blank" rel="noopener noreferrer nofollow"
-								>{current.sourceUrl}</a
-							>
-						{:else}
-							{current.sourceUrl}
-						{/if}
+					<dt>Event-driven reassessment triggers</dt>
+					<dd class="multiline" data-testid="research-current-triggers">
+						{current.reassessmentTriggers}
 					</dd>
 				</div>
 			{/if}
@@ -194,7 +184,7 @@
 		overflow-wrap: anywhere;
 	}
 
-	.comment {
+	.multiline {
 		white-space: pre-wrap;
 	}
 

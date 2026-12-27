@@ -77,8 +77,8 @@
 <!--
 	Read-only history of one stock's reviews, newest first in the order the server
 	supplied. Every entry is a record: its plan is the plan stored with that review,
-	never today's schedule. Text is rendered as text (comments keep their line breaks
-	through CSS only) and source addresses are never fetched.
+	never today's schedule. Text is rendered as text; multiline notes keep their line
+	breaks through CSS only.
 -->
 <section class="history" aria-labelledby="research-history-heading" data-testid="research-history">
 	<h3 id="research-history-heading" tabindex="-1" bind:this={heading}>Review history</h3>
@@ -168,6 +168,14 @@
 										<dd>{entry.monitoringFocus}</dd>
 									</div>
 								{/if}
+								{#if entry.reassessmentTriggers}
+									<div>
+										<dt>Event-driven reassessment triggers</dt>
+										<dd class="multiline" data-testid="research-history-triggers">
+											{entry.reassessmentTriggers}
+										</dd>
+									</div>
+								{/if}
 								<div>
 									<dt>Review frequency</dt>
 									<dd>{entry.frequencyText}</dd>
@@ -187,24 +195,6 @@
 										{/if}
 									</dd>
 								</div>
-								{#if entry.sourceUrl}
-									<div>
-										<dt>Source</dt>
-										<dd class="source-url">
-											{#if entry.sourceHref}
-												<!-- eslint-disable svelte/no-navigation-without-resolve -- an external, validated http(s) address, not an application route -->
-												<a
-													href={entry.sourceHref}
-													target="_blank"
-													rel="noopener noreferrer nofollow">{entry.sourceUrl}</a
-												>
-												<!-- eslint-enable svelte/no-navigation-without-resolve -->
-											{:else}
-												{entry.sourceUrl}
-											{/if}
-										</dd>
-									</div>
-								{/if}
 							</dl>
 						</article>
 					</li>
@@ -413,6 +403,10 @@
 		min-width: 0;
 		margin: 0;
 		overflow-wrap: anywhere;
+	}
+
+	.multiline {
+		white-space: pre-wrap;
 	}
 
 	.plan-source {

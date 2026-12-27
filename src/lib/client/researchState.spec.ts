@@ -9,7 +9,7 @@ import {
 	type SymbolRecord
 } from './researchState';
 import { membershipKey } from './researchWorkspace.svelte';
-import { safeHttpUrl, valuationContextFor } from './researchPresentation';
+import { valuationContextFor } from './researchPresentation';
 import {
 	assessedDetail,
 	assessedEntry,
@@ -124,13 +124,5 @@ describe('page-facing helpers', () => {
 		});
 		expect(valuationContextFor(stocks, 'MSFT', allocations)).toBeUndefined();
 		expect(valuationContextFor(undefined, 'AAPL', undefined)).toBeUndefined();
-	});
-
-	it('links only absolute http and https addresses', () => {
-		expect(safeHttpUrl('https://example.com/a')).toBe('https://example.com/a');
-		expect(safeHttpUrl('javascript:alert(1)')).toBeUndefined();
-		expect(safeHttpUrl('data:text/html,x')).toBeUndefined();
-		expect(safeHttpUrl('/relative')).toBeUndefined();
-		expect(safeHttpUrl(undefined)).toBeUndefined();
 	});
 });

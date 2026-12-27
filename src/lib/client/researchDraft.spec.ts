@@ -60,7 +60,7 @@ describe('defaults', () => {
 			overridePeriod: 'H1',
 			fiscalYear: '2026',
 			period: 'Q3',
-			sourceUrl: 'https://example.com/q3'
+			reassessmentTriggers: 'Guidance cut\nCEO departure'
 		});
 		expect(reviewValuesEqual(echoed, echoed)).toBe(true);
 	});
@@ -192,37 +192,31 @@ describe('parseReviewForm (append)', () => {
 		expect(maxed.ok).toBe(true);
 	});
 
-	it('rejects control characters in single-line fields and allows line breaks in the comment', () => {
+	it('rejects control characters in single-line fields and allows line breaks in multiline fields', () => {
 		const focus = parseReviewForm(values({ monitoringFocus: 'a\tb' }), 'append');
 		expect(!focus.ok && focus.errors.monitoringFocus).toContain('single line');
-		const tabComment = parseReviewForm(values({ comment: 'a\tb' }), 'append');
-		expect(!tabComment.ok && tabComment.errors.comment).toContain('Line breaks are allowed');
-		expect(parseReviewForm(values({ comment: 'a\nb' }), 'append').ok).toBe(true);
-	});
-
-	it('normalizes the source URL and explains rejected content', () => {
-		const normalized = parseReviewForm(
-			values({ sourceUrl: ' HTTPS://Example.COM/a b ' }),
-			'append'
-		);
-		expect(normalized.ok && normalized.draft.sourceUrl).toBe('https://example.com/a%20b');
-
-		const cases: [string, string][] = [
-			['ftp://example.com/', 'http and https'],
-			['https://user:pw@example.com/', 'user name'],
-			['https://example.com/?q=a\\b', 'backslash'],
-			['not a url', 'web address']
-		];
-		for (const [sourceUrl, expected] of cases) {
-			const parsed = parseReviewForm(values({ sourceUrl }), 'append');
-			expect(!parsed.ok && parsed.errors.sourceUrl).toContain(expected);
+		for (const field of ['comment', 'reassessmentTriggers'] as const) {
+			const tab = parseReviewForm(values({ [field]: 'a\tb' }), 'append');
+			expect(!tab.ok && tab.errors[field]).toContain('Line breaks are allowed');
+			expect(parseReviewForm(values({ [field]: 'a\nb' }), 'append').ok).toBe(true);
 		}
 	});
 
-	it('reports the normalized length when a link is too long', () => {
-		const sourceUrl = `https://example.com/${'a'.repeat(2100)}`;
-		const parsed = parseReviewForm(values({ sourceUrl }), 'append');
-		expect(!parsed.ok && parsed.errors.sourceUrl).toMatch(/normalized link is 2,12\d characters/);
+	it('normalizes the reassessment triggers and omits them when blank', () => {
+		const normalized = parseReviewForm(
+			values({ reassessmentTriggers: '  Dividend cut\r\nCEO departure \n' }),
+			'append'
+		);
+		expect(normalized.ok && normalized.draft.reassessmentTriggers).toBe(
+			'Dividend cut\nCEO departure'
+		);
+		const blank = parseReviewForm(values({ reassessmentTriggers: ' \n ' }), 'append');
+		expect(blank.ok && blank.draft).not.toHaveProperty('reassessmentTriggers');
+	});
+
+	it('names the limit when the reassessment triggers are too long', () => {
+		const parsed = parseReviewForm(values({ reassessmentTriggers: 'a'.repeat(1001) }), 'append');
+		expect(!parsed.ok && parsed.errors.reassessmentTriggers).toBe('Use at most 1,000 characters.');
 	});
 });
 
@@ -237,6 +231,14 @@ describe('parseReviewForm (correction)', () => {
 		const explicit = parseReviewForm(values({ frequency: 'NONE', overrideChoice: 'NONE' }), 'edit');
 		expect(explicit.ok && explicit.draft.reviewFrequency).toBeNull();
 		expect(explicit.ok && explicit.draft.nextReviewPeriodOverride).toBeNull();
+	});
+
+	it('clears blank reassessment triggers explicitly, so the server does not keep the stored text', () => {
+		const blank = parseReviewForm(
+			values({ frequency: 'NONE', overrideChoice: 'NONE', reassessmentTriggers: ' \n ' }),
+			'edit'
+		);
+		expect(blank.ok && blank.draft.reassessmentTriggers).toBeNull();
 	});
 });
 
@@ -280,7 +282,10 @@ describe('isUnchangedCorrection', () => {
 			true
 		);
 		expect(
-			isUnchangedCorrection(review(), correction({ sourceUrl: 'HTTPS://EXAMPLE.com/q3' }))
+			isUnchangedCorrection(
+				review(),
+				correction({ reassessmentTriggers: ' Guidance cut\r\nCEO departure\n' })
+			)
 		).toBe(true);
 	});
 
@@ -296,13 +301,19 @@ describe('isUnchangedCorrection', () => {
 			{ overrideChoice: 'SET', overrideFiscalYear: '2027', overridePeriod: 'Q1' },
 			{ monitoringFocus: '' },
 			{ comment: '' },
-			{ sourceUrl: '' }
+			{ reassessmentTriggers: '' },
+			{ reassessmentTriggers: 'Guidance cut' }
 		];
 		for (const change of changes) {
 			expect(isUnchangedCorrection(review(), correction(change)), JSON.stringify(change)).toBe(
 				false
 			);
 		}
+	});
+
+	it('treats absent stored reassessment triggers and an explicit clear as the same content', () => {
+		const stored = review({ reassessmentTriggers: undefined });
+		expect(isUnchangedCorrection(stored, correction({ reassessmentTriggers: '' }))).toBe(true);
 	});
 
 	it('treats an absent stored frequency and an explicit null as the same intent', () => {

@@ -145,7 +145,7 @@ function editRequest(
 		nextReviewPeriodOverride: review.nextReviewPeriodOverride ?? null,
 		...(review.monitoringFocus && { monitoringFocus: review.monitoringFocus }),
 		...(review.comment && { comment: review.comment }),
-		...(review.sourceUrl && { sourceUrl: review.sourceUrl }),
+		...(review.reassessmentTriggers && { reassessmentTriggers: review.reassessmentTriggers }),
 		...overrides
 	};
 }
@@ -409,17 +409,17 @@ describe('Research HTTP API over real storage: read, append, replay, conflict, e
 		expect((await api.detail('AAPL')).body.version.revision).toBe(1);
 	});
 
-	it('stores and returns maximal legal create and edit payloads (multibyte text, maximal URL, metadata)', async () => {
+	it('stores and returns maximal legal create and edit payloads (multibyte text in every field, metadata)', async () => {
 		const api = client(freshUser('api-max'));
 		const generation = (await api.detail('AAPL')).body.version.generation;
 		const comment = '€'.repeat(1000);
 		const monitoringFocus = '€'.repeat(250);
-		const sourceUrl = `https://example.test/${'a'.repeat(2048 - 'https://example.test/'.length)}`;
+		const reassessmentTriggers = '€'.repeat(1000);
 		const request = appendRequest(generation, {
 			retryKey: 'k'.repeat(64),
 			comment,
 			monitoringFocus,
-			sourceUrl,
+			reassessmentTriggers,
 			expectedSymbolRevision: 0,
 			nextReviewPeriodOverride: { fiscalYear: 2100, period: 'Q4' }
 		});
@@ -427,14 +427,69 @@ describe('Research HTTP API over real storage: read, append, replay, conflict, e
 
 		const created = await api.append('AAPL', request);
 		expect(created.status).toBe(201);
-		expect(created.body.review).toMatchObject({ comment, monitoringFocus, sourceUrl });
+		expect(created.body.review).toMatchObject({ comment, monitoringFocus, reassessmentTriggers });
 
 		const detail = assessed((await api.detail('AAPL')).body);
 		const edit = editRequest(detail, { retryKey: 'e'.repeat(64) });
 		expect(new TextEncoder().encode(JSON.stringify(edit)).byteLength).toBeLessThan(8192);
 		const edited = await api.edit('AAPL', created.body.review.id, edit);
 		expect(edited.status).toBe(200);
-		expect(edited.body.review).toMatchObject({ comment, monitoringFocus, sourceUrl });
+		expect(edited.body.review).toMatchObject({ comment, monitoringFocus, reassessmentTriggers });
+	});
+
+	it('round-trips reassessment triggers, drops a legacy Source link, keeps the triggers when a correction omits them and clears them when it sends blank text or null', async () => {
+		const api = client(freshUser('api-triggers'));
+		const generation = (await api.detail('AAPL')).body.version.generation;
+		const triggers = 'Guidance cut\nLoss of the largest customer\nDeparture of the CEO';
+		const created = await api.append('AAPL', {
+			...appendRequest(generation, {
+				reassessmentTriggers: `  ${triggers.replaceAll('\n', '\r\n')} `
+			}),
+			sourceUrl: 'https://example.test/sent-by-an-older-page'
+		});
+		expect(created.status).toBe(201);
+		expect(created.body.review.reassessmentTriggers).toBe(triggers);
+
+		const reloaded = assessed((await api.detail('AAPL')).body);
+		expect(reloaded.currentReview.reassessmentTriggers).toBe(triggers);
+		const history = (await api.history('AAPL')).body;
+		expect(history.reviews[0].reassessmentTriggers).toBe(triggers);
+		expect(JSON.stringify([created.body, reloaded, history])).not.toContain('sourceUrl');
+		expect(reloaded.summary).toStrictEqual(created.body.detail.summary);
+
+		const blank = await api.edit(
+			'AAPL',
+			reloaded.currentReview.id,
+			editRequest(reloaded, { reassessmentTriggers: ' \n ' })
+		);
+		expect(blank.status).toBe(200);
+		expect(blank.body.review).not.toHaveProperty('reassessmentTriggers');
+
+		const restored = await api.edit(
+			'AAPL',
+			reloaded.currentReview.id,
+			editRequest(blank.body.detail, { reassessmentTriggers: triggers })
+		);
+		expect(restored.body.review.reassessmentTriggers).toBe(triggers);
+		// A page loaded before the field existed: no triggers key, still a Source link.
+		const olderPageCorrection = await api.edit('AAPL', reloaded.currentReview.id, {
+			...editRequest(restored.body.detail, { comment: 'Corrected by an older page' }),
+			reassessmentTriggers: undefined,
+			sourceUrl: 'https://example.test/sent-by-an-older-page'
+		});
+		expect(olderPageCorrection.status).toBe(200);
+		expect(olderPageCorrection.body.review.reassessmentTriggers).toBe(triggers);
+		expect(olderPageCorrection.body.review.comment).toBe('Corrected by an older page');
+		expect(olderPageCorrection.body.review).not.toHaveProperty('sourceUrl');
+
+		const cleared = await api.edit(
+			'AAPL',
+			reloaded.currentReview.id,
+			editRequest(olderPageCorrection.body.detail, { reassessmentTriggers: null })
+		);
+		expect(cleared.status).toBe(200);
+		expect(cleared.body.review).not.toHaveProperty('reassessmentTriggers');
+		expect(cleared.body.detail.summary).toStrictEqual(reloaded.summary);
 	});
 
 	it('reports the review cap as a stable conflict', async () => {

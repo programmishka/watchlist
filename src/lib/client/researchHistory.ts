@@ -5,7 +5,6 @@ import {
 	formatReviewDate,
 	formatReviewFrequency,
 	REVIEW_TYPE_LABELS,
-	safeHttpUrl,
 	THESIS_STATUS_LABELS,
 	thesisGlyph,
 	type ResearchIndicatorGlyph
@@ -139,9 +138,7 @@ export interface HistoryEntryPresentation {
 	};
 	readonly monitoringFocus?: string;
 	readonly comment?: string;
-	readonly sourceUrl?: string;
-	/** The link target; only for an absolute http(s) address. */
-	readonly sourceHref?: string;
+	readonly reassessmentTriggers?: string;
 	/** One line naming the entry, e.g. for a list item's accessible description. */
 	readonly summaryText: string;
 }
@@ -176,8 +173,6 @@ export function presentHistoryEntry(
 			? undefined
 			: `Manual period entered with this review: ${formatFiscalPeriod(plan.recordedManualPeriod)}`;
 
-	const sourceHref = safeHttpUrl(review.sourceUrl);
-
 	return {
 		id: review.id,
 		dateText,
@@ -196,8 +191,9 @@ export function presentHistoryEntry(
 		},
 		...(review.monitoringFocus !== undefined && { monitoringFocus: review.monitoringFocus }),
 		...(review.comment !== undefined && { comment: review.comment }),
-		...(review.sourceUrl !== undefined && { sourceUrl: review.sourceUrl }),
-		...(sourceHref !== undefined && { sourceHref }),
+		...(review.reassessmentTriggers !== undefined && {
+			reassessmentTriggers: review.reassessmentTriggers
+		}),
 		summaryText: [
 			dateText,
 			isCurrent ? 'current review' : undefined,

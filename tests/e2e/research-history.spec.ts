@@ -43,7 +43,7 @@ const EXAMPLE_REVIEWS: ResearchReviewDto[] = [
 		reviewFrequency: 'ANNUALLY',
 		comment: 'Investment thesis remains intact.',
 		monitoringFocus: 'Margins',
-		sourceUrl: 'https://example.com/annual-report',
+		reassessmentTriggers: 'Guidance cut\nDeparture of the CEO',
 		effectivePlannedPeriod: { fiscalYear: 2027, period: 'FY' }
 	}),
 	reviewDto({
@@ -56,7 +56,7 @@ const EXAMPLE_REVIEWS: ResearchReviewDto[] = [
 		nextReviewPeriodOverride: { fiscalYear: 2026, period: 'FY' },
 		comment: 'Regulatory developments require monitoring.',
 		monitoringFocus: undefined,
-		sourceUrl: undefined,
+		reassessmentTriggers: undefined,
 		effectivePlannedPeriod: { fiscalYear: 2026, period: 'FY' }
 	}),
 	reviewDto({
@@ -68,7 +68,7 @@ const EXAMPLE_REVIEWS: ResearchReviewDto[] = [
 		reviewFrequency: undefined,
 		comment: undefined,
 		monitoringFocus: undefined,
-		sourceUrl: undefined,
+		reassessmentTriggers: undefined,
 		effectivePlannedPeriod: undefined
 	})
 ];
@@ -350,9 +350,9 @@ test.describe('Historical entries', () => {
 		await expect(first).toContainText('Plan after this review');
 		await expect(first).toContainText('FY2027');
 		await expect(first).toContainText('(Automatic)');
-		await expect(
-			first.getByRole('link', { name: 'https://example.com/annual-report' })
-		).toBeVisible();
+		await expect(first.getByTestId('research-history-triggers')).toHaveText(
+			'Guidance cut\nDeparture of the CEO'
+		);
 
 		await expect(second.getByTestId('research-history-current')).toHaveCount(0);
 		await expect(second).toContainText('11/24/2026');
@@ -363,7 +363,8 @@ test.describe('Historical entries', () => {
 		await expect(second).toContainText('FY2026');
 		await expect(second).toContainText('(Manual)');
 		await expect(second.getByText('Monitoring focus')).toHaveCount(0);
-		await expect(second.getByText('Source', { exact: true })).toHaveCount(0);
+		await expect(second.getByTestId('research-history-triggers')).toHaveCount(0);
+		await expect(second.getByText('Event-driven reassessment triggers')).toHaveCount(0);
 
 		// A review that never had a frequency or a plan says exactly that, and invents nothing.
 		await expect(third).toContainText('At risk');
@@ -381,7 +382,7 @@ test.describe('Historical entries', () => {
 		await expect(dialog.getByText('not today’s schedule')).toBeVisible();
 	});
 
-	test('renders notes as text and links only safe addresses with opener isolation', async ({
+	test('renders notes as plain text, keeping the line breaks of multiline notes', async ({
 		page
 	}) => {
 		const reviews = [
@@ -389,9 +390,9 @@ test.describe('Historical entries', () => {
 				id: 'h-1',
 				comment: '<img src=x onerror="window.__pwned = true">\nSecond line',
 				monitoringFocus: '<b>not bold</b>',
-				sourceUrl: 'https://example.com/report?a=1&b=2'
+				reassessmentTriggers: 'Dividend cut\n<img src=x onerror="window.__pwned = true">'
 			}),
-			reviewDto({ id: 'h-2', comment: 'No link here.', sourceUrl: 'javascript:alert(1)' })
+			reviewDto({ id: 'h-2', comment: 'No triggers here.', reassessmentTriggers: undefined })
 		];
 		await openApp(page, {
 			detail: (symbol) => currentDetail(symbol, 2),
@@ -410,15 +411,18 @@ test.describe('Historical entries', () => {
 			await page.evaluate(() => (window as unknown as { __pwned?: boolean }).__pwned)
 		).toBeUndefined();
 
-		const link = entries(dialog).first().getByRole('link');
-		await expect(link).toHaveAttribute('href', 'https://example.com/report?a=1&b=2');
-		await expect(link).toHaveAttribute('target', '_blank');
-		await expect(link).toHaveAttribute('rel', /noopener/);
-		await expect(link).toHaveAttribute('rel', /noreferrer/);
-		await expect(link).toHaveAttribute('rel', /nofollow/);
+		const triggers = entries(dialog).first().getByTestId('research-history-triggers');
+		await expect(triggers).toHaveText('Dividend cut\n<img src=x onerror="window.__pwned = true">');
+		expect(await triggers.evaluate((element) => getComputedStyle(element).whiteSpace)).toBe(
+			'pre-wrap'
+		);
+		// Two rendered lines, not one: the line break survives into the layout.
+		expect(
+			await triggers.evaluate((element: HTMLElement) => element.innerText.split('\n').length)
+		).toBe(2);
 
-		await expect(entries(dialog).nth(1).getByRole('link')).toHaveCount(0);
-		await expect(entries(dialog).nth(1)).toContainText('javascript:alert(1)');
+		await expect(entries(dialog).nth(1).getByTestId('research-history-triggers')).toHaveCount(0);
+		await expect(dialog.getByRole('link')).toHaveCount(0);
 	});
 });
 
@@ -768,7 +772,6 @@ test.describe('Drafts and navigation', () => {
 
 test.describe('Layout', () => {
 	const LONG_WORD = 'Unbroken'.repeat(60);
-	const LONG_URL = `https://example.com/${'segment-'.repeat(40)}?query=${'x'.repeat(200)}`;
 
 	function longReviews(): ResearchReviewDto[] {
 		return [
@@ -776,7 +779,7 @@ test.describe('Layout', () => {
 				id: 'h-1',
 				comment: `${LONG_WORD}\n${'A deliberately long sentence that has to wrap inside the panel. '.repeat(8)}`,
 				monitoringFocus: `Order backlog, pricing power and ${LONG_WORD}`,
-				sourceUrl: LONG_URL
+				reassessmentTriggers: `${LONG_WORD}\n${'A long trigger that has to wrap. '.repeat(10)}`
 			}),
 			...reviewListDto('l', 3, 2)
 		];

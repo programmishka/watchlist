@@ -24,7 +24,7 @@ export function reviewDto(overrides: Partial<ResearchReviewDto> = {}): ResearchR
 		reviewFrequency: 'QUARTERLY',
 		monitoringFocus: 'Services margin',
 		comment: 'First line of the note.\nSecond line of the note.',
-		sourceUrl: 'https://example.com/q3-report',
+		reassessmentTriggers: 'Guidance cut below consensus\nDeparture of the CEO',
 		effectivePlannedPeriod: { fiscalYear: 2026, period: 'FY' },
 		lastModifiedRevision: 5,
 		...overrides

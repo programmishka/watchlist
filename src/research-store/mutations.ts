@@ -22,7 +22,8 @@ import {
 	StoredDataCorruptionError,
 	updateReviewContent,
 	updateSummaryRow,
-	versionedFromRow
+	versionedFromRow,
+	type StoredReviewRow
 } from './reviewRows';
 import { SqlRunner, type SqlMeter, type StoreStorage } from './sqlRunner';
 
@@ -261,12 +262,22 @@ export function commitEdit(
 		if (existing !== undefined && history.length !== existing.review_count) {
 			throw new StoredDataCorruptionError();
 		}
-		const result = editCurrentReview({
+		const previous = runner.first<
+			Pick<StoredReviewRow, 'logical_size' | 'source_url' | 'reassessment_triggers'>
+		>(
+			'SELECT logical_size, source_url, reassessment_triggers FROM review WHERE symbol = ? AND id = ?',
 			symbol,
-			reviews: history,
-			reviewId: input.reviewId,
-			draft: input.draft
-		});
+			input.reviewId
+		);
+		// The scheduling history carries no free text, so an omitted triggers
+		// intent (an application that predates the field) is resolved here to
+		// the stored text; the request hash still covers the omission itself.
+		const storedTriggers = previous?.reassessment_triggers ?? undefined;
+		const draft =
+			input.draft.reassessmentTriggers === undefined && storedTriggers !== undefined
+				? { ...input.draft, reassessmentTriggers: storedTriggers }
+				: input.draft;
+		const result = editCurrentReview({ symbol, reviews: history, reviewId: input.reviewId, draft });
 		if (!result.ok) {
 			if (result.errors.some((error) => error.code === 'REVIEW_NOT_FOUND')) {
 				reject({ code: 'REVIEW_NOT_FOUND', current });
@@ -277,12 +288,6 @@ export function commitEdit(
 			throw new Rollback({ status: 'invalid', errors: asInputErrors(result.errors) });
 		}
 		const { review, summary, reviews } = result.value;
-
-		const previous = runner.first<{ logical_size: number }>(
-			'SELECT logical_size FROM review WHERE symbol = ? AND id = ?',
-			symbol,
-			input.reviewId
-		);
 		if (previous === undefined) {
 			throw new StoredDataCorruptionError();
 		}
@@ -291,7 +296,8 @@ export function commitEdit(
 		// a revisioned mutation: it advances the revision and replaces the latest
 		// edit retry identity, so a stale retry can never mutate later.
 		const revision = state.revision + 1;
-		updateReviewContent(runner, symbol, review, revision, {
+		const logicalSize = reviewLogicalSize(review, previous.source_url);
+		updateReviewContent(runner, symbol, review, logicalSize, revision, {
 			generation: state.generation,
 			key: input.retryKey,
 			hash: input.requestHash
@@ -302,7 +308,7 @@ export function commitEdit(
 
 		// Only a logically growing correction needs the physical size check.
 		// Neutral and shrinking corrections are admitted at the budget boundary.
-		if (reviewLogicalSize(review) > previous.logical_size) {
+		if (logicalSize > previous.logical_size) {
 			checkBudget(runner, limits);
 		}
 
