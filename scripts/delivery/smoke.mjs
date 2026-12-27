@@ -54,6 +54,19 @@ export function versionElementText(html) {
 	return matches.length === 1 ? matches[0][1] : undefined;
 }
 
+/**
+ * Cloudflare's edge answer for a disabled `workers.dev` or preview URL: HTTP 404 with error 1042,
+ * either as plain text (`error code: 1042`) or as Cloudflare's HTML error page
+ * (`<span class="cf-error-code">1042</span>`). Inspection only. A bare 404 is never enough: the
+ * storage Worker itself answers 404 with an empty body, so a 404 without the marker may be a reachable
+ * Worker.
+ */
+const CLOUDFLARE_1042 = /\berror code: 1042\b|class="cf-error-code"[^>]*>\s*1042\s*</;
+
+export function isCloudflare1042(status, body) {
+	return status === 404 && CLOUDFLARE_1042.test(body);
+}
+
 const quote = (source) => (/^[a-z][a-z0-9+.-]*:$/.test(source) ? source : `'${source}'`);
 
 /**
@@ -190,12 +203,15 @@ export async function runSmokeTests({
 		['app-preview', `${targets.appPreview}/`, 'Application preview URL is unreachable']
 	]) {
 		const response = await get(url);
-		const blocked = !response.error && (await text(response)).includes('error code: 1042');
+		const blocked = !response.error && isCloudflare1042(response.status, await text(response));
+		// Sanitized evidence only: status, media type and the verdict, never the body.
+		const mediaType = response.error ? '' : (response.headers.get('content-type') ?? 'no type');
 		record(
 			id,
 			label,
 			blocked,
-			response.error ?? `HTTP ${response.status}${blocked ? ', 1042' : ''}`
+			response.error ??
+				`HTTP ${response.status} (${mediaType.split(';')[0]}), ${blocked ? 'Cloudflare 1042' : 'no Cloudflare 1042 marker'}`
 		);
 	}
 

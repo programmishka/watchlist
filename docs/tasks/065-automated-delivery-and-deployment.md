@@ -407,13 +407,48 @@ merge run would have stopped (pre-write) instead of skipping.
 
 | Step | State |
 | --- | --- |
-| 1. Environment `production` (branch `main`, no reviewer, no bypass), `PRODUCTION_DELIVERY` = `frozen` | Pending |
-| 2. Merge into `main`; the *Production Delivery* run skips | Pending |
-| 3. Cloudflare deploy token and read-only token | Pending |
-| 4. Access service token and *Service Auth* policy | Pending |
-| 5. Environment secrets; `PRODUCTION_DELIVERY` = `open` | Pending |
-| 6. Read-only `mode: verify` run against 4.0.0 | Pending |
+| 1. Environment `production` (branch `main`, no reviewer, no bypass), `PRODUCTION_DELIVERY` = `frozen` | Performed (reported by the PO) |
+| 2. Merge into `main`; the *Production Delivery* run skips | Performed (reported by the PO) |
+| 3. Cloudflare deploy token and read-only token | Performed (reported by the PO) |
+| 4. Access service token and *Service Auth* policy | Performed; the Access application was saved only after the first verification (19.1) |
+| 5. Environment secrets; `PRODUCTION_DELIVERY` = `open` | Performed; `PRODUCTION_DELIVERY` is `frozen` again since the failed verification |
+| 6. Read-only `mode: verify` run against 4.0.0 | **Failed** on the first run (19.1); one consolidated re-verification follows after the corrections are merged into `main` |
 
 **Distinction:** *pipeline enabled* means steps 1–6 completed, with the verification passed. *First
 automated production delivery* is TASK-080 / 4.1.0, and stays pending until it has been delivered and
 recorded. The deploy token is first exercised by that delivery.
+
+### 19.1 First verification and corrections (2026-12-27)
+
+The first read-only `mode: verify` run against 4.0.0 failed. Nothing was deployed or published. The
+Product Owner reset `PRODUCTION_DELIVERY` to `frozen`.
+
+- **Preflight: passed**, including Cloudflare API authentication and both expected Worker versions.
+- **Service-token checks: denied.** The *Service Auth* policy had been attached, but the Access
+  application had not been saved. The Product Owner saved it. No code change, new credential or
+  further Access investigation was needed.
+- **Private-endpoint checks: failed against the configured state.** Cloudflare confirms that storage
+  `workers.dev` and both preview URLs are disabled. The expected answer is HTTP 404 with Cloudflare
+  error 1042. The response bodies were not captured. The check had only accepted the plain-text form,
+  `error code: 1042`. *Correction:* `isCloudflare1042` (`scripts/delivery/smoke.mjs`) requires HTTP
+  404 and a 1042 marker. The marker may be plain text, or Cloudflare's HTML error page
+  (`class="cf-error-code"` … `1042`). The check only inspects the body and never rewrites it. A bare
+  404 is still a failure, because the storage Worker's own handler answers 404 with an empty body. A
+  non-404 response with the marker also fails. The detail now reports only the status, media type and
+  verdict (for example `HTTP 404 (text/html), no Cloudflare 1042 marker`), so the next failure can be
+  diagnosed without logging a body or hostname. The request budget is unchanged.
+- **setup-node caching:** the logs showed `package-manager-cache: true`. setup-node v7.2.0 enables
+  this by default when `package.json` declares npm as the package manager. *Correction:* all three
+  delivery jobs set `package-manager-cache: false`, so no job restores or saves a dependency cache.
+  This matters most in the credentialed `deliver` job.
+- **Regression coverage:**
+  - `smoke.spec.ts` accepts both 1042 forms. It rejects an empty 404, an unrelated 404 body, `10420`,
+    the marker with 200 and with 403, and checks the sanitized detail.
+  - `workflow.spec.ts` requires `package-manager-cache: false` in every job's setup-node step, and
+    no `cache:` input.
+  - Both assertions were checked against a temporary revert of their correction, and both failed.
+- **Local checks:** `npx vitest run scripts/` passed (9 files, 157 tests). `npm run lint` passed.
+  `npm run check` reported 0 errors and 0 warnings. CI on the pull request is pending.
+
+`PRODUCTION_DELIVERY` stays `frozen` until the corrections are merged into `main`. Then the Product
+Owner performs one consolidated read-only verification (step 6).
