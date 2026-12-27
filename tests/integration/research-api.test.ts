@@ -440,10 +440,10 @@ describe('Research HTTP API over real storage: read, append, replay, conflict, e
 	it('round-trips reassessment triggers, drops a legacy Source link, keeps the triggers when a correction omits them and clears them when it sends blank text or null', async () => {
 		const api = client(freshUser('api-triggers'));
 		const generation = (await api.detail('AAPL')).body.version.generation;
-		const triggers = 'Guidance cut\nLoss of the largest customer';
+		const triggers = 'Guidance cut\nLoss of the largest customer\nDeparture of the CEO';
 		const created = await api.append('AAPL', {
 			...appendRequest(generation, {
-				reassessmentTriggers: `  ${triggers.replace('\n', '\r\n')} `
+				reassessmentTriggers: `  ${triggers.replaceAll('\n', '\r\n')} `
 			}),
 			sourceUrl: 'https://example.test/sent-by-an-older-page'
 		});
