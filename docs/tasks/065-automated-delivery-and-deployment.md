@@ -412,7 +412,7 @@ merge run would have stopped (pre-write) instead of skipping.
 | 3. Cloudflare deploy token and read-only token | Performed (reported by the PO) |
 | 4. Access service token and *Service Auth* policy | Performed; the Access application was saved only after the first verification (19.1) |
 | 5. Environment secrets; `PRODUCTION_DELIVERY` = `open` | Performed; `PRODUCTION_DELIVERY` is `frozen` again since the failed verification |
-| 6. Read-only `mode: verify` run against 4.0.0 | **Failed** on the first run (19.1); one consolidated re-verification follows after the corrections are merged into `main` |
+| 6. Read-only `mode: verify` run against 4.0.0 | **Failed** on the first run (19.1) and on the second (19.2); a further read-only verification follows after the 19.2 corrections are merged into `main` |
 
 **Distinction:** *pipeline enabled* means steps 1–6 completed, with the verification passed. *First
 automated production delivery* is TASK-080 / 4.1.0, and stays pending until it has been delivered and
@@ -452,3 +452,82 @@ Product Owner reset `PRODUCTION_DELIVERY` to `frozen`.
 
 `PRODUCTION_DELIVERY` stays `frozen` until the corrections are merged into `main`. Then the Product
 Owner performs one consolidated read-only verification (step 6).
+
+### 19.2 Second verification and corrections (2026-12-27)
+
+The second read-only `mode: verify` ran on `main` commit `aaa4e73`. Nothing was deployed or
+published, and `PRODUCTION_DELIVERY` is `frozen`.
+
+- **Passed:**
+  - the preflight, with both production Worker versions unchanged;
+  - the unauthenticated document and API redirects to Access;
+  - the authenticated document: exact version 4.0.0, title, `main`, `no-store`, committed CSP with
+    matching script nonce, security headers;
+  - the machine-identity rejection (application 401 `UNAUTHENTICATED`, API security headers).
+
+  The Access correction from 19.1 is confirmed. No further authentication or credential change is
+  needed.
+- **Failed:** four mandatory smoke checks, from two issues.
+
+**1. Private endpoints.** All three answered `HTTP 404 (text/html), no Cloudflare 1042 marker`. The
+19.1 rule, which made the marker mandatory, is replaced, as the Product Owner directed: delivery no
+longer depends on the wording of Cloudflare's error page.
+
+- *Correction:* a private endpoint passes only with HTTP 404 **and** this run's preflight confirming
+  that it is disabled.
+- `privateEndpointsDisabled` (`preflight.mjs`) requires a passing preflight in which the live
+  subdomain checks (`app-exposure`, `store-exposure`) and the committed configuration checks
+  (`committed-app-config`, `committed-store-config`) all passed.
+- The preflight step outputs `private_endpoints`, and the smoke step receives it as
+  `PRIVATE_ENDPOINTS`.
+- A 404 without the confirmation fails, because the storage Worker itself answers 404. Any other
+  status fails.
+- The 1042 marker (`hasCloudflare1042Marker`) is reported in the detail as a diagnostic only.
+- The configuration preflight and its fail-closed behaviour are unchanged.
+
+**2. Immutable asset discovery** (`no immutable asset referenced`).
+
+- *Reproduction:* the application source, `package.json` and lockfile are unchanged since the 4.0.0
+  commit `e1118602`. The current tree was built (`npm run build`) and its SSR document captured from
+  the built Worker (`npm run preview`). The document references every hashed asset relatively, as
+  `./_app/immutable/...`, in the `modulepreload` links and in the inline `import(...)` calls. The
+  captured asset answers `public, immutable, max-age=31536000`.
+- *Cause:* SvelteKit's default `paths.relative` emits these relative references. The discovery
+  pattern accepted only root-relative `"/_app/immutable/..."` references. The earlier test fixture was
+  hand-written with root-relative paths, so it did not reveal this.
+- *Correction:* `immutableAssetPath` (`smoke.mjs`) accepts `./_app/immutable/` and `/_app/immutable/`
+  references and resolves them against the document path `/`. It keeps only a same-origin path that
+  is still under `/_app/immutable/` after resolution, so another host, a protocol-relative URL or a
+  `..` escape (also percent-encoded) fails closed.
+- The request still goes through the origin-checked credential path. The `Cache-Control` assertion is
+  unchanged.
+- There is no HTML parser, browser automation or new dependency.
+
+**Evidence and regression coverage**
+
+- The captured document is committed byte for byte as `scripts/delivery/fixtures/document-4.0.0.html`
+  and excluded from Prettier. It contains no personal data; only its nonce and build timestamp vary
+  between builds.
+- `smoke.spec.ts`:
+  - runs the whole suite against the real document (all mandatory checks pass, the asset
+    `/_app/immutable/entry/start.BgeZFvxj.js` is requested on the application origin, eight
+    requests);
+  - checks discovery: relative and root-relative references are accepted; cross-origin,
+    protocol-relative, `..` and `%2e%2e` references are rejected; with no asset the check fails
+    without a request;
+  - checks the private endpoints: 404 with confirmation passes; 404 without confirmation fails, even
+    with the marker; 200, 302, 401, 403 and 500 fail with sanitized details;
+  - checks the marker as a diagnostic.
+- `preflight.spec.ts`: there is no confirmation for an exposed or unreadable subdomain, a frozen
+  interlock or a missing committed check.
+- `workflow.spec.ts`: the smoke step's `PRIVATE_ENDPOINTS` comes from this run's preflight step.
+- Each new assertion was checked against a temporary revert of its correction, and each failed. With
+  the old pattern, the real document reproduces `no immutable asset referenced`.
+- The runbook's smoke-test table (`docs/operations/deployment.md`) is updated. The request budget is
+  unchanged (eight, at most 12).
+- **CodeQL compatibility:** all HTML handling is inspection only, with no replacement or filtering.
+  The new fixtures are explicit or captured, never derived by rewriting HTML.
+- **Local checks:** `npx vitest run scripts/` passed (9 files, 164 tests). `npm run lint` passed.
+  `npm run check` reported 0 errors and 0 warnings. CI and CodeQL on the pull request are pending.
+
+`PRODUCTION_DELIVERY` stays `frozen` until these corrections are merged into `main`.
