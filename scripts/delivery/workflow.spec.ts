@@ -127,7 +127,14 @@ describe('production delivery workflow', () => {
 		);
 		expect(delivery).not.toContain('continue-on-error');
 		expect(delivery).not.toMatch(/set -x|set -o xtrace|ACTIONS_STEP_DEBUG/);
-		expect(delivery).not.toContain('cache: npm');
+		expect(delivery).not.toMatch(/^\s+cache:/m);
+		// setup-node caches npm automatically by default; every delivery job disables it.
+		for (const job of Object.values(deliveryJobs)) {
+			expect(job.match(/uses: actions\/setup-node@/g)).toHaveLength(1);
+			expect(job).toMatch(
+				/uses: actions\/setup-node@\S+.*\n(?: {8,}[^\s-].*\n)*? {10}package-manager-cache: false\n/
+			);
+		}
 	});
 
 	it('never interpolates event or input data into a shell command', () => {
