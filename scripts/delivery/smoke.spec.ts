@@ -127,6 +127,9 @@ function failed(result: { checks: Array<{ id: string; status: string }> }) {
 	return result.checks.filter((item) => item.status === 'fail').map((item) => item.id);
 }
 
+// Shape of Cloudflare's HTML error page for a disabled workers.dev or preview URL (error 1042).
+const CLOUDFLARE_1042_PAGE = `<!DOCTYPE html><html lang="en-US"><head><title>Worker threw exception | watchlist-research-store.example.workers.dev | Cloudflare</title></head><body><div id="cf-error-details"><h1><span data-translate="error">Error</span><span class="cf-error-code">1042</span></h1><h2 class="cf-subheadline">watchlist-research-store.example.workers.dev</h2></div></body></html>`;
+
 const document =
 	(html = HTML, headers: Record<string, string> = DOCUMENT_HEADERS) =>
 	() =>
@@ -179,6 +182,60 @@ describe('smoke tests', () => {
 	it('fail when the storage Worker or a preview URL answers', async () => {
 		const result = await smoke({ private: () => new Response('hello', { status: 404 }) });
 		expect(failed(result)).toEqual(['store-private', 'store-preview', 'app-preview']);
+	});
+
+	it('accept Cloudflare error 1042 for the private endpoints as plain text or as the HTML error page', async () => {
+		for (const response of [
+			() =>
+				new Response('error code: 1042', {
+					status: 404,
+					headers: { 'content-type': 'text/plain' }
+				}),
+			() =>
+				new Response(CLOUDFLARE_1042_PAGE, {
+					status: 404,
+					headers: { 'content-type': 'text/html; charset=UTF-8' }
+				})
+		]) {
+			const result = await smoke({ private: response });
+			expect(failed(result)).toEqual([]);
+			expect(result.checks.find((item) => item.id === 'store-private')?.detail).toMatch(
+				/^HTTP 404 \(text\/(plain|html)\), Cloudflare 1042$/
+			);
+		}
+	});
+
+	it('never accept a 404 without the 1042 marker, nor the marker without a 404', async () => {
+		for (const response of [
+			// The storage Worker's own answer: an empty 404 means the Worker is reachable.
+			() => new Response(null, { status: 404 }),
+			() =>
+				new Response('<h1>Not found</h1>', {
+					status: 404,
+					headers: { 'content-type': 'text/html' }
+				}),
+			() => new Response('error code: 10420', { status: 404 }),
+			() => new Response('error code: 1042', { status: 200 }),
+			() =>
+				new Response(CLOUDFLARE_1042_PAGE, {
+					status: 403,
+					headers: { 'content-type': 'text/html' }
+				})
+		]) {
+			const result = await smoke({ private: response });
+			expect(failed(result)).toEqual(['store-private', 'store-preview', 'app-preview']);
+		}
+		const detail = (
+			await smoke({
+				private: () =>
+					new Response(CLOUDFLARE_1042_PAGE, {
+						status: 200,
+						headers: { 'content-type': 'text/html' }
+					})
+			})
+		).checks.find((item) => item.id === 'store-private')?.detail;
+		expect(detail).toBe('HTTP 200 (text/html), no Cloudflare 1042 marker');
+		expect(detail).not.toContain('workers.dev');
 	});
 
 	it('stop without reading the body when the machine identity is accepted as a user', async () => {
