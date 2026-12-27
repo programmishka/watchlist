@@ -5,11 +5,12 @@
 > persistence infrastructure (TASK-049) and the application services and REST API (TASK-050): the private storage Worker with its SQLite-backed
 > Durable Object, the application-owned repository and adapter, local development and the
 > integration tests. It is described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)
-> and [`docs/development/research-api.md`](../development/research-api.md); it is **not deployed** and no UI uses
-> it. TASK-051 added the first UI part (per-stock status indicators and the detail drawer, realized in
+> and [`docs/development/research-api.md`](../development/research-api.md). It is **in production since release
+> 4.0.0** (TASK-058, 2026-12-24). TASK-051 added the first UI part (per-stock status indicators and the detail drawer, realized in
 > [`ARCHITECTURE.md` §10.6](../../ARCHITECTURE.md#106-research-workspace-indicators-and-detail-drawer)).
-> TASK-052 added the Research Overview and TASK-053 the read-only review history in the drawer (both realized in the same section). The running system is the KV-based
-> Valuation application described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
+> TASK-052 added the Research Overview and TASK-053 the read-only review history in the drawer (both realized in the same section). The running production system is
+> described in [`ARCHITECTURE.md`](../../ARCHITECTURE.md); parts of this design that it does not describe are
+> not implemented.
 >
 > This document is the **authoritative** consolidated description of the accepted Research
 > target design. It replaces reading the revision chain in
@@ -434,8 +435,8 @@ per-object procedure, and no recovery endpoint may be added to the product.
 > **Realized locally (TASK-073, [ADR-017](../decisions/ADR-017-research-recovery-gate.md)):** the
 > maintenance gate is a configuration-driven recovery gate inside the storage object, described in
 > [`ARCHITECTURE.md` §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed).
-> Renewal is performed by that gate when the operator changes the recovery epoch. It is not deployed
-> to production. It was demonstrated on the Cloudflare candidate with a small synthetic dataset
+> Renewal is performed by that gate when the operator changes the recovery epoch. It is in production
+> since 4.0.0; no production recovery has been run. It was demonstrated on the Cloudflare candidate with a small synthetic dataset
 > (TASK-056 B3); maximum-capacity recovery is open (TASK-077).
 
 ---

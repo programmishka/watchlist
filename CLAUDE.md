@@ -76,9 +76,14 @@ to review and commit manually.
 
 ## Deployment and Remote Resources
 
-Production deployment is a Product Owner action.
+Production deployment is a Product Owner action. Once the automated delivery (ADR-018) is enabled,
+the Product Owner's merge of a reviewed release PR into `main` authorizes the routine deployment of
+that commit by the *Production Delivery* workflow; nothing else does. That authorization covers only
+the workflow, never the agent.
 
 - Do not run `npm run deploy` or `wrangler deploy` against production.
+- Do not dispatch, re-run or cancel the *Production Delivery* workflow, and do not change the GitHub
+  environment `production`, its secrets or variables.
 - Do not create, modify or delete remote Cloudflare resources (Workers,
   KV namespaces, Durable Objects, Secrets, Access policies), and do not
   access production data, unless the task explicitly authorizes a bounded
@@ -242,7 +247,9 @@ and "Development and pull request workflow".
   pushes and requires a successful `CI Gate` check and CodeQL code-scanning
   results before a merge. PR and post-merge CI, and CodeQL, have succeeded on
   GitHub. Details: development guide, section "Branch protection". Automated
-  deployment is TASK-065 scope and does not exist yet.
+  deployment is the separate workflow `delivery.yml` (ADR-018, TASK-065). It is the only workflow
+  with credentials, and only for `main` through the `production` environment. `ci.yml` stays
+  verification only.
 
 ## Security
 

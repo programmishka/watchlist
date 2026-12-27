@@ -5,7 +5,7 @@ differently:
 
 | Data | Store | Native backup | Native restore | State of this runbook |
 | --- | --- | --- | --- | --- |
-| Watchlists and Target Prices (Valuation) | Workers KV, two JSON values per user ([ARCHITECTURE.md §8.1](../../ARCHITECTURE.md#81-model)) | Wrangler `kv key get` / `kv bulk get` | Wrangler `kv key put --path` | **Validated locally with synthetic data** (TASK-056); never run against production |
+| Watchlists and Target Prices (Valuation) | Workers KV, two JSON values per user ([ARCHITECTURE.md §8.1](../../ARCHITECTURE.md#81-model)) | Wrangler `kv key get` / `kv bulk get` | Wrangler `kv key put --path` | **Validated locally with synthetic data** (TASK-056); backup and restore demonstrated on the candidate (TASK-056 B5); **backup run once against production** (TASK-058, 2026-12-24, read-only); restore never run against production |
 | Research reviews | One SQLite-backed Durable Object per user in the private Worker `watchlist-research-store` ([ARCHITECTURE.md §8.3](../../ARCHITECTURE.md#83-research-storage-and-api-implemented-not-deployed)) | Documented `cf durable-objects export` (untested) | Point-in-time recovery API, **callable only from code inside the object** | **Demonstrated on the Cloudflare candidate with a small synthetic dataset** (TASK-056 B3, 2026-12-23; recovery gate, [Research](#research)); never run against production; maximum-capacity recovery not demonstrated (TASK-077, 4.0.0 release gate) |
 
 Rules that apply to every procedure here:
@@ -22,6 +22,15 @@ Rules that apply to every procedure here:
   Target Prices and review text. They never go into the repository, chat, tickets, CI artifacts or
   synced folders.
 
+**Backups and releases** ([automated delivery](deployment.md#automated-production-delivery-task-065),
+TASK-065). A routine release that changes no persistence needs no new production backup. A release
+whose notes declare `Production backup: required` keeps this manual gate. The delivery stops before
+any production access, the Product Owner takes the Valuation backup below, and only then dispatches
+the delivery with `confirm_backup=<version>`. Backups are never automated, never uploaded to GitHub
+artifacts, logs or caches, and no production user identifier is put into CI. A KV backup is **not**
+a Research backup: Research is recovered only through point-in-time recovery and the recovery gate
+(below). Restores and PITR are never automated.
+
 ## Incident checklist (both stores)
 
 1. **Identify.** What is wrong (lost, corrupted or unexpected data), for which user, since when,
@@ -34,9 +43,16 @@ Rules that apply to every procedure here:
    If the user can re-enter a few values, that is usually safer than a restore.
 3. **Record the decision**: user (by an internal label, not the identifier), store, restore point,
    expected loss, approver, time (UTC).
-4. **Quiesce writes** for that user (below), take a **pre-restore backup**, restore, verify, reopen.
-5. **Inform the user** what was restored and which later changes they must re-enter.
-6. **Delete backup copies** when the retention period ends (below).
+4. **Freeze automated delivery before any production recovery action.** Set the GitHub environment
+   variable `PRODUCTION_DELIVERY` (environment `production`) to `frozen`. Then wait until no
+   *Production Delivery* run is queued or in progress (Actions tab); a run that is already in progress
+   is never cancelled midway. The variable is **not a lock**: each run reads it once, when its job
+   starts. It only stops runs that start later, which is why the wait is mandatory
+   ([recovery freeze](deployment.md#recovery-freeze)). Set it back to `open` only after the recovery
+   is complete.
+5. **Quiesce writes** for that user (below), take a **pre-restore backup**, restore, verify, reopen.
+6. **Inform the user** what was restored and which later changes they must re-enter.
+7. **Delete backup copies** when the retention period ends (below).
 
 ---
 
@@ -104,10 +120,10 @@ Run from the repository root (Wrangler resolves the `WATCHLIST_KV` binding from 
 umask 077
 USER_ID="$(cat "$DIR/user-id")"        # the verified sub; never typed into chat or history
 # 1. Which of the two keys exist (exact names; authoritative for absence)
-npx wrangler kv key list --binding WATCHLIST_KV --remote --prefix "user:$USER_ID:" > "$DIR/keys.json"
+npx wrangler kv key list --binding WATCHLIST_KV --remote --prefix "user:${USER_ID}:" > "$DIR/keys.json"
 # 2. Raw bytes of each key that exists (no --text: bytes are written unchanged)
-npx wrangler kv key get "user:$USER_ID:watchlists"    --binding WATCHLIST_KV --remote > "$DIR/watchlists.bin"
-npx wrangler kv key get "user:$USER_ID:target-prices" --binding WATCHLIST_KV --remote > "$DIR/target-prices.bin"
+npx wrangler kv key get "user:${USER_ID}:watchlists"    --binding WATCHLIST_KV --remote > "$DIR/watchlists.bin"
+npx wrangler kv key get "user:${USER_ID}:target-prices" --binding WATCHLIST_KV --remote > "$DIR/target-prices.bin"
 # 3. Manifest
 shasum -a 256 "$DIR"/*.bin > "$DIR/manifest.sha256"
 ```
@@ -116,6 +132,12 @@ shasum -a 256 "$DIR"/*.bin > "$DIR/manifest.sha256"
 `Value not found` to standard output (observed with Wrangler 4.172.1). A backup file is therefore
 valid only for a key that `keys.json` lists. For a key not listed, delete its `.bin` file and record
 the key as **absent** in the case record. Never restore a `Value not found` file.
+
+**Always write `${USER_ID}` with braces before a `:`.** In zsh (the macOS default shell),
+`"user:$USER_ID:watchlists"` is read as variable modifiers (`:w`, `:a`, `:t`, …) and addresses a
+different key; a read then fails with `404` and a write or delete would hit the wrong key. Observed
+in the TASK-058 production backup (2026-12-24): both reads failed harmlessly and were repeated with
+braces.
 
 Alternative: `wrangler kv bulk get <keys-file>` (open beta) returns a JSON object whose `value` is the
 exact string for present keys and `null` for absent ones; it gave byte-identical values locally.
@@ -133,10 +155,10 @@ procedure above (it is the rollback of the restore), and the files to restore ma
 
 ```sh
 shasum -a 256 -c "$DIR/backup/manifest.sha256"     # stop if anything differs
-npx wrangler kv key put "user:$USER_ID:watchlists"    --path "$DIR/backup/watchlists.bin"    --binding WATCHLIST_KV --remote
-npx wrangler kv key put "user:$USER_ID:target-prices" --path "$DIR/backup/target-prices.bin" --binding WATCHLIST_KV --remote
+npx wrangler kv key put "user:${USER_ID}:watchlists"    --path "$DIR/backup/watchlists.bin"    --binding WATCHLIST_KV --remote
+npx wrangler kv key put "user:${USER_ID}:target-prices" --path "$DIR/backup/target-prices.bin" --binding WATCHLIST_KV --remote
 # For a key recorded as ABSENT in the backup (exact absence, not an empty document):
-#   npx wrangler kv key delete "user:$USER_ID:<watchlists|target-prices>" --binding WATCHLIST_KV --remote
+#   npx wrangler kv key delete "user:${USER_ID}:<watchlists|target-prices>" --binding WATCHLIST_KV --remote
 ```
 
 Restore only the document(s) that need restoring; the two documents have no cross-document invariant
@@ -230,7 +252,14 @@ unaffected. The first deployment of the gate has the same one-time effect.
 
 1. One recovery at a time, from the checklist; the plan, the epoch values and the case record are kept
    in the secure working location, never in the repository, chat or tickets.
-2. **Freeze storage-Worker deployments and rollbacks** from step 3 to step 11. A rollback to a version
+2. **Freeze storage-Worker deployments and rollbacks** from step 2 to step 11. **Before step 2**,
+   freeze the automated delivery as in [incident checklist](#incident-checklist-both-stores) step 4:
+   set `PRODUCTION_DELIVERY` to `frozen`, then wait until no *Production Delivery* run is queued or in
+   progress. The variable is a job-start snapshot, not an atomic lock, so a run that started earlier
+   does not see it. Set it back to `open` only after step 11. The automated delivery also refuses to
+   run while a plan Secret or a Cron Trigger exists. After the recovery it stops at the version check
+   until the new versions are acknowledged ([recovery freeze](deployment.md#recovery-freeze)). A
+   rollback to a version
    without the gate, or a reverted epoch, would skip the renewal in the restored object (other objects
    then close with `epoch_reverted`). Whether a rollback restores earlier Secret values is undocumented.
 3. **Never reuse or revert an epoch value**; use the current UTC time, later than every earlier value.

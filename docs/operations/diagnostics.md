@@ -29,6 +29,14 @@ This streams structured events as JSON. You can filter with `jq`, for example:
 npx wrangler tail | jq 'select(.logs[]?.message[]? | tostring | contains("2330.TW"))'
 ```
 
+**Automated delivery evidence.** Each *Production Delivery* run (GitHub Actions) writes its result
+to the run's job summary: decision and risk class, the preflight table, deployed version IDs and
+times, smoke-test results, and the checks that were skipped or unavailable. A failed run notifies by
+GitHub's normal workflow notification. The summary contains no hostname, token, Secret value, user
+identifier or production data. After every delivery (each one deploys the storage Worker), check this
+Worker's logs for gate failures (below), because the smoke tests cannot reach Research
+([deployment](deployment.md#smoke-tests)).
+
 ## Reproducing a reported symbol issue
 
 1. Open Workers Logs or start `npx wrangler tail`.

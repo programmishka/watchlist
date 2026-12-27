@@ -11,8 +11,9 @@
 //                storage Worker by script name, and binding to a not-yet-deployed script
 //                is not verified.
 // A failing step stops the sequence immediately; nothing after it starts, and the
-// failing exit status is propagated. Deployment is a human, Product Owner action:
-// this script only sequences the commands and is never run by automation.
+// failing exit status is propagated. A manual deployment is a Product Owner action. The
+// automated delivery (ADR-018, scripts/delivery/) reuses the same steps and runner for its
+// two remote steps, with its own verified build and a per-step verification.
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -28,12 +29,13 @@ export const DEPLOYMENT_STEPS = Object.freeze([
 
 /**
  * @param {{ steps?: ReadonlyArray<{name: string, command: string, remote: boolean}>,
- *           run: (command: string) => number,
+ *           run: (command: string, step: {name: string, command: string, remote: boolean}) =>
+ *             number | Promise<number>,
  *           log?: (message: string) => void,
  *           dryRun?: boolean }} options
- * @returns {{ ok: true } | { ok: false, failedStep: string, status: number }}
+ * @returns {Promise<{ ok: true } | { ok: false, failedStep: string, status: number }>}
  */
-export function runOrderedDeployment({
+export async function runOrderedDeployment({
 	steps = DEPLOYMENT_STEPS,
 	run,
 	log = console.log,
@@ -44,7 +46,7 @@ export function runOrderedDeployment({
 		if (dryRun) {
 			continue;
 		}
-		const status = run(step.command);
+		const status = await run(step.command, step);
 		if (status !== 0) {
 			log(
 				`[deploy] step "${step.name}" failed (exit ${status}); the remaining steps were NOT started`
@@ -61,6 +63,6 @@ function runShell(command) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const dryRun = process.argv.includes('--dry-run');
-	const result = runOrderedDeployment({ run: runShell, dryRun });
+	const result = await runOrderedDeployment({ run: runShell, dryRun });
 	process.exit(result.ok ? 0 : result.status || 1);
 }

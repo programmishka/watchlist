@@ -1,6 +1,6 @@
 # TASK-056 Phase B — Remote Operational Verification
 
-**Status:** Ready for B0 only  
+**Status:** Done (B0–B7 complete; B7 executed under Approval D, 2026-12-25)  
 **Prerequisites:** TASK-056 Phase A, TASK-072, TASK-073 and TASK-074; verify their actual CI and acceptance status.  
 **Release:** 4.0.0  
 **Findings:** R1, SDI-07
@@ -2265,3 +2265,220 @@ process remains. The local filter and snippet files stay in the operations folde
   - the version, release PR and tag choices;
   - the TASK-058 scope split.
 - **Stopped at the TASK-058 execution approval gate.**
+
+## 23. B7 candidate cleanup procedure (prepared 2026-12-25)
+
+**State:** executed 2026-12-25 (§23.5–23.7). As prepared: TASK-058 was accepted on 2026-12-25 (production verified),
+so the precondition of §20.2 is met. Every destructive step needs **Approval D**, which lists the exact
+resources below. Approval of one step is not approval of the next (§2).
+
+### 23.1 Scope
+
+| # | Resource | Kind | Destructive effect | Who |
+| --- | --- | --- | --- | --- |
+| 1 | `watchlist-candidate` | Application Worker | Its code, versions, `workers.dev` hostname and its two Secrets | Agent (Wrangler) |
+| 2 | `watchlist-candidate-research-store` | Storage Worker with the `ResearchStore` Durable Object class | **Permanently deletes the synthetic Research data of S1 and S2** | Agent (Wrangler) |
+| 3 | `watchlist-candidate-kv` | KV namespace (title) | Synthetic S1 and S2 Valuation documents | Agent (Wrangler, by namespace ID) |
+| 4 | Candidate Access application and its candidate-only policy | Zero Trust | Access protection of the candidate hostname; no longer needed once 1 is gone | Product Owner (dashboard) |
+| 5 | Synthetic users S1 and S2 | Zero Trust users and seats | Frees the two seats | Product Owner (dashboard) |
+| 6 | `~/Developer/watchlist-operations` | Local folder (mode 700) | Candidate configurations, logs, tail captures, case record, synthetic datasets and backups | Agent, after the redacted summary (23.3, step 8) |
+
+**Out of scope:**
+
+- Never touched: every production resource (`watchlist`, `watchlist-research-store`, the KV namespace
+  `watchlist-production`, the production Access application and policy, the account and team
+  settings).
+- **Not candidate artifacts:**
+  - the production backup `~/watchlist-ops/case-058-20261224`: kept until 2027-01-23 (TASK-058 §23.3);
+  - the release clone `~/watchlist-release-4.0.0`: part of the separate repository cleanup.
+
+### 23.2 Safety rules
+
+- Run every Wrangler command in an **empty temporary directory**, with no `wrangler.jsonc`, and
+  always name the target explicitly. A bare `wrangler delete` or a `kv … --binding WATCHLIST_KV` in
+  the repository would resolve the **production** configuration.
+- Delete the KV namespace only with `--namespace-id`, never with `--binding`. First check that the ID
+  belongs to the title `watchlist-candidate-kv` and differs from the production namespace ID in
+  `wrangler.jsonc`.
+- Never use `--force`. A dependency error means that something still binds the target.
+- Delete the application before the storage Worker (§10).
+- Write results to files. Print no identifiers, team domain or account values.
+
+**Stop** (no further deletion; record and report) on any of these:
+
+- a name, title or ID does not match;
+- any production version, Secret name, binding or Access setting changes;
+- a deletion error;
+- a prompt for anything other than the named target;
+- a candidate hostname still answering with anything but `1042` after cleanup.
+
+### 23.3 Steps
+
+**B7-0 — Read-only preflight (agent and Product Owner):**
+
+1. `wrangler whoami`: the same single account.
+2. `wrangler deployments list --name watchlist-candidate` and `--name
+   watchlist-candidate-research-store`: both exist. Record the active version IDs.
+3. `wrangler kv namespace list`: exactly `watchlist-production` and `watchlist-candidate-kv`. Record the
+   candidate ID locally.
+4. Production snapshot:
+   - `watchlist` `fb57b7a1` and `watchlist-research-store` `6e11c34d`, each at 100 %;
+   - Secret names unchanged;
+   - production `/` returns `302` to Access, and the storage Worker returns `1042`.
+5. Dashboard (Product Owner):
+   - note the name of the candidate Access application, its policy and whether that policy is used
+     by any other application. **Stop** if the production application uses it;
+   - note the production Access application's policies and allowed identities, for comparison
+     afterwards.
+
+**B7-1 — Application Worker:** `wrangler delete watchlist-candidate --dry-run`, then
+`wrangler delete watchlist-candidate`. If Wrangler asks for confirmation, check the name before
+confirming. Verify that `deployments list --name watchlist-candidate` reports that the Worker does not
+exist.
+
+**B7-2 — Storage Worker:** `wrangler delete watchlist-candidate-research-store --dry-run`, then the
+same without `--dry-run`. Verify that the Worker no longer exists. Dashboard (Product Owner): no
+Durable Object namespace of the candidate store remains. **Stop** if Cloudflare refuses the deletion
+because of the Durable Object class: report it, and do not improvise a `deleted_classes` migration.
+
+**B7-3 — KV namespace:** `wrangler kv namespace delete --namespace-id <candidate ID from B7-0>`.
+Verify that `kv namespace list` shows only `watchlist-production`.
+
+**B7-4 — Access (Product Owner, Zero Trust dashboard):**
+
+1. Delete the candidate Access application.
+2. Delete its candidate-only policy, if it is a separate reusable policy that no other application
+   uses.
+
+**B7-5 — Synthetic users (Product Owner):**
+
+1. Remove S1 and S2 from Zero Trust users (revoke their sessions and seats).
+2. Confirm that the production identity is still listed and that the production Access application's
+   policy is unchanged against B7-0.
+
+**B7-6 — Final verification (read-only):**
+
+- Production is identical to the B7-0 snapshot: versions, Secret names, `302` and `1042`.
+- The candidate hostname, its short version hostnames and a nonexistent control name each return
+  `1042`.
+- Dashboard (Product Owner): Cron Triggers 0 of 5 account-wide.
+- One authenticated production page load by the Product Owner (no further test).
+
+**B7-7 — Local cleanup (agent):**
+
+1. Write a redacted summary of the candidate case record into this record: dates, step results,
+   resource counts; no identifiers, team domain, AUD, account subdomain or synthetic content.
+2. Delete `~/Developer/watchlist-operations`. It holds only candidate and synthetic data, so an
+   ordinary deletion is enough; the secure-destruction rule applies to real user backups.
+3. Confirm that `~/watchlist-ops/case-058-20261224` (production backup) is untouched.
+
+**B7-8 — Records:**
+
+- Gate table and verdict of §10 for Phase B, plus the B7 result, in this record.
+- ROADMAP rows 15 and 16, and `deployment.md` (the candidate no longer exists).
+- `ARCHITECTURE.md` only if it names the candidate as existing (it does not today).
+- TASK-056 is set to `Done` only after the Product Owner accepts B7.
+
+### 23.4 Budget
+
+Deletions only:
+
+- 3 Wrangler deletions (2 Workers, 1 KV namespace);
+- about 8 read-only Wrangler listings;
+- about 10 unauthenticated `curl` requests;
+- no KV reads or writes, Durable Object calls, provider requests, deployments or Secret changes.
+
+**Rollback:** none. Every deletion is permanent and the candidate data is synthetic. Recreating the
+candidate would need a new B1-C.
+
+**Stopped at Approval D.** Nothing has been deleted.
+
+### 23.5 B7 execution record (Approval D, 2026-12-25)
+
+Approval D was granted by the Product Owner on 2026-12-25 for exactly the resources of §23.1. The
+loss of the synthetic S1 and S2 data was explicitly accepted. Times are UTC.
+
+The agent ran every Wrangler command from an empty directory under `/tmp`, after checking that
+neither it nor any parent directory held a Wrangler configuration. Every target was named
+explicitly. `--force` was never used.
+
+| Step | Time | Result |
+| --- | --- | --- |
+| B7-0 preflight | 12:32:53 | Same single account. Candidate application `c0b1867e` and storage `72729ffb` active (the B5-4 versions). The candidate application bound only the candidate storage Worker and the candidate KV namespace (`"eu"`). KV: exactly `watchlist-production` and `watchlist-candidate-kv`; the candidate ID was unique for its title, differed from the production ID in `wrangler.jsonc` and matched the local candidate configuration. Production snapshot: `watchlist` `fb57b7a1` and `watchlist-research-store` `6e11c34d`, each at 100 %; Secret names unchanged; production `/` `302`, storage `1042` |
+| B7-1 application | 12:33:34–12:33:39 | `wrangler delete watchlist-candidate`: dry run, then exit 0 ("Successfully deleted"). Wrangler confirmed non-interactively (fallback `yes`). Afterwards the Worker does not exist |
+| B7-2 storage Worker | 12:33:45–12:33:51 | `wrangler delete watchlist-candidate-research-store`: dry run, then exit 0. Afterwards the Worker does not exist; the synthetic Research data is deleted. Wrangler warned that it could not check for Cloudflare Container applications (`Unauthorized`: the OAuth token has no containers scope). Not applicable: the candidate store configuration declared no containers |
+| B7-3 KV namespace | 12:34:02–12:34:03 | The title was re-checked for the ID right before deletion, then `wrangler kv namespace delete --namespace-id <candidate ID>` ran with exit 0. Only `watchlist-production` remains |
+| B7-6 verification (agent part) | after 12:34 | Production identical to B7-0: versions, Secret names and the application bindings (`RESEARCH_STORE` in `watchlist-research-store`, production KV, `ASSETS`, `"eu"`). Production `/` `302`, storage Worker `1042`. The candidate application, the candidate storage Worker, both candidate version hostnames and a nonexistent control name all return `1042` |
+
+**Redacted summary of the candidate case record** (written before the local folder was deleted; no
+identifiers, team domain, AUD, account subdomain or synthetic content):
+
+- **Lifetime:** created 2026-12-22 12:41 (B1-C), deleted 2026-12-25 12:34.
+- **Storage Worker:** 7 versions (B1-C upload; B3 hold, plan, epoch, restore, open and plan
+  deletion; B5-4 redeploy).
+- **Application:** 4 versions (B1-C upload, AUD Secret, `workers_dev` deployment; B5-4 redeploy).
+- **Recovery epochs:** 2, the initial one and the B3 renewal. Both were only ever moving forward.
+- **Temporary Cron Trigger:** one, during B3 (added, missing once, re-added, removed by the
+  Product Owner on 2026-12-23).
+- **KV writes on the candidate:** 2 (B4-1 test document, B5-2 restore). Production KV was never read
+  or written by Phase B.
+- **Every stop and decision** of the case record is already in §13–§22. The case record added no
+  finding that is not recorded there.
+- **Local folder before deletion:** 71 files (about 5 MB): candidate configurations, deploy and
+  Secret-change logs, tail captures, filters and snippets, the synthetic P6 dataset, synthetic
+  backups and the case record.
+  - Checked before deletion (local, counts only): 0 files containing the production user identifier,
+    0 containing the production KV ID, 0 matching a production backup hash, and no Secrets files.
+
+**Product Owner part (dashboard, confirmed 2026-12-25):**
+
+- B7-0 step 5: the candidate Access policy was not used by the production application.
+- B7-4: the candidate Access application and its candidate-only policy were deleted.
+- B7-5: the synthetic users S1 and S2 were removed and their seats freed. The production Access
+  application, its policy and the production identity are unchanged.
+- B7-2 check: no Durable Object namespace of the candidate store remains.
+- B7-6: Cron Triggers 0 of 5; one authenticated production page load works.
+
+**B7-7 local cleanup:** `~/Developer/watchlist-operations` was deleted at 12:34:59, after this
+summary. Untouched:
+
+- the production backup `~/watchlist-ops/case-058-20261224` (its SHA-256 manifest still verifies;
+  kept until 2027-01-23);
+- the release clone `~/watchlist-release-4.0.0` (`e111860`, clean);
+- the Git tag `4.0.0` and the GitHub release.
+
+**Resources used in B7:**
+
+- 3 deletions (2 Workers, 1 KV namespace), plus 2 dry runs;
+- 12 read-only Wrangler listings and views;
+- 11 unauthenticated `curl` requests;
+- 0 KV reads or writes, Durable Object calls, provider requests, deployments or Secret changes.
+
+The budget of §23.4 estimated about 8 listings. The extra ones were the re-check of the KV title
+right before deletion and the binding checks.
+
+### 23.6 Phase B gate summary and verdict
+
+| Step | Status | Evidence | Limitations |
+| --- | --- | --- | --- |
+| B0 Preparation | PASS | §13 | — |
+| B1-R Read-only inventory | PASS | §14 | Dashboard readings by the Product Owner |
+| B1-C Candidate creation | PASS | §15 | — |
+| B2 Access and HTTP | PASS with limitations (conditionally accepted) | §16 | Follow-ups TASK-075 and TASK-076, both done and verified in B5-4 |
+| B3 Research recovery | PASS for a small synthetic dataset | §18 | **R1 closed for the demonstrated size only**; maximum capacity NOT VERIFIED (TASK-077) |
+| B4 Market-data scale | PARTIAL (stopped after Stages A and B1 by decision) | §19 | SDI-07 accepted for the demonstrated functional scope; Workers Free CPU enforcement unresolved (TASK-078); provider scalability deferred |
+| B5 Valuation backup and restore, redeploy | PASS | §21, §22 | — |
+| B6 Observability and privacy | PASS with limitations | §22.9 | Log-content counts and a direct generation comparison were unavailable |
+| B7 Cleanup | PASS | §23.5 | Container check unavailable to Wrangler (not applicable) |
+| Production (TASK-058) | PASS | TASK-058 §22–§23 | EU physical placement and billing NOT VERIFIED |
+
+**Verdict: CONDITIONAL**, under the definition in §10. Every mandatory gate that was kept for 4.0.0
+passed. The limitations above are explicit, temporarily accepted residual risks for the single-user
+context (§20, TASK-058 §5.2). They are not resolved. Technical completion of the agreed Phase B
+scope is reached, so TASK-056 is `Done`.
+
+### 23.7 State
+
+- Phase B: **complete**. The candidate environment no longer exists. Production is unchanged by B7.
+- Next: the post-release repository cleanup, after separate approval. Deferred: TASK-057, TASK-065,
+  TASK-077, TASK-078 (ROADMAP).
