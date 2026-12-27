@@ -15,11 +15,17 @@ Status of procedures:
   This includes the storage Worker's first deployment with a JSON `--secrets-file`, `npm run deploy`
   (`scripts/deploy-ordered.mjs`), the private-exposure checks, the smoke test and the log review.
   Results: [TASK-058 record](../tasks/058-production-deployment.md#22-approval-b-execution-record-2026-12-24).
+- **Implemented; enablement approved 2026-12-26, in progress; never run against production yet:**
+  the [automated production delivery](#automated-production-delivery-task-065) (TASK-065, ADR-018).
+  Mock-tested only until its read-only validation run.
 - **Never run in production:** the [rollback procedure](#rollback).
 - **Recovery** of user data is a separate runbook: [backup and recovery](recovery.md).
 
-Deployment is always performed manually by the Product Owner. This project does not automate
-Cloudflare account configuration or deployment (automated deployment is TASK-065).
+Until the automated delivery is enabled, the Product Owner deploys manually. Afterwards the merge of a
+reviewed release PR into `main` authorizes the routine delivery of that commit. The manual procedure
+below stays in use for emergencies and for every change that the automation refuses (critical
+changes, the manual backup gate). The project never automates Cloudflare account configuration,
+Access policies, Secrets, rollback, backup or recovery.
 
 ## Required production configuration
 
@@ -233,6 +239,274 @@ Requests made by pages loaded before the switch can reach the other version for 
 cases fail safely: a 3.x page's `DELETE /api/watchlists/active` gets `405` from 4.0.0 and deletes
 nothing; reloading the page resolves every such case.
 
+## Automated production delivery (TASK-065)
+
+**State:** implemented and mock-tested (TASK-065 Phase A/B), **not enabled**. Nothing in this section
+has run against production. Decision and trust model:
+[ADR-018](../decisions/ADR-018-automated-production-delivery.md).
+
+The workflow *Production Delivery* (`.github/workflows/delivery.yml`) runs `scripts/delivery/cli.mjs`
+in three jobs, each limited to this repository and `main`:
+
+| Job | Credentials | Does |
+| --- | --- | --- |
+| **Plan** | workflow token (read) | Verifies the event (push or dispatch on `main`). Waits up to 60 minutes for the post-merge `CI` run of the **same commit**, which must succeed including `CI Gate`. Finds the [last verified delivery](#release-metadata), classifies every change since then by path, reconciles the version and reads the release notes. Decides *deploy*, *skip*, *verify*, *reconcile* or *stop*. |
+| **Deliver** | environment `production` | `npm ci`, `npm run gen`, `npm run build` (the one build of the commit). Then, immediately before the first write, the [final preflight](#preflight-read-only): CI and the head of `main` rechecked, live production state re-read. Then the [ordered deployment](#deployment-sequence) and the [smoke tests](#smoke-tests). |
+| **Publish** | workflow token (`contents: write`) | Only after a complete, verified deployment and passed mandatory smoke tests: creates the tag, the GitHub release and its delivery record ([release metadata](#release-metadata)). |
+
+Concurrency group `production-delivery`, never cancelled midway. A newer pending run replaces an older
+pending one; that is safe, because every run compares against the last verified delivery, so the
+newest commit carries every undelivered change. A run whose commit is no longer the head of `main`
+skips without writing. The environment has no required reviewer: a successful merge needs no further
+approval.
+
+### Release contract
+
+- **Version:** the root `package.json` version (`x.y.z`), equal to both version fields of
+  `package-lock.json`, later than the last verified delivery. A tag of that version may exist only on
+  the same commit. The tag keeps the existing convention (`4.1.0`, no `v`). The pipeline never bumps a
+  version and never moves or overwrites a tag.
+- **Release notes:** `docs/releases/<version>.md`, reviewed in the release PR. The first heading
+  contains the version and becomes the release name. A `## Delivery` section declares the risk class
+  and the backup decision:
+
+  ```markdown
+  ## Delivery
+
+  - Risk class: standard
+  - Production backup: not required
+  ```
+
+- **What deploys:** any change under `src/` (except `*.spec.ts`), `static/`, `vite.config.ts`,
+  `svelte.config.js`, `tsconfig.json`, `wrangler.jsonc`, `worker-configuration.d.ts`,
+  `package.json`, `package-lock.json` or `.npmrc` (paths only, `scripts/delivery/plan.mjs`).
+  - Documentation (`docs/`, root `*.md`, `LICENSE`) and a fixed list of tooling paths that the build
+    never reads (`tests/`, `spike/`, `.github/`, `.vscode/`, `.claude/`, `scripts/delivery/`, the
+    existing `scripts/dev.*`, `scripts/deploy-ordered.*` and `scripts/bundle-research-store.mjs`, specs,
+    lint, format and test configuration) do not deploy. The run then succeeds without production
+    access.
+  - Any other path, for example a new script or configuration file, stops the run for review: add it to
+    the right list in `plan.mjs` in a reviewed PR.
+
+### Risk classes
+
+The reviewed declaration decides the class. The changed paths set a minimum that the declaration may
+exceed but never undercut; a lower declaration stops the run.
+
+| Class | Minimum from the paths | Treatment |
+| --- | --- | --- |
+| Standard | Any other runtime path, including dependency and version changes | Automatic: preflight, deployment, smoke tests, release |
+| Elevated | `hooks.server.ts`, `auth/`, `persistence/`, `composition/`, `api/auth`, `responseSecurity`, `contentSecurityPolicy`, the Research RPC contract, everything under `src/research-store/` (schema, recovery gate, configuration), `wrangler.jsonc`, `vite.config.ts`, `svelte.config.js`, `.npmrc` | Must be declared at least `elevated`, with the PR's risk assessment and targeted tests. Dependency changes that affect persistence are declared `elevated` by the author. With `Production backup: not required`, delivered automatically. With `required`, stops at the **manual backup gate**: take the backup with the [recovery runbook](recovery.md#backup-procedure-read-only), then dispatch the workflow on `main` with `confirm_backup=<version>` |
+| Critical | Declared only (destructive migration, deletion, restore, PITR, epoch change) | Never automated. Use the manual procedure with its separate approvals, then [reconcile](#failure-handling) |
+
+Critical *configuration* changes are additionally refused by the preflight's committed-configuration
+check, whatever the declaration. Those are changes to a Worker name, the KV or Research binding, the
+jurisdiction, exposure, routes or Cron Triggers, the Durable Object migrations (exactly `v1`) or the
+Secret names. Destructive schema changes are not detected automatically; they rely on the reviewed
+declaration and on CI's schema and recovery compatibility tests.
+
+### Preflight (read-only)
+
+The final preflight runs after the build, as the last step before the first deployment command. It
+re-reads the live state and rechecks that CI succeeded and that `main` still points to the commit. The
+read-only token reads configuration metadata only, never data or Secret values. **Required**: every
+check must pass. An endpoint that fails, answers in an unexpected shape, contains a malformed entry
+or returns only one page of several fails its check; it is never read as an empty list.
+
+- the delivery interlock `PRODUCTION_DELIVERY` = `open`. The value is the one at job start, because a
+  workflow token cannot re-read variables;
+- the committed configurations, read by Wrangler itself (`experimental_readRawConfig`, not redirected,
+  no `env` overrides):
+  - application: name, `workers_dev` on, preview URLs off, no routes or triggers, exactly jurisdiction
+    `eu`, one KV and one Research binding, the Access Secret names;
+  - storage Worker: private, no routes, `crons: []`, exactly migration `v1` (`new_sqlite_classes`),
+    the epoch and hold Secret names;
+- each Worker serves exactly one version at 100 %, equal to the expected state. That state is the last
+  verified delivery (or, for exceptions, the operator's `accept_production_versions`). Setting any
+  Secret creates a new active version, so a hold, an epoch change, a manual deployment or a partial
+  delivery since the last verified delivery always shows up here;
+- the application's bindings: the KV namespace equals the committed ID, the Research binding, `eu`,
+  exactly `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN`, no unknown binding type;
+- the storage Worker's bindings: exactly the epoch and hold Secret names, and **no**
+  `RESEARCH_STORE_RECOVERY_PLAN` (an active recovery);
+- `workers.dev` and preview URLs: application enabled, previews off; storage Worker both off;
+- no Cron Trigger on either Worker; one SQLite `ResearchStore` namespace owned by the storage Worker;
+- no route for either Worker (from the account-level script list, so no zone permission is needed) and
+  no Custom Domain (every entry must name its Worker);
+- for a reconciliation only: each active version's deployment message names the reconciled release
+  and commit ([exceptions](#failure-handling)).
+
+**Not verified, reported:** the epoch and hold *values* (write-only Secrets; covered by the version
+match, the absent plan, the absent Cron Trigger and the interlock; the deployment supplies no Secret),
+and resource headroom (no analytics permission is requested; reported *unavailable*, never zero).
+
+### Deployment sequence
+
+Both Workers deploy on every delivery, in the documented safe order. The steps and the fail-fast
+runner are those of `scripts/deploy-ordered.mjs` (`npm run deploy`): first the storage Worker, then the
+application. The build is the earlier workflow step. Each step is a plain `wrangler deploy` of the
+built commit with a version message naming the release and commit. The new version must be active at
+100 % before the next step starts. Absent by design: `--secrets-file`, `wrangler secret`, rollback,
+retries, Cron Triggers, data operations.
+
+### Smoke tests
+
+At most 12 GET requests with 10-second timeouts and manual redirects, normally eight. The output is
+sanitized: paths and policy facts only, no hostnames, bodies or tokens. No write, review, provider call
+or repeated refresh. The only repetition is a wait of up to five document requests, 15 s apart, while
+the new version propagates. The service token is sent only to the application origin.
+
+| Check | Mandatory |
+| --- | --- |
+| Unauthenticated `/` and `/api/watchlists` redirect to the Access login | yes |
+| Storage Worker `workers.dev`, its preview URL and the application's preview URL answer `1042` | yes |
+| Authenticated document (service token): the version element reads exactly `v<version>`; title, `main`, HTML. The security headers and `no-store` equal the committed values (`responseSecurity.ts`). The enforced CSP equals the committed directives (`contentSecurityPolicy.ts`) plus exactly one `script-src` nonce, which every script element carries | yes |
+| A referenced `/_app/immutable/` asset carries `public, immutable, max-age=31536000` | yes |
+| `/api/watchlists` with the service token: the status is checked first and must be `401`; only then is the body read (`UNAUTHENTICATED`), with the API security headers. Any `2xx` stops the suite without reading the body and is reported as a security incident | yes |
+| Authenticated data path (KV read), Research reachability | unavailable: no isolated machine user exists |
+
+A delivery is reported as **verified with documented gaps** (the two unavailable rows), never as
+fully verified. Without the service token the mandatory rows are unavailable and the run fails.
+
+### Release metadata
+
+The release is created for the exact delivered commit, from the reviewed notes. Its body ends with
+the delivery record:
+
+```text
+<!-- watchlist-delivery:v1 {"version":…,"sha":…,"app":…,"store":…,"deliveredAt":…,"mode":…} -->
+```
+
+Only these records count as verified deliveries; a version tag alone never does. The last verified
+delivery is the highest-versioned published release with a valid record whose commit is an ancestor of
+the candidate. If there is none, it is the committed bootstrap baseline: 4.0.0 on `e111860`, with
+application `fb57b7a1` and storage `6e11c34d` as recorded in TASK-058. Those IDs are matched by these
+8-character prefixes, and only for this baseline.
+
+A rerun publishes nothing new. An existing tag on another commit, or an existing release with
+different content, stops the job and is never edited. A failed delivery publishes nothing.
+
+### Failure handling
+
+| Stops in | State | Next step |
+| --- | --- | --- |
+| Plan (CI failed or missing, unknown path, version, notes, declaration below the path minimum, critical, backup gate) | Nothing read or written in production | Fix in a PR, or follow the named gate. After a successful CI re-run, re-run this workflow |
+| Preflight (credentials, interlock, version mismatch, binding, recovery, exposure, unreadable invariant) | Nothing written | Correct the named condition. A version mismatch means production changed outside the pipeline: find out why before anything else |
+| Deployment: the storage step | Application unchanged; the storage Worker may have a new version | [Partial failure](#partial-failure), then an explicit retry (below) |
+| Deployment: the application step | Storage Worker new (compatible, additive RPC), application old or unknown | As above |
+| Smoke tests | New versions live, no release published | Valuation broken: manual [rollback](#rollback) of the application. Research only: prefer a fix-forward |
+| Publish | Deployment verified, release missing | **Re-run failed jobs** of the same run: only the publish job runs again, with the verified outputs, without production access. If that is no longer possible, use *reconcile* (below) |
+
+**Exceptions** are operator-driven dispatches on `main`. Find the active versions first
+(`npx wrangler deployments list --name <worker>`), then pass them as
+`accept_production_versions=<app-version-id>,<store-version-id>`:
+
+- **Retry after a partial delivery:** `mode: deliver`. The preflight then expects the acknowledged
+  versions; all other checks still apply, and both Workers are deployed again.
+- **Reconcile** after a lost publication or a manual deployment: `mode: reconcile` with
+  `reconcile_commit=<full SHA of the deployed commit>`. Take the commit and both version IDs from the
+  original delivery run's summary, or from the manual deployment's record. The recorded commit is
+  always this explicit one, never the head of `main`. It must be on `main` with a successful CI run,
+  and the version and release notes are read from it. There is no build and no deployment.
+  - **Provenance:** both active versions must equal the acknowledged ones. Each version's deployment
+    message (Cloudflare version annotation `workers/message`, set by `wrangler deploy --message`) must
+    start with `Watchlist <version> (<first 12 characters of the commit>),`. Every automated delivery
+    writes this message. A manual deployment that is to be recorded must set it on both Workers:
+    `npm run build`, then the two `wrangler deploy` commands of `npm run deploy`, in the same order,
+    each with `--message "Watchlist <version> (<12 characters>), manual deployment"`. Without a
+    matching message the reconciliation stops.
+  - The smoke tests must then see the commit's version before the release and its record are
+    published. No redeployment is needed.
+
+Nothing is ever rolled back, restored or retried automatically.
+
+### Recovery freeze
+
+Before any production recovery action, the
+[recovery runbook](recovery.md#incident-checklist-both-stores) sets `PRODUCTION_DELIVERY` to
+`frozen`. It then waits until no *Production Delivery* run is queued or in progress. The variable goes
+back to `open` only after the recovery is complete (for Research, after the plan and the Cron Trigger
+are deleted). Missing or any other value stops every delivery, and disabling the workflow in the
+Actions tab pauses it too.
+
+**The variable is a job-start snapshot, not an atomic lock.** GitHub resolves environment variables
+when a job starts, and the workflow token cannot re-read them. Setting `frozen` therefore stops only
+runs whose deliver job starts afterwards; a run already in progress keeps the old value. This is why
+the runbook's wait for running deliveries is mandatory.
+
+Independently of the variable, the recovery's Secret changes create new Worker versions, so the next
+delivery after a recovery stops at the version check until the operator acknowledges the new versions.
+
+**Remaining race (accepted, no lock service):** a hold set by an operator within seconds of a running
+delivery's final preflight, or during its deploy step, is not seen by that run. The runbook's
+check for running deliveries closes this window procedurally.
+
+### One-time enablement (Phase C, Product Owner)
+
+Prepared, **not performed**. One consolidated Product Owner approval covers steps 1–6. Every step is
+performed by the Product Owner (the agent changes no GitHub setting and dispatches no workflow).
+Nothing here writes to production; the first production write is the first real release (step 7).
+
+**The approval covers:**
+
+- two Cloudflare API tokens with exactly the permissions below, including acceptance of the
+  account-wide *Workers Scripts: Edit*;
+- one Access service token and one *Service Auth* policy on the production Access application;
+- the GitHub environment `production` with five secrets and one variable;
+- one read-only validation dispatch (`mode: verify`).
+
+**Safe order:**
+
+1. **Protected environment first, frozen** (Settings → *Environments* → `production`):
+   - deployment branches: *Selected branches*, `main` only;
+   - no required reviewer, no wait timer, administrators may **not** bypass;
+   - variable `PRODUCTION_DELIVERY` = `frozen`, no secrets yet.
+
+   It must exist before the workflow reaches `main`: GitHub creates a referenced but missing
+   environment automatically, *without* protection rules.
+2. **Merge without effect.** Merge TASK-065 into `develop` and, with the next release PR, into `main`.
+   While `develop` holds no runtime change since 4.0.0, the plan skips: no environment access, no
+   production access, no redeployment of 4.0.0, no release. Should a run reach the deliver job anyway,
+   it stops at the frozen interlock and the missing credentials before any write.
+3. **Cloudflare credentials** (dashboard → *My Profile* → *API Tokens*, custom tokens, *Account
+   resources*: include only this account; optional *Client IP filtering* is not usable with
+   GitHub-hosted runners). Give both an expiry date and record it in the operations folder.
+   - *Deploy token:* Account → **Workers Scripts: Edit** (account-wide; accepted by the Product Owner
+     as a residual risk, 2026-12-26) and Account → **Account Settings: Read** (read-only account
+     metadata for Wrangler's account lookup, as in Cloudflare's Workers template; approved by the
+     Product Owner as a least-privilege adjustment for Wrangler compatibility, 2026-12-26). The read-only
+     validation never uses the deploy token, so it cannot show whether this permission is needed. No
+     zone, KV, Access or user permission. If Cloudflare's *Individual Workers* permissions allow deploying named Workers,
+     prefer them, limited to `watchlist` and `watchlist-research-store` (unverified).
+   - *Read-only token:* Account → **Workers Scripts: Read**. No zone permission.
+4. **Access service token** (Zero Trust → *Access* → *Service credentials* → *Service Tokens*), for
+   example `watchlist-delivery-smoke`, with an expiry date. On the existing production Access
+   application, add a policy with action **Service Auth** that includes only this token. Do not change
+   the existing allow policy.
+5. **Secrets and opening:** add the environment secrets `CLOUDFLARE_ACCOUNT_ID`,
+   `CLOUDFLARE_DEPLOY_TOKEN`, `CLOUDFLARE_READ_TOKEN`, `ACCESS_SERVICE_TOKEN_ID` and
+   `ACCESS_SERVICE_TOKEN_SECRET`. Then set `PRODUCTION_DELIVERY` = `open`.
+6. **Validation run (read-only):** *Actions* → *Production Delivery* → *Run workflow* on `main`,
+   `mode: verify`. It runs the preflight and the smoke tests against the running 4.0.0 (configuration
+   metadata and the document only; no build, deployment, data access or release). It validates the
+   tokens, the API response shapes (including the script list's `routes` field and the version
+   annotations) and the service-token path.
+   - **Exit criterion:** the job summary shows every mandatory preflight and smoke check as passed.
+     Only the documented gaps (headroom, authenticated data path, Research reachability) may be
+     unavailable.
+   - On a failure (always pre-write), set `frozen`, report the job summary, fix in a reviewed PR and
+     repeat.
+7. **First real delivery** (not part of this approval's steps; it is authorized by its own merge):
+   TASK-080 / 4.1.0. Record the delivery evidence in the TASK-065 record. From then on the release's
+   delivery record replaces the baseline.
+
+**Undo at any time:** set `PRODUCTION_DELIVERY` = `frozen`, or disable the workflow in the Actions tab.
+To retire the pipeline entirely, also revoke both Cloudflare tokens and the service token, and remove
+the *Service Auth* policy and the environment. None of these changes production.
+
+Rotation and revocation: replace a token or the service token by updating the environment secret; an
+expired or revoked credential fails the preflight or the smoke tests, never silently.
+
 ## Compatibility and migration rules
 
 - **RPC is additive.** New optional input fields, new output fields and new methods only. An older
@@ -351,14 +625,16 @@ factory (physical placement unverified).
    generation, and an older value closes Research.
 4. **Freeze during a recovery.** No deployment or rollback of the storage Worker, manual or automated,
    from the hold to the deletion of the plan ([Rollback](#rollback),
-   [mandatory safeguards](recovery.md#mandatory-safeguards)). Automated deployment must therefore be
-   pausable.
+   [mandatory safeguards](recovery.md#mandatory-safeguards)). The automated delivery is paused by its
+   interlock (`PRODUCTION_DELIVERY` not `open`). It also refuses a present plan Secret or Cron Trigger,
+   and versions changed by the recovery's Secret changes ([recovery freeze](#recovery-freeze)).
 5. **Private storage Worker.** `workers_dev: false`, `preview_urls: false`, no routes or custom domains,
    and a `fetch` handler that answers `404` (tested on local `workerd`); actual exposure is verified by
-   procedure step 11 after every deployment.
+   procedure step 11 after every manual deployment, and by the preflight and smoke tests of every
+   automated delivery.
 6. **No permanent Cron Triggers.** The committed `triggers.crons: []` removes any Cron Trigger on every
-   deployment; a trigger exists only temporarily during a recovery. Procedure step 11 confirms none
-   remains.
+   deployment; a trigger exists only temporarily during a recovery. Procedure step 11, or the automated
+   preflight, confirms none remains.
 7. **EU jurisdiction.** The application fails closed unless the committed `RESEARCH_STORE_JURISDICTION`
    is exactly `eu`; no deployment path may override it. The local-only value
    (`LOCAL_DEVELOPMENT_ONLY_DEFAULT_NAMESPACE`) is compiled in as a comparison constant, must never be
@@ -367,4 +643,8 @@ factory (physical placement unverified).
    unverified (TASK-056 Phase B).
 8. **Research available afterwards.** Smoke-test step 6 passes and the logs show no
    `research_store_failure` with a gate category (`global_hold`, `configuration_invalid`,
-   `epoch_reverted`, `recovery_closed`; procedure step 12).
+   `epoch_reverted`, `recovery_closed`; procedure step 12). **Automated delivery: not verified
+   automatically.** Research reachability needs an authenticated user, so the smoke tests report it as
+   *unavailable*. Until a safe machine identity exists, check it after every delivery (each one
+   deploys the storage Worker): open Research once as the owner, and look for gate failures in Workers Logs
+   ([diagnostics](diagnostics.md#health-signals-and-troubleshooting)).

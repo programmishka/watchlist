@@ -1763,6 +1763,12 @@ sequenceDiagram
 10. The API is default-deny: authentication is enforced once, centrally, for `/api` and every path
     below it, independent of whether a handler remembers its own check
     ([§12.3](#123-authentication-boundary-and-http-response-policy)).
+11. Cloudflare deployment and read credentials exist only as secrets of the GitHub environment
+    `production`, which only `main` may use. Only the *Production Delivery* workflow's deliver job
+    receives them, never pull-request, fork or CI verification runs
+    ([ADR-018](docs/decisions/ADR-018-automated-production-delivery.md)). The smoke tests' Access
+    service token carries no user identity (`sub` is empty), so the application treats it as
+    unauthenticated.
 
 ### 12.2 Input and resource boundaries
 
@@ -1976,7 +1982,8 @@ Operational procedures (dashboard, `wrangler tail`, tracing a reported symbol) a
 
 ```mermaid
 flowchart LR
-    dev["Developer machine<br/>npm run deploy"] -->|"wrangler deploy"| worker
+    dev["Developer machine<br/>npm run deploy (manual)"] -->|"wrangler deploy"| worker
+    gha["GitHub Actions<br/>Production Delivery (main)"] -->|"wrangler deploy"| worker
     subgraph cloudflare["Cloudflare (Workers Free plan)"]
         access["Access application<br/>allowlist + One-Time PIN"]
         worker["Worker 'watchlist'<br/>SvelteKit build + static assets"]
@@ -2023,12 +2030,34 @@ request is correctly unauthenticated ([§7.2](#72-authentication-and-user-identi
 `npm run preview:valuation` runs the built Worker alone. **Production runs two Workers** (release
 4.0.0): the application `watchlist` behind Cloudflare Access, and the private storage Worker
 `watchlist-research-store`, which has no `workers.dev` hostname, preview URL, route, custom domain or
-Cron Trigger. Deployment is a manual, human-controlled `npm run deploy`: an ordered, fail-fast
-sequence (build, storage Worker, then application). It was first used for the 4.0.0 production
-deployment; the storage Worker's first deployment supplied its recovery Secrets once
-([deployment](docs/operations/deployment.md)). GitHub Actions
-CI verifies pull requests and pushes ([§15.1](#151-testability)) but never deploys: there is no
-deployment pipeline and no separate staging environment.
+Cron Trigger. The storage Worker's first deployment supplied its recovery Secrets once
+([deployment](docs/operations/deployment.md)); no deployment path supplies them again.
+
+**Deployment paths.** Both use the same ordered, fail-fast sequence: storage Worker first, then the
+application, and nothing after a failed step.
+
+- *Manual:* `npm run deploy` (build, storage Worker, application), used for 4.0.0 and kept for
+  emergencies and for changes excluded from automation.
+- *Automated* ([ADR-018](docs/decisions/ADR-018-automated-production-delivery.md), implemented,
+  **not yet enabled**): the GitHub Actions workflow *Production Delivery*
+  (`.github/workflows/delivery.yml`, `scripts/delivery/`). It runs for a push to `main` and does the
+  following:
+  - waits for the post-merge *CI Gate* of that exact commit;
+  - classifies the changed paths since the last verified delivery (a release with a delivery
+    record, or the 4.0.0 baseline), with the reviewed release notes declaring the risk class;
+  - builds the commit once, then checks production read-only immediately before writing (versions,
+    bindings, committed configuration, exposure, Cron Triggers, recovery interlock);
+  - deploys both Workers with the same steps and runner as `npm run deploy`;
+  - verifies each Worker at 100 % of traffic, runs bounded smoke tests through an Access service
+    token, which Access admits but the application never treats as a user;
+  - finally publishes the tag and release with a delivery record.
+
+  Documentation-only changes, critical changes, changes that need a backup, and any run during a
+  Research recovery do not deploy. It never supplies or reads a Secret value, rolls back, retries or
+  touches data.
+
+The verification workflow *CI* ([§15.1](#151-testability)) never deploys. There is no separate
+staging environment.
 
 **Application version.** The page footer shows the root `package.json` version as `v<version>`
 (`v4.0.0-rc.1` keeps its suffix). `vite.config.ts` reads only that one field and Vite's `define` replaces
@@ -2040,8 +2069,9 @@ always belongs to the running build and CSP and the document cache policy are un
 a unique build**: two builds with the same `package.json` version show the same text, and the value says
 nothing about the Git revision, build time or environment.
 
-This document describes the repository. Which commit is deployed in production is decided
-and recorded by the Product Owner, not here. Procedures are in
+This document describes the repository. Which commit is deployed in production is recorded
+outside it: by the Product Owner for manual deployments, and by the delivery record of the GitHub
+release for automated ones. Procedures are in
 [docs/operations/deployment.md](docs/operations/deployment.md).
 
 ---
@@ -2265,6 +2295,7 @@ plus Research storage, the API, the drawer-based Research UI and the Research Ov
 | [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (implemented in the storage layer; transported by the REST API; handled by the Research client) |
 | [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted (capacity and budget enforced in the storage layer; 8 KiB request limit implemented) |
 | [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (in production since 4.0.0; recovery demonstrated only on the Cloudflare candidate with a small dataset) |
+| [ADR-018](docs/decisions/ADR-018-automated-production-delivery.md) | Automated production delivery through GitHub Actions after a merge into `main` | Accepted (implemented; not yet enabled) |
 
 The full index, decision statuses and the Research decision register (O1–O17) are in
 [docs/decisions/README.md](docs/decisions/README.md).
