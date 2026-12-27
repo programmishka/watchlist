@@ -96,7 +96,7 @@ describe('transaction rollback and generic failures (real SQLite)', () => {
 		expect(await dumpTables(store)).toEqual(before);
 	});
 
-	it('maps every infrastructure failure to one generic error without SQL text, identity, notes or URLs', async () => {
+	it('maps every infrastructure failure to one generic error without SQL text, identity or notes', async () => {
 		const store = storeFor(freshUser('person@example.com'));
 		const generation = await generationOf(store);
 		await appendOk(store, generation, {
@@ -105,7 +105,7 @@ describe('transaction rollback and generic failures (real SQLite)', () => {
 				reviewType: 'EVENT_DRIVEN',
 				thesisStatus: 'INTACT',
 				comment: 'SECRET-NOTE',
-				sourceUrl: 'https://secret.example.com/path'
+				reassessmentTriggers: 'SECRET-TRIGGER'
 			}
 		});
 		const failures = await runInDurableObject(store, async (instance, state) => {

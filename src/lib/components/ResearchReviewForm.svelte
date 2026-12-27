@@ -3,8 +3,8 @@
 	import { FISCAL_PERIOD_LABELS } from '#lib/shared/fiscalPeriod.js';
 	import {
 		MAX_MONITORING_FOCUS_LENGTH,
+		MAX_REASSESSMENT_TRIGGERS_LENGTH,
 		MAX_REVIEW_COMMENT_LENGTH,
-		MAX_SOURCE_URL_INPUT_LENGTH,
 		THESIS_STATUSES
 	} from '#lib/shared/research.js';
 	import {
@@ -522,26 +522,29 @@
 			</div>
 
 			<div class="field">
-				<label for="rf-sourceUrl">Source link <span class="optional">(optional)</span></label>
-				<input
-					id="rf-sourceUrl"
+				<label for="rf-reassessmentTriggers"
+					>Event-driven reassessment triggers <span class="optional">(optional)</span></label
+				>
+				<textarea
+					id="rf-reassessmentTriggers"
 					class="field-input"
-					type="text"
-					inputmode="url"
-					maxlength={MAX_SOURCE_URL_INPUT_LENGTH}
-					autocomplete="off"
-					spellcheck="false"
-					placeholder="https://…"
-					value={values.sourceUrl}
-					aria-invalid={invalid('sourceUrl')}
-					aria-describedby={describedBy(['sourceUrl'], 'rf-sourceUrl-hint')}
-					oninput={(event) => onChange({ sourceUrl: event.currentTarget.value })}
-				/>
-				<p class="hint" id="rf-sourceUrl-hint">
-					An http or https address, stored as text and never opened or fetched by the application.
+					rows="4"
+					maxlength={MAX_REASSESSMENT_TRIGGERS_LENGTH}
+					placeholder="Specify material developments that would trigger an unscheduled fundamental review."
+					value={values.reassessmentTriggers}
+					aria-invalid={invalid('reassessmentTriggers')}
+					aria-describedby={describedBy(['reassessmentTriggers'], 'rf-reassessmentTriggers-count')}
+					oninput={(event) => onChange({ reassessmentTriggers: event.currentTarget.value })}
+				></textarea>
+				<p class="hint" id="rf-reassessmentTriggers-count">
+					{values.reassessmentTriggers.length} / {MAX_REASSESSMENT_TRIGGERS_LENGTH.toLocaleString(
+						'en'
+					)} characters
 				</p>
-				{#if error('sourceUrl')}
-					<p class="field-error" id="rf-sourceUrl-error">{error('sourceUrl')}</p>
+				{#if error('reassessmentTriggers')}
+					<p class="field-error" id="rf-reassessmentTriggers-error">
+						{error('reassessmentTriggers')}
+					</p>
 				{/if}
 			</div>
 		</section>

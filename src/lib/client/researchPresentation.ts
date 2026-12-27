@@ -249,10 +249,6 @@ const FIELD_REASON_MESSAGES: Readonly<Record<string, string>> = {
 	TOO_LONG: 'This text is too long.',
 	MALFORMED_UNICODE: 'This text contains invalid Unicode characters.',
 	CONTROL_CHARACTER: 'Remove control characters from this text.',
-	INVALID_URL: 'Enter a complete web address, for example https://example.com/report.',
-	URL_SCHEME_NOT_ALLOWED: 'Only http and https links are allowed.',
-	URL_CREDENTIALS_NOT_ALLOWED: 'Remove the user name and password from the link.',
-	URL_UNSAFE_CHARACTER: 'The link must not contain a backslash or a double quote.',
 	INVALID_GENERATION: 'This research changed since you opened it. Reload and try again.',
 	INVALID_REVISION: 'This research changed since you opened it. Reload and try again.',
 	INVALID_RETRY_KEY: 'This save could not be identified. Try saving again.',
@@ -279,19 +275,6 @@ export interface ResearchValuationContext {
 	readonly targetPrice?: number;
 	readonly distanceToTarget?: number;
 	readonly savingsAmount?: number;
-}
-
-/** Plain-text-only link target: an absolute http(s) URL, otherwise `undefined`. */
-export function safeHttpUrl(value: string | undefined): string | undefined {
-	if (value === undefined) {
-		return undefined;
-	}
-	try {
-		const url = new URL(value);
-		return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 /**

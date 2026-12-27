@@ -147,7 +147,7 @@ describe('presentHistoryEntry', () => {
 				reportingPeriod: undefined,
 				monitoringFocus: undefined,
 				comment: undefined,
-				sourceUrl: undefined,
+				reassessmentTriggers: undefined,
 				reviewFrequency: undefined,
 				effectivePlannedPeriod: undefined
 			}),
@@ -157,8 +157,7 @@ describe('presentHistoryEntry', () => {
 		expect(entry.reportingPeriodText).toBeUndefined();
 		expect(entry.monitoringFocus).toBeUndefined();
 		expect(entry.comment).toBeUndefined();
-		expect(entry.sourceUrl).toBeUndefined();
-		expect(entry.sourceHref).toBeUndefined();
+		expect(entry).not.toHaveProperty('reassessmentTriggers');
 		expect(entry.frequencyText).toBe('Not set');
 		expect(entry.plan).toEqual({
 			label: 'Plan after this review',
@@ -176,23 +175,19 @@ describe('presentHistoryEntry', () => {
 		).toBe('H2 FY2027');
 	});
 
-	it('links only an absolute http(s) source and keeps the stored text', () => {
-		const safe = presentHistoryEntry(review({ sourceUrl: 'https://example.com/a?b=1' }), undefined);
-		const unsafe = presentHistoryEntry(review({ sourceUrl: 'javascript:alert(1)' }), undefined);
-
-		expect(safe.sourceHref).toBe('https://example.com/a?b=1');
-		expect(unsafe.sourceHref).toBeUndefined();
-		expect(unsafe.sourceUrl).toBe('javascript:alert(1)');
-	});
-
 	it('passes notes through as plain text (no markup interpretation)', () => {
 		const entry = presentHistoryEntry(
-			review({ comment: '<img src=x onerror=alert(1)>\nline 2', monitoringFocus: '<b>focus</b>' }),
+			review({
+				comment: '<img src=x onerror=alert(1)>\nline 2',
+				monitoringFocus: '<b>focus</b>',
+				reassessmentTriggers: '<script>x</script>\nCEO departure'
+			}),
 			undefined
 		);
 
 		expect(entry.comment).toBe('<img src=x onerror=alert(1)>\nline 2');
 		expect(entry.monitoringFocus).toBe('<b>focus</b>');
+		expect(entry.reassessmentTriggers).toBe('<script>x</script>\nCEO departure');
 	});
 
 	it('states a recorded manual period that is not the plan, in words that do not call it the plan', () => {

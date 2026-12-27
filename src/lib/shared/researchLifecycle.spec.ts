@@ -87,7 +87,7 @@ function echo(
 		...(review.reportingPeriod && { reportingPeriod: review.reportingPeriod }),
 		...(review.monitoringFocus && { monitoringFocus: review.monitoringFocus }),
 		...(review.comment && { comment: review.comment }),
-		...(review.sourceUrl && { sourceUrl: review.sourceUrl }),
+		...(review.reassessmentTriggers && { reassessmentTriggers: review.reassessmentTriggers }),
 		reviewFrequency: review.reviewFrequency ?? null,
 		nextReviewPeriodOverride: review.nextReviewPeriodOverride ?? null,
 		...changes
@@ -996,10 +996,45 @@ describe('editCurrentReview', () => {
 				echo(reviews[1], {
 					monitoringFocus: 'new focus',
 					comment: 'new comment',
-					sourceUrl: 'https://example.com/report'
+					reassessmentTriggers: 'Dividend cut\nLoss of the largest customer'
 				})
 			);
 			expect(result.summary).toEqual(before);
+			expect(result.review.effectivePlannedPeriod).toEqual(reviews[1].effectivePlannedPeriod);
+			expect(result.review.reassessmentTriggers).toBe('Dividend cut\nLoss of the largest customer');
+		});
+
+		it('clearing the reassessment triggers with null removes them and changes nothing else', () => {
+			const reviews = history();
+			const withTriggers = edit(
+				reviews,
+				'current',
+				echo(reviews[1], { reassessmentTriggers: 'Guidance cut' })
+			);
+			const cleared = edit(
+				withTriggers.reviews,
+				'current',
+				echo(withTriggers.review, { reassessmentTriggers: null })
+			);
+			expect(cleared.review).not.toHaveProperty('reassessmentTriggers');
+			expect(cleared.review).toEqual(reviews[1]);
+			expect(cleared.summary).toEqual(deriveResearchSummary(SYMBOL, reviews));
+		});
+
+		it('a correction that omits the reassessment triggers keeps the stored text', () => {
+			const reviews = history();
+			const withTriggers = edit(
+				reviews,
+				'current',
+				echo(reviews[1], { reassessmentTriggers: 'Guidance cut' })
+			);
+			const legacyCorrection = {
+				...echo(withTriggers.review, { thesisStatus: 'UNDER_OBSERVATION' })
+			};
+			delete legacyCorrection.reassessmentTriggers;
+			const corrected = edit(withTriggers.reviews, 'current', legacyCorrection);
+			expect(corrected.review.reassessmentTriggers).toBe('Guidance cut');
+			expect(corrected.review.thesisStatus).toBe('UNDER_OBSERVATION');
 		});
 
 		it('re-derives from the complete resulting history', () => {
@@ -1008,6 +1043,32 @@ describe('editCurrentReview', () => {
 			expect(result.summary).toEqual(deriveResearchSummary(SYMBOL, result.reviews));
 			expect(result.summary.currentReviewId).toBe(selectCurrentReview(result.reviews)?.id);
 		});
+	});
+});
+
+describe('reassessment triggers are informational only', () => {
+	it('an append with triggers yields the same thesis, frequency, schedule and snapshot as one without', () => {
+		const first = append([], 'r1', earningsDraft('2026-02-01', p(2025, 'Q4')));
+		const draft = earningsDraft('2026-05-01', p(2026, 'Q1'), {
+			thesisStatus: 'UNDER_OBSERVATION',
+			reviewFrequency: 'QUARTERLY'
+		});
+		const createdAt = nextCreatedAt();
+		const without = append(first.reviews, 'r2', draft, createdAt);
+		const withTriggers = append(
+			first.reviews,
+			'r2',
+			{ ...draft, reassessmentTriggers: 'Thesis at risk if margins fall below 20 %' },
+			createdAt
+		);
+		expect(withTriggers.summary).toEqual(without.summary);
+		expect({ ...withTriggers.review, reassessmentTriggers: undefined }).toEqual({
+			...without.review,
+			reassessmentTriggers: undefined
+		});
+		expect(withTriggers.review.reassessmentTriggers).toBe(
+			'Thesis at risk if margins fall below 20 %'
+		);
 	});
 });
 

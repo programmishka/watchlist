@@ -1,7 +1,11 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { createResearchRepository } from '../../src/lib/server/research/createResearchRepository';
-import type { AssessedResearchDetail } from '../../src/lib/server/research/researchStoreContract';
+import type {
+	AppendReviewCommand,
+	AssessedResearchDetail,
+	EditCurrentReviewCommand
+} from '../../src/lib/server/research/researchStoreContract';
 import { appendCommand, earnings, editCommand, freshUser, ok } from '../integration/support';
 
 /**
@@ -79,6 +83,61 @@ describe('typed cross-Worker RPC (storage Worker bundled separately)', () => {
 			);
 			expect((await assessed(user)).summary.reviewCount).toBe(6);
 		}
+	});
+
+	it('serves an application that predates reassessment triggers during a storage-first rollout', async () => {
+		// Commands as such an application sends them: a Source link, never the triggers key.
+		const sourceUrl = 'https://example.test/investor-relations';
+		const legacyAppend = (command: AppendReviewCommand): AppendReviewCommand =>
+			({ ...command, draft: { ...command.draft, sourceUrl } }) as AppendReviewCommand;
+		const legacyEdit = (command: EditCurrentReviewCommand): EditCurrentReviewCommand => {
+			const draft: Record<string, unknown> = { ...command.draft, sourceUrl };
+			delete draft.reassessmentTriggers;
+			return { ...command, draft: draft as unknown as EditCurrentReviewCommand['draft'] };
+		};
+
+		const user = freshUser('cross-legacy');
+		const { generation } = ok(await repository.getDetail(user, 'AAPL'));
+		const append = legacyAppend(appendCommand(generation));
+		const created = ok(await repository.appendReview(user, append));
+		expect(created.review.review).not.toHaveProperty('sourceUrl');
+		expect(ok(await repository.appendReview(user, append)).replayed).toBe(true);
+
+		// A current application adds triggers; the older one then corrects the review.
+		const withTriggers = ok(
+			await repository.editCurrentReview(
+				user,
+				editCommand(generation, await assessed(user), {
+					draft: { reassessmentTriggers: 'Guidance cut' }
+				})
+			)
+		);
+		const correction = legacyEdit(
+			editCommand(generation, await assessed(user), {
+				draft: { thesisStatus: 'UNDER_OBSERVATION', comment: 'Margins slipped' }
+			})
+		);
+		const corrected = ok(await repository.editCurrentReview(user, correction));
+		expect(corrected.review.review).toMatchObject({
+			thesisStatus: 'UNDER_OBSERVATION',
+			comment: 'Margins slipped',
+			reassessmentTriggers: 'Guidance cut'
+		});
+		expect(corrected.detail.symbolRevision).toBe(withTriggers.detail.symbolRevision + 1);
+		expect(ok(await repository.editCurrentReview(user, correction)).replayed).toBe(true);
+		expect(
+			await repository.editCurrentReview(user, { ...correction, retryKey: 'stale' })
+		).toMatchObject({ status: 'rejected', rejection: { code: 'REVISION_CONFLICT' } });
+
+		const detail = await assessed(user);
+		const history = ok(await repository.getHistory(user, { symbol: 'AAPL' }));
+		const summaries = ok(await repository.getSummaries(user, ['AAPL']));
+		expect(detail.currentReview.review.reassessmentTriggers).toBe('Guidance cut');
+		expect(history.reviews.map(({ review }) => review.reassessmentTriggers)).toEqual([
+			'Guidance cut'
+		]);
+		expect(summaries.summaries).toHaveLength(1);
+		expect(JSON.stringify([detail, history, summaries])).not.toContain('sourceUrl');
 	});
 
 	it('isolates users across the boundary', async () => {

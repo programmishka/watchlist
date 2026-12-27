@@ -21,15 +21,17 @@ import { freshUser, generationOf, storeFor } from './support';
  * summarized in the task record; the assertions below are regression guards.
  */
 
-const REPRESENTATIVE: Pick<AppendReviewDraft, 'comment' | 'monitoringFocus' | 'sourceUrl'> = {
+type FreeText = 'comment' | 'monitoringFocus' | 'reassessmentTriggers';
+
+const REPRESENTATIVE: Pick<AppendReviewDraft, FreeText> = {
 	comment: 'Quarterly review: margins stable, guidance unchanged. '.repeat(3).trim(),
 	monitoringFocus: 'Gross margin and capex trend',
-	sourceUrl: 'https://example.com/investor-relations/q4-report'
+	reassessmentTriggers: 'Guidance cut or loss of a major customer'
 };
-const MAXIMAL: Pick<AppendReviewDraft, 'comment' | 'monitoringFocus' | 'sourceUrl'> = {
+const MAXIMAL: Pick<AppendReviewDraft, FreeText> = {
 	comment: 'c'.repeat(1000),
 	monitoringFocus: 'f'.repeat(250),
-	sourceUrl: `https://example.com/${'u'.repeat(2048 - 'https://example.com/'.length)}`
+	reassessmentTriggers: 't'.repeat(1000)
 };
 
 type Text = typeof REPRESENTATIVE;
@@ -155,7 +157,7 @@ async function editFor(
 			nextReviewPeriodOverride: null,
 			...(current.comment && { comment: current.comment }),
 			...(current.monitoringFocus && { monitoringFocus: current.monitoringFocus }),
-			...(current.sourceUrl && { sourceUrl: current.sourceUrl }),
+			...(current.reassessmentTriggers && { reassessmentTriggers: current.reassessmentTriggers }),
 			...draft
 		}
 	};

@@ -1,6 +1,6 @@
 # TASK-080 — Refine Fundamental Research Fields
 
-**Status:** Ready  
+**Status:** Done  
 **Target release:** 4.1.0  
 **Suggested branch:** `feature/080-refine-fundamental-research-fields`
 
@@ -45,15 +45,15 @@ Existing persisted reviews and supported legacy imports containing Source link m
 
 ## Acceptance criteria
 
-- [ ] Create and edit forms contain the optional multiline field directly below Comment, with the specified label and placeholder.
-- [ ] A populated value survives saving and reloading, and appears in the corresponding Current review and History entry with line breaks preserved.
-- [ ] Editing or clearing the value works under existing review semantics; omitted and empty values are handled consistently.
-- [ ] Existing reviews without triggers, including legacy reviews with Source link, remain readable and editable without migration or loss of unrelated data.
-- [ ] Source link is absent from the active UI, domain model and API output; legacy input is handled compatibly where supported.
-- [ ] Existing export/import, if present, round-trips the new field and tolerates legacy records.
-- [ ] Trigger text has no effect on thesis status, review scheduling or investment calculations.
-- [ ] Existing security, persistence and concurrency guarantees remain intact; relevant automated tests pass.
-- [ ] Current documentation is updated only where necessary and the task record and ROADMAP reflect completion.
+- [x] Create and edit forms contain the optional multiline field directly below Comment, with the specified label and placeholder.
+- [x] A populated value survives saving and reloading, and appears in the corresponding Current review and History entry with line breaks preserved.
+- [x] Editing or clearing the value works under existing review semantics; omitted and empty values are handled consistently.
+- [x] Existing reviews without triggers, including legacy reviews with Source link, remain readable and editable without migration or loss of unrelated data.
+- [x] Source link is absent from the active UI, domain model and API output; legacy input is handled compatibly where supported.
+- [x] Existing export/import, if present, round-trips the new field and tolerates legacy records. (Not applicable: Research has no application export/import.)
+- [x] Trigger text has no effect on thesis status, review scheduling or investment calculations.
+- [x] Existing security, persistence and concurrency guarantees remain intact; relevant automated tests pass.
+- [x] Current documentation is updated only where necessary and the task record and ROADMAP reflect completion.
 
 ## Verification
 
@@ -70,3 +70,85 @@ The Product Owner manages Git commits, PRs and merges. A reviewed release PR mer
 ## Completion
 
 Leave changes unstaged. Mark the task Done only when its local acceptance criteria are met under the current completion policy. Report outcome, verification, material decisions or limitations, and next step concisely. Distinguish local completion, CI verification and production delivery. Do not start unrelated tasks.
+
+## Implementation record (2026-12-27)
+
+Local technical completion only. GitHub CI, the release PR, the automated delivery and Product Owner
+acceptance are pending.
+
+### Decisions
+
+- **Field.** `reassessmentTriggers` (optional, per review) follows the comment rules exactly: one shared
+  validator, LF allowed (CR/CRLF → LF), trimmed, ≤ 1,000 UTF-16 code units, blank → absent. No
+  lifecycle, summary or schedule rule reads it.
+- **Correction semantics (final compatibility review).** Unlike the rest of the full-representation
+  edit, the triggers keep three states: omitted = keep the stored text, `null` or blank = clear, text =
+  set. Pages and applications that predate the field omit it, so their corrections cannot erase it;
+  the form always sends the text or `null`. The edit validator turns a present blank value into `null`;
+  the store resolves an omission to the stored text (its scheduling-only history carries no free text);
+  the retry hash tags omission `[0]` and clear `[1]`, so the hash of an omitting edit is unchanged.
+- **Storage.** Additive migration 2: `ALTER TABLE review ADD COLUMN reassessment_triggers TEXT`. The
+  `source_url` column is kept, never read into the domain, never written by an insert or edit and never
+  returned. Its legacy values still count in the logical size, whose formula keeps its twelve elements
+  (Source link slot = the retained legacy value, `null` for new reviews) and appends the triggers only
+  when present. Every size stored by 4.0.0 therefore stays equal to its recomputation; otherwise the
+  integrity check, and with it the recovery gate's reopen step, would fail for every legacy review.
+  ADR-016 carries an amendment; O11 and O16 are updated in the register.
+- **Retry intent hash.** The canonical form keeps the Source link slot as a constant "omitted" and
+  appends the triggers only when present, so hashes of intents without either field are unchanged (the
+  pinned canonical forms are unchanged). A retry spanning the deployment is still recognized unless the
+  original request carried a Source link (then `RETRY_KEY_REUSED`, no write).
+- **Compatibility boundary.** A legacy `sourceUrl` in a request or RPC draft is ignored as an unknown
+  field (no validation, no storage). Error codes and UI logic specific to URLs (`INVALID_URL`,
+  `URL_*`, `safeHttpUrl`, link rendering) are removed.
+- **Display.** *Current review* and History show the triggers as plain text with `white-space: pre-wrap`
+  only when populated.
+- **Export/import.** Not present for Research (only the untested raw Durable Object export of the
+  recovery runbook), so nothing was added.
+- **Release.** `package.json`/`package-lock.json` 4.1.0; [release notes](../releases/4.1.0.md) declare
+  `elevated` (the path minimum, confirmed with the delivery planner's own classifier) and
+  `Production backup: not required`, with the rationale there.
+
+### Verification (local)
+
+- Unit suite (`npx vitest run`): 98 files, 2,555 tests passed. New or changed: validator and payload
+  budget (worst-case canonical create body 7,127 bytes; maximal append and edit bodies 7,251 bytes, below
+  8 KiB), lifecycle (triggers never change thesis, summary or snapshot; clearing), request parsing (legacy
+  `sourceUrl` dropped), intent hash (pinned legacy forms unchanged, triggers pinned), prepare, logical size
+  (legacy formula with a Source link), client draft and history presentation, and the omitted-versus-cleared
+  distinction (validator, lifecycle, request parsing, intent hash, form draft, unchanged-correction check).
+- `npm run test:integration` (real `workerd` and SQLite): 15 files, 117 tests passed, including a genuine schema-version-1
+  database with legacy Source links that migrates without changing any row, stays integrity-clean and
+  accepts adding and clearing triggers; an HTTP round-trip (create, reload, history, edit, a correction
+  from an older page that omits the triggers and keeps them, clear by blank text and by `null`, legacy
+  `sourceUrl` dropped); and a cross-script test with commands shaped like the 4.0.0 application's (a
+  Source link, no triggers key) through the separately bundled storage Worker: create, replay, a
+  correction that keeps triggers, replay, `REVISION_CONFLICT`, then detail, history and summaries without
+  `sourceUrl`.
+- One-off rolling-deployment check (not kept): the 4.0.0 tree (`git archive 4.0.0` into a temporary
+  directory, removed afterwards) ran its own cross-script project against the 4.1.0 storage bundle, with
+  its HTTP test suite added to that project. 4.0.0 `cross.test.ts` (typed RPC, concurrency, isolation)
+  passed; of the 4.0.0 HTTP suite (real 4.0.0 handlers, services, validators and repository), 7 of 10
+  passed (life cycle with version propagation, retry replay, stale conflicts, non-current edit, user
+  isolation, future-date policy, review cap, append and correction preview equivalence). The other three
+  failed for stated reasons: two use `runInDurableObject`, which cannot reach a separately bundled Worker
+  (the pagination test passed keyset pagination and `historyChanged` before that call; the injected storage
+  failure is not version-specific); the maximal-payload test expects `sourceUrl` echoed, which is the
+  intended retirement (the maximal 4.0.0 body was accepted, `201`). A one-off scenario added there showed
+  a 4.0.0 HTTP correction with a Source link keeping triggers written by 4.1.0, with replay and a
+  `409` stale conflict.
+- Playwright, both projects: `research-review-form`, `research-drawer`, `research-history` (164 passed,
+  12 project-specific skips; rerun after the correction change, which now sends `null` to clear) and `research-layout`, `research-indicators`, `research-overview`,
+  `accessibility` (81 passed, 15 skipped).
+- `npm run check`, `npm run lint`, `npm run build`: passed.
+
+### Limitations and risks
+
+- **Storage Worker rollback.** Once 4.1.0 has started an object, 4.0.0 refuses its schema version 2
+  (fail closed, data kept): roll forward instead. Application-only rollback stays possible.
+- **Pages loaded before the deployment** still show Source link (ignored on save) and do not show the
+  triggers until reloaded; their corrections keep the stored triggers.
+- The generation-renewal conflict was not exercised cross-version (harness limit above); the generation
+  code is unchanged since 4.0.0.
+- A retry spanning the deployment whose original request carried a Source link gets `RETRY_KEY_REUSED`
+  (accepted).

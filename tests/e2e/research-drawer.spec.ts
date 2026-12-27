@@ -173,30 +173,45 @@ test.describe('Research detail drawer', () => {
 		await expect(dialog.getByText('<img src=x onerror=alert(1)>')).toBeVisible();
 		await expect(dialog.getByText('<b>focus</b>')).toBeVisible();
 		await expect(dialog.locator('img, b')).toHaveCount(0);
-		const whiteSpace = await dialog
-			.locator('.comment')
-			.evaluate((element) => getComputedStyle(element).whiteSpace);
-		expect(whiteSpace).toBe('pre-wrap');
+		const multiline = dialog.locator('.notes .multiline');
+		await expect(multiline).toHaveCount(2);
+		for (const element of await multiline.all()) {
+			expect(await element.evaluate((node) => getComputedStyle(node).whiteSpace)).toBe('pre-wrap');
+		}
 	});
 
-	test('renders the source as a safe external link and never links a non-http address', async ({
+	test('shows the reassessment triggers with their line breaks and no Source link, even for a legacy review', async ({
 		page
 	}) => {
 		await openApp(page, { detail: (symbol) => assessedDetailDto(symbol) });
 		const dialog = await openDrawer(page, 'AAPL');
-		const link = dialog.getByRole('link', { name: 'https://example.com/q3-report' });
-		await expect(link).toHaveAttribute('rel', 'noopener noreferrer nofollow');
-		await expect(link).toHaveAttribute('target', '_blank');
+		await expect(dialog.getByText('Event-driven reassessment triggers')).toBeVisible();
+		const triggers = dialog.getByTestId('research-current-triggers');
+		await expect(triggers).toHaveText('Guidance cut below consensus\nDeparture of the CEO');
+		expect(
+			await triggers.evaluate((element: HTMLElement) => element.innerText.split('\n').length)
+		).toBe(2);
+		await expect(dialog.getByRole('link')).toHaveCount(0);
 		await page.keyboard.press('Escape');
 
+		// A review saved before the field existed: nothing is shown for it, and a Source link that
+		// reached the browser anyway is never rendered.
 		await page.unroute('**/api/research/*');
 		await mockResearch(page, {
-			detail: (symbol) =>
-				assessedDetailDto(symbol, { review: { sourceUrl: 'javascript:alert(1)' } })
+			detail: (symbol) => {
+				const legacy = assessedDetailDto(symbol, {
+					review: { reassessmentTriggers: undefined, comment: 'Legacy note.' }
+				});
+				const legacyReview = { ...legacy.currentReview, sourceUrl: 'https://example.com/legacy' };
+				return { ...legacy, currentReview: legacyReview };
+			}
 		});
 		await trigger(page, 'SAP.DE').click();
-		await expect(drawer(page).getByText('javascript:alert(1)')).toBeVisible();
-		await expect(drawer(page).getByRole('link')).toHaveCount(0);
+		await expect(drawer(page).getByText('Legacy note.')).toBeVisible();
+		await expect(drawer(page).getByTestId('research-current-triggers')).toHaveCount(0);
+		await expect(drawer(page).getByText('Event-driven reassessment triggers')).toHaveCount(0);
+		await expect(drawer(page).getByText('https://example.com/legacy')).toHaveCount(0);
+		await expect(drawer(page).getByText('Source', { exact: true })).toHaveCount(0);
 	});
 
 	test('is Research unavailable with Retry, not a blank form, and recovers', async ({ page }) => {
@@ -255,6 +270,9 @@ test.describe('Adding a review', () => {
 		await expect(dialog.getByText('Review outcome preview')).toBeVisible();
 		await fillValidReview(dialog);
 		await dialog.getByLabel('Monitoring focus').fill('Services margin');
+		await dialog
+			.getByLabel('Event-driven reassessment triggers')
+			.fill('  Guidance cut\nDeparture of the CEO  ');
 		// The preview is computed from the shared lifecycle and labelled non-authoritative.
 		await expect(dialog.getByText('Not authoritative')).toBeVisible();
 		await expect(dialog.locator('[data-preview-row="thesis"]')).toContainText('At risk');
@@ -272,8 +290,10 @@ test.describe('Adding a review', () => {
 			reviewType: 'EARNINGS',
 			reportingPeriod: { fiscalYear: 2026, period: 'Q4' },
 			thesisStatus: 'AT_RISK',
-			monitoringFocus: 'Services margin'
+			monitoringFocus: 'Services margin',
+			reassessmentTriggers: 'Guidance cut\nDeparture of the CEO'
 		});
+		expect('sourceUrl' in body).toBe(false);
 		expect(typeof body.retryKey).toBe('string');
 		// Omitted, not null: the first review inherits nothing.
 		expect('reviewFrequency' in body).toBe(false);
@@ -345,20 +365,24 @@ test.describe('Adding a review', () => {
 		const dialog = await openDrawer(page, 'AAPL');
 		await dialog.getByRole('button', { name: 'Add first review' }).click();
 		await dialog.getByLabel('Review date').fill('');
-		await dialog.getByLabel('Source link').fill('ftp://example.com/report');
+		await dialog.getByLabel('Event-driven reassessment triggers').fill('Guidance\tcut');
 		await dialog.getByRole('button', { name: 'Save review' }).click();
 
 		await expect(dialog.getByText('Enter the review date.')).toBeVisible();
 		// The fiscal year is preselected, so only the period is missing.
 		await expect(dialog.getByText('Choose a period.')).toBeVisible();
 		await expect(dialog.getByText('Choose a thesis status.')).toBeVisible();
-		await expect(dialog.getByText('Only http and https links are allowed.')).toBeVisible();
+		await expect(
+			dialog.getByText('Remove tabs and other control characters. Line breaks are allowed.')
+		).toBeVisible();
 		await expect(dialog.getByLabel('Review date')).toHaveAttribute('aria-invalid', 'true');
 		await expect(dialog.getByLabel('Review date')).toBeFocused();
 		expect(calls.append).toHaveLength(0);
 
 		// Input is preserved while it is corrected.
-		await expect(dialog.getByLabel('Source link')).toHaveValue('ftp://example.com/report');
+		await expect(dialog.getByLabel('Event-driven reassessment triggers')).toHaveValue(
+			'Guidance\tcut'
+		);
 	});
 
 	test('keeps the draft and shows the field when the server rejects the date', async ({ page }) => {
@@ -464,6 +488,9 @@ test.describe('Correcting the current review', () => {
 		await expect(dialog.getByLabel('Comment')).toHaveValue(
 			'First line of the note.\nSecond line of the note.'
 		);
+		await expect(dialog.getByLabel('Event-driven reassessment triggers')).toHaveValue(
+			'Guidance cut below consensus\nDeparture of the CEO'
+		);
 		await expect(dialog.getByRole('radio', { name: 'Quarterly' })).toBeChecked();
 		await expect(dialog.getByRole('radio', { name: 'Use automatic schedule' })).toBeChecked();
 		await expect(dialog.getByRole('button', { name: 'Save correction' })).toBeDisabled();
@@ -481,10 +508,43 @@ test.describe('Correcting the current review', () => {
 				expectedGeneration: RESEARCH_GENERATION,
 				expectedSymbolRevision: 5,
 				comment: 'Corrected note.',
+				reassessmentTriggers: 'Guidance cut below consensus\nDeparture of the CEO',
 				reviewFrequency: 'QUARTERLY',
 				nextReviewPeriodOverride: null
 			}
 		});
+	});
+
+	test('clears the reassessment triggers with an explicit null in the correction and keeps every other value', async ({
+		page
+	}) => {
+		const calls = await openApp(page, {
+			detail: (symbol) => assessedDetailDto(symbol),
+			edit: () =>
+				mutationDto(
+					assessedDetailDto('AAPL', {
+						symbolRevision: 8,
+						review: { reassessmentTriggers: undefined }
+					})
+				)
+		});
+		const dialog = await openDrawer(page, 'AAPL');
+		await dialog.getByRole('button', { name: 'Edit current review' }).click();
+		await dialog.getByLabel('Event-driven reassessment triggers').fill('');
+		await dialog.getByRole('button', { name: 'Save correction' }).click();
+		await expect(dialog.getByTestId('research-feedback')).toContainText('Review for AAPL saved.');
+
+		expect(calls.edit).toHaveLength(1);
+		const body = calls.edit[0].body;
+		// An explicit null: an omitted field would keep the stored text.
+		expect(body.reassessmentTriggers).toBeNull();
+		expect(body).toMatchObject({
+			comment: 'First line of the note.\nSecond line of the note.',
+			monitoringFocus: 'Services margin',
+			thesisStatus: 'INTACT',
+			reviewFrequency: 'QUARTERLY'
+		});
+		await expect(dialog.getByTestId('research-current-triggers')).toHaveCount(0);
 	});
 
 	test('sends an explicit null when the frequency is cleared', async ({ page }) => {

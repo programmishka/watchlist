@@ -4,6 +4,7 @@
 - **Origin:** TASK-047 follow-up, TASK-048 (measurements, O16), TASK-048b (budget)
 - **Implementation:** Field limits and policy constants in `src/lib/shared/research.ts` and `researchValidation.ts` (TASK-048). Capacity and the storage budget are **enforced atomically in the storage layer** by TASK-049. The 8 KiB request limit is implemented by TASK-050 (`MAX_RESEARCH_REQUEST_BODY_BYTES` through the bounded streaming reader; Research `POST`/`PUT` only); the largest legal canonical append or edit body measures 6,288 bytes.
 - **Recorded:** by TASK-059
+- **Amended:** by TASK-080 (field list only; see *Amendment: Source link retired, reassessment triggers added*)
 
 ## Context
 
@@ -65,6 +66,20 @@ maintained counters.
   about 5 KB per maximal review, the 500,000,000-byte budget is reached after roughly 100,000 maximal
   reviews, well before the 200,000 the caps alone would allow, so the byte budget is the real ceiling in
   pathological use. Realistic use stays far below it.
+
+## Amendment: Source link retired, reassessment triggers added
+
+Recorded by TASK-080 (release 4.1.0), whose `Ready` specification is the Product Owner's decision. The
+decision above is otherwise unchanged; the original text is kept as history.
+
+- **Field limits:** Source URL is no longer a domain field, and with it the O16 URL rule is obsolete. The
+  new optional *event-driven reassessment triggers* follow the comment rules: 1,000 UTF-16 code units after
+  CR/CRLF → LF and trimming, LF the only permitted control character. The largest legal canonical append or
+  edit body now measures 7,251 bytes, below the unchanged 8 KiB cap.
+- **Logical size:** the array keeps its twelve elements and is followed by `reassessmentTriggers` only when a
+  review has them. The `sourceUrl` slot now holds the retired Source link that legacy rows keep in their
+  `source_url` column (`null` for every review written since). Every size stored before the change is
+  therefore equal to its recomputation, which the integrity check, and with it the recovery gate, requires.
 
 ## Consequences and limitations
 
