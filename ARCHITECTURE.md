@@ -2038,8 +2038,8 @@ application, and nothing after a failed step.
 
 - *Manual:* `npm run deploy` (build, storage Worker, application), used for 4.0.0 and kept for
   emergencies and for changes excluded from automation.
-- *Automated* ([ADR-018](docs/decisions/ADR-018-automated-production-delivery.md), implemented,
-  **not yet enabled**): the GitHub Actions workflow *Production Delivery*
+- *Automated* ([ADR-018](docs/decisions/ADR-018-automated-production-delivery.md), enabled
+  2026-12-27; no automated deployment has run yet): the GitHub Actions workflow *Production Delivery*
   (`.github/workflows/delivery.yml`, `scripts/delivery/`). It runs for a push to `main` and does the
   following:
   - waits for the post-merge *CI Gate* of that exact commit;
@@ -2295,7 +2295,7 @@ plus Research storage, the API, the drawer-based Research UI and the Research Ov
 | [ADR-015](docs/decisions/ADR-015-research-revision-and-idempotency.md) | Research transactional revision and idempotency control | Accepted (implemented in the storage layer; transported by the REST API; handled by the Research client) |
 | [ADR-016](docs/decisions/ADR-016-research-resource-boundaries.md) | Research capacity, storage budget and request-size boundaries | Accepted (capacity and budget enforced in the storage layer; 8 KiB request limit implemented) |
 | [ADR-017](docs/decisions/ADR-017-research-recovery-gate.md) | Research recovery gate: configuration-driven, inside the storage object | Accepted (in production since 4.0.0; recovery demonstrated only on the Cloudflare candidate with a small dataset) |
-| [ADR-018](docs/decisions/ADR-018-automated-production-delivery.md) | Automated production delivery through GitHub Actions after a merge into `main` | Accepted (implemented; not yet enabled) |
+| [ADR-018](docs/decisions/ADR-018-automated-production-delivery.md) | Automated production delivery through GitHub Actions after a merge into `main` | Accepted (implemented and enabled) |
 
 The full index, decision statuses and the Research decision register (O1–O17) are in
 [docs/decisions/README.md](docs/decisions/README.md).

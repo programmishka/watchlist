@@ -15,14 +15,16 @@ Status of procedures:
   This includes the storage Worker's first deployment with a JSON `--secrets-file`, `npm run deploy`
   (`scripts/deploy-ordered.mjs`), the private-exposure checks, the smoke test and the log review.
   Results: [TASK-058 record](../tasks/058-production-deployment.md#22-approval-b-execution-record-2026-12-24).
-- **Implemented; enablement approved 2026-12-26, in progress; never run against production yet:**
-  the [automated production delivery](#automated-production-delivery-task-065) (TASK-065, ADR-018).
-  Mock-tested only until its read-only validation run.
+- **Enabled 2026-12-27 (Phase C accepted); first automated deployment pending:** the
+  [automated production delivery](#automated-production-delivery-task-065) (TASK-065, ADR-018). Its
+  preflight and smoke tests are proven against production 4.0.0 by the read-only validation run. Its
+  deployment and publish steps have run only against mocks, until the first real delivery
+  (TASK-080 / 4.1.0).
 - **Never run in production:** the [rollback procedure](#rollback).
 - **Recovery** of user data is a separate runbook: [backup and recovery](recovery.md).
 
-Until the automated delivery is enabled, the Product Owner deploys manually. Afterwards the merge of a
-reviewed release PR into `main` authorizes the routine delivery of that commit. The manual procedure
+Since the automated delivery was enabled (2026-12-27), the merge of a reviewed release PR into `main`
+authorizes the routine delivery of that commit. The manual procedure
 below stays in use for emergencies and for every change that the automation refuses (critical
 changes, the manual backup gate). The project never automates Cloudflare account configuration,
 Access policies, Secrets, rollback, backup or recovery.
@@ -241,8 +243,10 @@ nothing; reloading the page resolves every such case.
 
 ## Automated production delivery (TASK-065)
 
-**State:** implemented and mock-tested (TASK-065 Phase A/B), **not enabled**. Nothing in this section
-has run against production. Decision and trust model:
+**State:** **enabled** (Phase C accepted by the Product Owner, 2026-12-27; `PRODUCTION_DELIVERY` =
+`open`). The read-only path (plan, preflight, smoke tests) is proven against production 4.0.0. No
+automated deployment has run yet: the deploy and publish steps are mock-tested only, until the first
+real delivery (TASK-080 / 4.1.0). Decision and trust model:
 [ADR-018](../decisions/ADR-018-automated-production-delivery.md).
 
 The workflow *Production Delivery* (`.github/workflows/delivery.yml`) runs `scripts/delivery/cli.mjs`
@@ -443,9 +447,13 @@ check for running deliveries closes this window procedurally.
 
 ### One-time enablement (Phase C, Product Owner)
 
-Prepared, **not performed**. One consolidated Product Owner approval covers steps 1–6. Every step is
-performed by the Product Owner (the agent changes no GitHub setting and dispatches no workflow).
-Nothing here writes to production; the first production write is the first real release (step 7).
+**Performed** (steps 1–6 complete; accepted by the Product Owner 2026-12-27; record:
+[TASK-065 §19](../tasks/065-automated-delivery-and-deployment.md#19-phase-c-enablement-record)). The
+validation passed on its third run, after two pre-write failures and reviewed corrections. Kept as the
+procedure for re-enabling after a retirement, and as the reference for the configured state. One
+consolidated Product Owner approval covers steps 1–6. Every step is performed by the Product Owner
+(the agent changes no GitHub setting and dispatches no workflow). Nothing here writes to production;
+the first production write is the first real release (step 7, pending).
 
 **The approval covers:**
 

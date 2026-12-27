@@ -310,11 +310,11 @@ enforces step 6 through the [branch ruleset](#branch-protection).
 
 8. **Release.** A release PR from `develop` into `main` carries the new version in `package.json` and
    `package-lock.json` (`npm version <x.y.z> --no-git-tag-version`) and reviewed release notes
-   `docs/releases/<version>.md` with their `## Delivery` declaration. Once the automated delivery is
-   enabled, merging that PR is the routine deployment approval. The *Production Delivery* workflow then
+   `docs/releases/<version>.md` with their `## Delivery` declaration. The automated delivery is
+   enabled (2026-12-27): merging that PR is the routine deployment approval. The *Production Delivery* workflow then
    deploys the merged commit after its post-merge CI succeeds, and reports in its job summary
    ([automated production delivery](../operations/deployment.md#automated-production-delivery-task-065)).
-   Until it is enabled, and for every change it refuses, the Product Owner deploys manually.
+   For every change it refuses, and in emergencies, the Product Owner deploys manually.
 
 ## Continuous integration
 
