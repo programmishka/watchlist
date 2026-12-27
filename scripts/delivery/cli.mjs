@@ -31,7 +31,8 @@ import {
 	STORE_WORKER,
 	checkCommittedConfiguration,
 	collectProductionState,
-	evaluatePreflight
+	evaluatePreflight,
+	privateEndpointsDisabled
 } from './preflight.mjs';
 import { ReleaseConflictError, publishRelease } from './publishRelease.mjs';
 import { runSmokeTests, smokeTargets } from './smoke.mjs';
@@ -285,7 +286,12 @@ async function preflight() {
 	// Without a deployment, the verified expected versions are the ones smoke-tested and recorded.
 	const current =
 		mode() === 'deliver' ? {} : { app_version: expected.app, store_version: expected.store };
-	output({ proceed: result.ok ? 'true' : 'false', checked_at: checkedAt, ...current });
+	output({
+		proceed: result.ok ? 'true' : 'false',
+		checked_at: checkedAt,
+		private_endpoints: privateEndpointsDisabled(result) ? 'disabled' : 'unconfirmed',
+		...current
+	});
 	if (!result.ok) {
 		console.error(
 			'::error::Preflight failed before any write. Nothing was deployed. See the job summary.'
@@ -376,7 +382,8 @@ async function smoke() {
 			storeVersionId: env.STORE_VERSION
 		}),
 		version: env.RELEASE_VERSION,
-		serviceToken: { id: env.ACCESS_SERVICE_TOKEN_ID, secret: env.ACCESS_SERVICE_TOKEN_SECRET }
+		serviceToken: { id: env.ACCESS_SERVICE_TOKEN_ID, secret: env.ACCESS_SERVICE_TOKEN_SECRET },
+		privateEndpointsDisabled: env.PRIVATE_ENDPOINTS === 'disabled'
 	});
 	summary(
 		checkTable(

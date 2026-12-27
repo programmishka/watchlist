@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
 	documentPolicyDeviations,
+	hasCloudflare1042Marker,
+	immutableAssetPath,
 	isImmutableCachePolicy,
 	runSmokeTests,
 	smokeTargets,
@@ -20,10 +23,14 @@ const NONCE = '0VHu78cUEofgK1XiR1F+Jg==';
 // Captured from the built application under `npm run preview` (SvelteKit SSR output and headers).
 const CSP = `default-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; script-src 'self' 'nonce-${NONCE}'; style-src 'self'; style-src-attr 'unsafe-hashes' 'sha256-S8qMpvofolR8Mpjy4kQvEm7m1q8clzU4dfDH0AmvZjo='; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
 /** An explicit document fixture; variants are built from parts, never by filtering HTML. */
-const page = (scripts = `<script nonce="${NONCE}">{ __sveltekit_x = {}; }</script>`) =>
+const ASSET_LINKS = `<link href="/_app/immutable/assets/0.abc.css" rel="stylesheet">
+<link rel="modulepreload" href="/_app/immutable/entry/start.abc.js">`;
+const page = (
+	scripts = `<script nonce="${NONCE}">{ __sveltekit_x = {}; }</script>`,
+	assets = ASSET_LINKS
+) =>
 	`<!doctype html><html lang="en"><head><title>Watchlist</title>
-<link href="/_app/immutable/assets/0.abc.css" rel="stylesheet">
-<link rel="modulepreload" href="/_app/immutable/entry/start.abc.js"></head>
+${assets}</head>
 <body><div><main></main><footer class="app-footer"><p class="app-version svelte-1uha8ag"><span class="sr-only">Application version</span> <span>v4.1.0</span></p></footer></div> <!--[-1--><!--]-->
 ${scripts}</body></html>`;
 const HTML = page();
@@ -109,14 +116,16 @@ function production(overrides: Partial<Record<string, Handler>> = {}) {
 
 async function smoke(
 	overrides: Partial<Record<string, Handler>> = {},
-	serviceToken: typeof TOKEN | null = TOKEN
+	serviceToken: typeof TOKEN | null = TOKEN,
+	{ privateEndpointsDisabled = true, version = '4.1.0' } = {}
 ) {
 	const mock = production(overrides);
 	const result = await runSmokeTests({
 		fetch: mock.fetch,
 		targets,
-		version: '4.1.0',
+		version,
 		serviceToken: serviceToken ?? undefined,
+		privateEndpointsDisabled,
 		sleep: async () => {},
 		propagationAttempts: 3
 	});
@@ -127,8 +136,18 @@ function failed(result: { checks: Array<{ id: string; status: string }> }) {
 	return result.checks.filter((item) => item.status === 'fail').map((item) => item.id);
 }
 
-// Shape of Cloudflare's HTML error page for a disabled workers.dev or preview URL (error 1042).
-const CLOUDFLARE_1042_PAGE = `<!DOCTYPE html><html lang="en-US"><head><title>Worker threw exception | watchlist-research-store.example.workers.dev | Cloudflare</title></head><body><div id="cf-error-details"><h1><span data-translate="error">Error</span><span class="cf-error-code">1042</span></h1><h2 class="cf-subheadline">watchlist-research-store.example.workers.dev</h2></div></body></html>`;
+// The real SSR document of the 4.0.0 application source, captured byte for byte from the built
+// Worker under `npm run preview` (TASK-065, section 19.2). SvelteKit references its hashed assets
+// relatively (`./_app/immutable/...`). Its CSP header equals CSP above, with this document's nonce.
+const BUILT_DOCUMENT = readFileSync(
+	new URL('./fixtures/document-4.0.0.html', import.meta.url),
+	'utf8'
+);
+const BUILT_NONCE = /<script nonce="([^"]+)">/.exec(BUILT_DOCUMENT)?.[1] ?? '';
+const BUILT_HEADERS = {
+	...DOCUMENT_HEADERS,
+	'content-security-policy': CSP.replace(NONCE, BUILT_NONCE)
+};
 
 const document =
 	(html = HTML, headers: Record<string, string> = DOCUMENT_HEADERS) =>
@@ -180,62 +199,62 @@ describe('smoke tests', () => {
 	});
 
 	it('fail when the storage Worker or a preview URL answers', async () => {
-		const result = await smoke({ private: () => new Response('hello', { status: 404 }) });
+		const result = await smoke({ private: () => new Response('hello', { status: 200 }) });
 		expect(failed(result)).toEqual(['store-private', 'store-preview', 'app-preview']);
 	});
 
-	it('accept Cloudflare error 1042 for the private endpoints as plain text or as the HTML error page', async () => {
-		for (const response of [
-			() =>
-				new Response('error code: 1042', {
-					status: 404,
-					headers: { 'content-type': 'text/plain' }
-				}),
-			() =>
-				new Response(CLOUDFLARE_1042_PAGE, {
-					status: 404,
-					headers: { 'content-type': 'text/html; charset=UTF-8' }
-				})
-		]) {
-			const result = await smoke({ private: response });
-			expect(failed(result)).toEqual([]);
-			expect(result.checks.find((item) => item.id === 'store-private')?.detail).toMatch(
-				/^HTTP 404 \(text\/(plain|html)\), Cloudflare 1042$/
-			);
+	it('accept HTTP 404 from a private endpoint only with the preflight confirming it is disabled', async () => {
+		const passing = await smoke({
+			private: () =>
+				new Response('<!doctype html>', { status: 404, headers: { 'content-type': 'text/html' } })
+		});
+		expect(failed(passing)).toEqual([]);
+		expect(passing.checks.find((item) => item.id === 'store-private')?.detail).toBe(
+			'HTTP 404 (text/html), disabled per preflight'
+		);
+		// HTTP 404 alone never establishes private exposure: the storage Worker itself answers 404.
+		const unconfirmed = await smoke(
+			{ private: () => new Response('error code: 1042', { status: 404 }) },
+			TOKEN,
+			{ privateEndpointsDisabled: false }
+		);
+		expect(failed(unconfirmed)).toEqual(['store-private', 'store-preview', 'app-preview']);
+		expect(unconfirmed.ok).toBe(false);
+		expect(unconfirmed.checks.find((item) => item.id === 'store-private')?.detail).toBe(
+			'HTTP 404 (text/plain), not confirmed disabled by the preflight, Cloudflare 1042'
+		);
+	});
+
+	it('fail a private endpoint that answers anything but HTTP 404, even with the 1042 marker', async () => {
+		for (const status of [200, 302, 401, 403, 500]) {
+			const result = await smoke({
+				private: () =>
+					new Response('error code: 1042', {
+						status,
+						headers: { 'content-type': 'text/plain; charset=utf-8' }
+					})
+			});
+			expect(failed(result)).toEqual(['store-private', 'store-preview', 'app-preview']);
+			const detail = result.checks.find((item) => item.id === 'store-private')?.detail;
+			expect(detail).toBe(`HTTP ${status} (text/plain), disabled per preflight, Cloudflare 1042`);
+			expect(detail).not.toContain('workers.dev');
 		}
 	});
 
-	it('never accept a 404 without the 1042 marker, nor the marker without a 404', async () => {
-		for (const response of [
-			// The storage Worker's own answer: an empty 404 means the Worker is reachable.
-			() => new Response(null, { status: 404 }),
-			() =>
-				new Response('<h1>Not found</h1>', {
-					status: 404,
-					headers: { 'content-type': 'text/html' }
-				}),
-			() => new Response('error code: 10420', { status: 404 }),
-			() => new Response('error code: 1042', { status: 200 }),
-			() =>
-				new Response(CLOUDFLARE_1042_PAGE, {
-					status: 403,
-					headers: { 'content-type': 'text/html' }
-				})
-		]) {
-			const result = await smoke({ private: response });
-			expect(failed(result)).toEqual(['store-private', 'store-preview', 'app-preview']);
-		}
-		const detail = (
-			await smoke({
-				private: () =>
-					new Response(CLOUDFLARE_1042_PAGE, {
-						status: 200,
-						headers: { 'content-type': 'text/html' }
-					})
-			})
-		).checks.find((item) => item.id === 'store-private')?.detail;
-		expect(detail).toBe('HTTP 200 (text/html), no Cloudflare 1042 marker');
-		expect(detail).not.toContain('workers.dev');
+	it('pass against the real 4.0.0 document, checking the relatively referenced asset on the application origin', async () => {
+		const result = await smoke({ document: document(BUILT_DOCUMENT, BUILT_HEADERS) }, TOKEN, {
+			version: '4.0.0'
+		});
+		expect(failed(result)).toEqual([]);
+		expect(result.ok).toBe(true);
+		const asset = result.requests.find((item) => item.url.includes('/_app/immutable/'));
+		expect(asset).toEqual({
+			url: `${targets.app}/_app/immutable/entry/start.BgeZFvxj.js`,
+			authenticated: true,
+			method: 'GET',
+			redirect: 'manual'
+		});
+		expect(result.requests).toHaveLength(8);
 	});
 
 	it('stop without reading the body when the machine identity is accepted as a user', async () => {
@@ -361,5 +380,50 @@ describe('document policy', () => {
 		['no script at all', CSP, page('')]
 	])('rejects %s', (_name, csp, html) => {
 		expect(documentPolicyDeviations(csp, html)).not.toEqual([]);
+	});
+});
+
+describe('immutable asset discovery', () => {
+	it('finds the first hashed asset of the real 4.0.0 document (relative reference)', () => {
+		expect(immutableAssetPath(BUILT_DOCUMENT)).toBe('/_app/immutable/entry/start.BgeZFvxj.js');
+	});
+
+	it('accepts root-relative references', () => {
+		expect(immutableAssetPath(HTML)).toBe('/_app/immutable/assets/0.abc.css');
+	});
+
+	it('never yields a path outside /_app/immutable/ on the application origin', () => {
+		for (const reference of [
+			'https://evil.example/_app/immutable/x.js',
+			'//evil.example/_app/immutable/x.js',
+			'./_app/immutable/../../api/watchlists.js',
+			'./_app/immutable/%2e%2e/%2e%2e/api/watchlists.js',
+			'../_app/immutable/x.js'
+		]) {
+			expect(immutableAssetPath(`<link rel="modulepreload" href="${reference}">`)).toBeUndefined();
+		}
+	});
+
+	it('fails closed without a request when the document references no hashed asset', async () => {
+		const none = await smoke({
+			document: document(page(undefined, '<link rel="icon" href="./favicon.svg">'))
+		});
+		expect(failed(none)).toEqual(['immutable-asset']);
+		expect(none.checks.find((item) => item.id === 'immutable-asset')?.detail).toBe(
+			'no immutable asset referenced'
+		);
+		expect(none.requests.some((item) => item.url.includes('/_app/'))).toBe(false);
+	});
+});
+
+describe('Cloudflare 1042 marker (diagnostic only)', () => {
+	it('recognizes the plain-text and the HTML error page form, and nothing else', () => {
+		expect(hasCloudflare1042Marker('error code: 1042')).toBe(true);
+		expect(
+			hasCloudflare1042Marker('<h1><span>Error</span><span class="cf-error-code">1042</span></h1>')
+		).toBe(true);
+		for (const body of ['', 'error code: 10420', '<h1>Not found</h1>']) {
+			expect(hasCloudflare1042Marker(body)).toBe(false);
+		}
 	});
 });

@@ -250,6 +250,27 @@ export function checkCommittedConfiguration({ app, store }) {
  * }} input `provenance` (reconciliation only): both active versions must carry the deployment
  *   message of exactly this release and commit, so a reconciliation never records another commit.
  */
+/**
+ * Whether a preflight confirms that the storage Worker's `workers.dev` URL and both preview URLs are
+ * disabled: live (Workers subdomain settings) and in the committed configuration the deployment
+ * applies. The smoke tests accept the edge's HTTP 404 for these endpoints only with this confirmation.
+ */
+const PRIVATE_ENDPOINT_CHECKS = Object.freeze([
+	'committed-app-config',
+	'committed-store-config',
+	'app-exposure',
+	'store-exposure'
+]);
+
+export function privateEndpointsDisabled(result) {
+	return (
+		result.ok &&
+		PRIVATE_ENDPOINT_CHECKS.every((id) =>
+			result.checks.some((item) => item.id === id && item.status === 'pass')
+		)
+	);
+}
+
 export function evaluatePreflight({ state, committed, expected, deliveryState, provenance }) {
 	const checks = [
 		check(

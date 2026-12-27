@@ -359,9 +359,9 @@ the new version propagates. The service token is sent only to the application or
 | Check | Mandatory |
 | --- | --- |
 | Unauthenticated `/` and `/api/watchlists` redirect to the Access login | yes |
-| Storage Worker `workers.dev`, its preview URL and the application's preview URL answer `1042` | yes |
+| Storage Worker `workers.dev`, its preview URL and the application's preview URL answer HTTP `404`, and this run's preflight confirmed them disabled (live subdomain settings and committed configuration). A `404` alone never passes, because the storage Worker itself answers `404`. Cloudflare's `1042` marker is reported, but it is diagnostic only | yes |
 | Authenticated document (service token): the version element reads exactly `v<version>`; title, `main`, HTML. The security headers and `no-store` equal the committed values (`responseSecurity.ts`). The enforced CSP equals the committed directives (`contentSecurityPolicy.ts`) plus exactly one `script-src` nonce, which every script element carries | yes |
-| A referenced `/_app/immutable/` asset carries `public, immutable, max-age=31536000` | yes |
+| The first `/_app/immutable/` asset the document references (relative `./_app/…`, as SvelteKit emits it, or root-relative) carries `public, immutable, max-age=31536000`. It is requested on the application origin only | yes |
 | `/api/watchlists` with the service token: the status is checked first and must be `401`; only then is the body read (`UNAUTHENTICATED`), with the API security headers. Any `2xx` stops the suite without reading the body and is reported as a security incident | yes |
 | Authenticated data path (KV read), Research reachability | unavailable: no isolated machine user exists |
 
