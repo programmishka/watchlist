@@ -362,6 +362,23 @@ The Product Owner accepted the revised architecture and asked for four points on
 Checks after this review: the script specs (9 files, 155 tests passed), `npm run lint` passed,
 `npm run check` 0 errors and 0 warnings, `npm run build` passed.
 
+### 18.10 CodeQL findings in PR #40 (2026-12-27)
+
+Three High findings: *incomplete multi-character sanitization* in `smoke.mjs` and in `smoke.spec.ts`,
+and a *bad HTML filtering regexp* in `smoke.spec.ts`. The cause was regex replacement applied to HTML:
+stripping comments and tags to read the version element, and removing a script element from a test
+fixture. Neither was sanitization (the output is never rendered), but stripping HTML is fragile.
+
+The fix inspects instead of rewriting:
+
+- `versionElementText` matches the exact server-rendered markup of the version element (only Svelte's
+  scoping classes may vary) and requires exactly one occurrence, so anything else fails closed;
+- the spec builds its document variants from an explicit fixture function instead of filtering HTML.
+
+Exact version and CSP nonce validation are unchanged, and no alert was dismissed. Checks: the delivery
+specs (7 files, 142 tests passed), `npm run lint`, `npm run check` (0 errors, 0 warnings); the real SSR
+document still yields `v4.0.0` with no policy deviation. CodeQL itself runs in GitHub.
+
 ## 19. Phase C enablement record
 
 **Approval (Product Owner, 2026-12-26):** the revised implementation and the final review findings are

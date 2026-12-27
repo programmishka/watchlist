@@ -40,14 +40,18 @@ export function smokeTargets({ accountSubdomain, appVersionId, storeVersionId })
 	};
 }
 
-/** The text of the application version element (`<p class="app-version">`), tags and comments removed. */
+/**
+ * The displayed version of the application version element, matched against its exact server-rendered
+ * markup (`src/routes/+page.svelte`; only Svelte's scoping classes may vary). Inspection only: nothing
+ * is stripped or rewritten. Any other markup, or more than one element, yields `undefined`, so the
+ * check fails closed.
+ */
+const VERSION_ELEMENT =
+	/<p class="app-version(?: [\w-]+)*"><span class="sr-only">Application version<\/span> <span>([^<]*)<\/span><\/p>/g;
+
 export function versionElementText(html) {
-	const element = /<p class="app-version(?:\s[^"]*)?">([\s\S]*?)<\/p>/.exec(html)?.[1];
-	return element
-		?.replace(/<!--[\s\S]*?-->/g, '')
-		.replace(/<[^>]*>/g, ' ')
-		.replace(/\s+/g, ' ')
-		.trim();
+	const matches = [...html.matchAll(VERSION_ELEMENT)];
+	return matches.length === 1 ? matches[0][1] : undefined;
 }
 
 const quote = (source) => (/^[a-z][a-z0-9+.-]*:$/.test(source) ? source : `'${source}'`);
@@ -219,7 +223,7 @@ export async function runSmokeTests({
 			document = await authorized('/');
 			html = document.error || document.status !== 200 ? '' : await text(document);
 			if (!document.error && document.status !== 200) await discard(document);
-			if (versionElementText(html) === `Application version v${version}`) break;
+			if (versionElementText(html) === `v${version}`) break;
 			if (attempt < propagationAttempts) await sleep(propagationDelayMs);
 		}
 		if (document.error || document.status !== 200) {
@@ -232,9 +236,7 @@ export async function runSmokeTests({
 		} else {
 			const header = (name) => document.headers.get(name) ?? '';
 			const deviations = [
-				...(versionElementText(html) === `Application version v${version}`
-					? []
-					: [`version element v${version}`]),
+				...(versionElementText(html) === `v${version}` ? [] : [`version element v${version}`]),
 				...(/<title>[^<]+<\/title>/.test(html) ? [] : ['title']),
 				...(/<main[\s>]/.test(html) ? [] : ['main landmark']),
 				...(header('content-type').split(';')[0].trim().toLowerCase() === 'text/html'

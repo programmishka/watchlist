@@ -19,11 +19,14 @@ const NONCE = '0VHu78cUEofgK1XiR1F+Jg==';
 
 // Captured from the built application under `npm run preview` (SvelteKit SSR output and headers).
 const CSP = `default-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; script-src 'self' 'nonce-${NONCE}'; style-src 'self'; style-src-attr 'unsafe-hashes' 'sha256-S8qMpvofolR8Mpjy4kQvEm7m1q8clzU4dfDH0AmvZjo='; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
-const HTML = `<!doctype html><html lang="en"><head><title>Watchlist</title>
+/** An explicit document fixture; variants are built from parts, never by filtering HTML. */
+const page = (scripts = `<script nonce="${NONCE}">{ __sveltekit_x = {}; }</script>`) =>
+	`<!doctype html><html lang="en"><head><title>Watchlist</title>
 <link href="/_app/immutable/assets/0.abc.css" rel="stylesheet">
 <link rel="modulepreload" href="/_app/immutable/entry/start.abc.js"></head>
 <body><div><main></main><footer class="app-footer"><p class="app-version svelte-1uha8ag"><span class="sr-only">Application version</span> <span>v4.1.0</span></p></footer></div> <!--[-1--><!--]-->
-<script nonce="${NONCE}">{ __sveltekit_x = {}; }</script></body></html>`;
+${scripts}</body></html>`;
+const HTML = page();
 const DOCUMENT_HEADERS = {
 	'content-type': 'text/html',
 	'cache-control': 'no-store',
@@ -272,8 +275,13 @@ describe('smoke tests', () => {
 
 describe('document policy', () => {
 	it('reads the version element text only', () => {
-		expect(versionElementText(HTML)).toBe('Application version v4.1.0');
+		expect(versionElementText(HTML)).toBe('v4.1.0');
 		expect(versionElementText('<p>v4.1.0</p>')).toBeUndefined();
+		// Exactly one element, in its exact markup: a second element or altered markup fails closed.
+		expect(versionElementText(HTML + HTML)).toBeUndefined();
+		expect(
+			versionElementText(HTML.replace('<span>v4.1.0</span>', '<span><b>v4.1.0</b></span>'))
+		).toBeUndefined();
 	});
 
 	it('accepts the committed CSP with one script-src nonce that every script carries', () => {
@@ -293,7 +301,7 @@ describe('document policy', () => {
 			CSP,
 			HTML.replace('</body>', '<script src="/x.js"></script></body>')
 		],
-		['no script at all', CSP, HTML.replace(/<script[\s\S]*?<\/script>/, '')]
+		['no script at all', CSP, page('')]
 	])('rejects %s', (_name, csp, html) => {
 		expect(documentPolicyDeviations(csp, html)).not.toEqual([]);
 	});
