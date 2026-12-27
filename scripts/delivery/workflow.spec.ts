@@ -95,6 +95,10 @@ describe('production delivery workflow', () => {
 			'Smoke tests'
 		]);
 		expect(deliverSteps[6]).toContain("steps.preflight.outputs.proceed == 'true'");
+		// The smoke tests accept the private endpoints' HTTP 404 only with this run's preflight confirmation.
+		expect(deliverSteps[7]).toContain(
+			'PRIVATE_ENDPOINTS: ${{ steps.preflight.outputs.private_endpoints }}'
+		);
 	});
 
 	it('deploys, checks and records only the planned commit', () => {

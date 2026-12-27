@@ -55,16 +55,33 @@ export function versionElementText(html) {
 }
 
 /**
- * Cloudflare's edge answer for a disabled `workers.dev` or preview URL: HTTP 404 with error 1042,
- * either as plain text (`error code: 1042`) or as Cloudflare's HTML error page
- * (`<span class="cf-error-code">1042</span>`). Inspection only. A bare 404 is never enough: the
- * storage Worker itself answers 404 with an empty body, so a 404 without the marker may be a reachable
- * Worker.
+ * Cloudflare's error 1042 for a disabled `workers.dev` or preview URL, as plain text
+ * (`error code: 1042`) or on its HTML error page (`class="cf-error-code"`). Diagnostic only: the
+ * wording of Cloudflare's error page is not a delivery condition. Inspection only.
  */
 const CLOUDFLARE_1042 = /\berror code: 1042\b|class="cf-error-code"[^>]*>\s*1042\s*</;
 
-export function isCloudflare1042(status, body) {
-	return status === 404 && CLOUDFLARE_1042.test(body);
+export function hasCloudflare1042Marker(body) {
+	return CLOUDFLARE_1042.test(body);
+}
+
+/**
+ * The first hashed asset the document references. SvelteKit emits relative references
+ * (`./_app/immutable/...`, `paths.relative`) and root-relative ones (`/_app/immutable/...`). The
+ * reference is resolved against the document path `/`. Only a same-origin path that is still under
+ * `/_app/immutable/` after resolution qualifies, so a reference to another host, a protocol-relative
+ * URL or a `..` escape yields `undefined` and the check fails closed. Inspection only.
+ */
+const IMMUTABLE_ASSET = /(?:src|href)="(\.?\/_app\/immutable\/[^"?#]+\.(?:js|css))"/;
+
+export function immutableAssetPath(html) {
+	const reference = IMMUTABLE_ASSET.exec(html)?.[1];
+	if (!reference) return undefined;
+	const base = 'https://document.invalid/';
+	const url = new URL(reference, base);
+	return url.origin === new URL(base).origin && url.pathname.startsWith('/_app/immutable/')
+		? url.pathname
+		: undefined;
 }
 
 const quote = (source) => (/^[a-z][a-z0-9+.-]*:$/.test(source) ? source : `'${source}'`);
@@ -117,6 +134,7 @@ export function documentPolicyDeviations(csp, html) {
  *   targets: ReturnType<typeof smokeTargets>,
  *   version: string,
  *   serviceToken?: { id?: string, secret?: string },
+ *   privateEndpointsDisabled?: boolean,
  *   sleep?: (ms: number) => Promise<void>,
  *   propagationAttempts?: number,
  *   propagationDelayMs?: number
@@ -130,6 +148,7 @@ export async function runSmokeTests({
 	targets,
 	version,
 	serviceToken,
+	privateEndpointsDisabled = false,
 	sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	propagationAttempts = 5,
 	propagationDelayMs = 15_000
@@ -196,22 +215,35 @@ export async function runSmokeTests({
 		);
 	}
 
-	// 2. Private storage Worker and disabled preview URLs (edge view).
+	// 2. Private storage Worker and disabled preview URLs (edge view). The mandatory preflight
+	// establishes that they are disabled: the live Workers subdomain settings (`app-exposure`,
+	// `store-exposure`) and the committed configuration that the deployment applies. The edge must
+	// agree with HTTP 404. A 404 alone proves nothing, because the storage Worker itself answers 404,
+	// so without the preflight's confirmation the check fails. The 1042 marker is a diagnostic only.
 	for (const [id, url, label] of [
 		['store-private', `${targets.store}/`, 'Storage Worker on workers.dev is unreachable'],
 		['store-preview', `${targets.storePreview}/`, 'Storage Worker preview URL is unreachable'],
 		['app-preview', `${targets.appPreview}/`, 'Application preview URL is unreachable']
 	]) {
 		const response = await get(url);
-		const blocked = !response.error && isCloudflare1042(response.status, await text(response));
-		// Sanitized evidence only: status, media type and the verdict, never the body.
-		const mediaType = response.error ? '' : (response.headers.get('content-type') ?? 'no type');
+		if (response.error) {
+			record(id, label, false, response.error);
+			continue;
+		}
+		const marker = hasCloudflare1042Marker(await text(response));
+		// Sanitized evidence only: status, media type and facts, never the body.
+		const mediaType = (response.headers.get('content-type') ?? 'no type').split(';')[0];
 		record(
 			id,
 			label,
-			blocked,
-			response.error ??
-				`HTTP ${response.status} (${mediaType.split(';')[0]}), ${blocked ? 'Cloudflare 1042' : 'no Cloudflare 1042 marker'}`
+			response.status === 404 && privateEndpointsDisabled,
+			[
+				`HTTP ${response.status} (${mediaType})`,
+				privateEndpointsDisabled
+					? 'disabled per preflight'
+					: 'not confirmed disabled by the preflight',
+				...(marker ? ['Cloudflare 1042'] : [])
+			].join(', ')
 		);
 	}
 
@@ -276,7 +308,7 @@ export async function runSmokeTests({
 			);
 		}
 
-		const asset = /(?:src|href)="(\/_app\/immutable\/[^"?#]+\.(?:js|css))"/.exec(html)?.[1];
+		const asset = immutableAssetPath(html);
 		if (!asset) {
 			record(
 				'immutable-asset',

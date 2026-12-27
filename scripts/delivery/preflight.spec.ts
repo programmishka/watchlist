@@ -5,7 +5,8 @@ import {
 	checkCommittedConfiguration,
 	collectProductionState,
 	evaluatePreflight,
-	matchesExpected
+	matchesExpected,
+	privateEndpointsDisabled
 } from './preflight.mjs';
 
 const APP_VERSION = '11111111-1111-4111-8111-111111111111';
@@ -247,6 +248,42 @@ describe('production preflight', () => {
 			);
 			expect(failed(result)).toEqual(['app-bindings']);
 		}
+	});
+
+	it('confirms the private endpoints as disabled only when the whole preflight passes with live and committed exposure checks', async () => {
+		expect(privateEndpointsDisabled((await evaluate()).result)).toBe(true);
+		for (const [store, app] of [
+			[
+				{ enabled: true, previews_enabled: false },
+				{ enabled: true, previews_enabled: false }
+			],
+			[
+				{ enabled: false, previews_enabled: true },
+				{ enabled: true, previews_enabled: false }
+			],
+			[
+				{ enabled: false, previews_enabled: false },
+				{ enabled: true, previews_enabled: true }
+			]
+		]) {
+			const { result } = await evaluate((responses) => {
+				responses['/workers/scripts/watchlist-research-store/subdomain'] = store;
+				responses['/workers/scripts/watchlist/subdomain'] = app;
+			});
+			expect(privateEndpointsDisabled(result)).toBe(false);
+		}
+		const unreadable = await evaluate(
+			(responses) => delete responses['/workers/scripts/watchlist/subdomain']
+		);
+		expect(privateEndpointsDisabled(unreadable.result)).toBe(false);
+		const frozen = await evaluate(() => {}, { deliveryState: 'frozen' });
+		expect(privateEndpointsDisabled(frozen.result)).toBe(false);
+		const { result } = await evaluate();
+		const withoutCommitted = {
+			...result,
+			checks: result.checks.filter((item) => item.id !== 'committed-store-config')
+		};
+		expect(privateEndpointsDisabled(withoutCommitted)).toBe(false);
 	});
 
 	it('stops when either Worker is exposed: workers.dev, a route or a Custom Domain', async () => {
