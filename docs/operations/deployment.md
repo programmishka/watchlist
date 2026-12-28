@@ -15,11 +15,11 @@ Status of procedures:
   This includes the storage Worker's first deployment with a JSON `--secrets-file`, `npm run deploy`
   (`scripts/deploy-ordered.mjs`), the private-exposure checks, the smoke test and the log review.
   Results: [TASK-058 record](../tasks/058-production-deployment.md#22-approval-b-execution-record-2026-12-24).
-- **Enabled 2026-12-27 (Phase C accepted); first automated deployment pending:** the
-  [automated production delivery](#automated-production-delivery-task-065) (TASK-065, ADR-018). Its
-  preflight and smoke tests are proven against production 4.0.0 by the read-only validation run. Its
-  deployment and publish steps have run only against mocks, until the first real delivery
-  (TASK-080 / 4.1.0).
+- **Proven in production once (4.1.0, accepted 2026-12-28):** the
+  [automated production delivery](#automated-production-delivery-task-065) (TASK-065, ADR-018),
+  enabled 2026-12-27. Release 4.1.0 (TASK-080) was delivered end to end without manual intervention;
+  the Research availability check stayed manual
+  ([TASK-065 record](../tasks/065-automated-delivery-and-deployment.md#20-first-automated-production-delivery-phase-d)).
 - **Never run in production:** the [rollback procedure](#rollback).
 - **Recovery** of user data is a separate runbook: [backup and recovery](recovery.md).
 
