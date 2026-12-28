@@ -1,6 +1,6 @@
 # TASK-065 — Automated Delivery and Deployment
 
-**Status:** Done. Phases A and B were implemented on 2026-12-26 ([§18](#18-implementation-record-2026-12-26)). Phase C (pipeline enablement) was **accepted by the Product Owner on 2026-12-27** ([§19.3](#193-final-verification-and-phase-c-acceptance-2026-12-27)). The **first automated production delivery is pending** (Phase D: TASK-080 / 4.1.0)  
+**Status:** Done. Phases A and B were implemented on 2026-12-26 ([§18](#18-implementation-record-2026-12-26)). Phase C (pipeline enablement) was **accepted by the Product Owner on 2026-12-27** ([§19.3](#193-final-verification-and-phase-c-acceptance-2026-12-27)). The **first automated production delivery** (Phase D, release 4.1.0 / TASK-080) **succeeded** ([§20](#20-first-automated-production-delivery-phase-d))  
 **Target:** Before TASK-080 / release 4.1.0  
 **Branch:** `feature/065-Automated-Delivery-and-Deployment` (adapt to repository conventions)  
 **Baseline:** Production 4.0.0, Cloudflare Workers Free, single-user operation.
@@ -555,3 +555,14 @@ published. **The Product Owner accepted Phase C.** `PRODUCTION_DELIVERY` is `ope
   - resource headroom is not measured;
   - no automatic rollback, backup or recovery.
 
+## 20. First automated production delivery (Phase D)
+
+Release 4.1.0 (TASK-080, PR #48) was the first real run of *Production Delivery*. As reported by the
+Product Owner on 2026-12-28, it completed successfully after the merge into `main`, with no manual
+intervention and no additional approval. The Product Owner then performed the manual Research check in
+production: the new fields work, and existing review content was reorganized and saved. The agent did
+not dispatch, observe or inspect the run, and inspected no Cloudflare resource.
+
+This replaces the "pending" statement of §19.3: the deployment and publish steps have now run against
+production once. Every limitation and accepted residual risk listed in §19.3 is unchanged, including
+the manual Research availability check after every delivery (TASK-073 requirement 8).

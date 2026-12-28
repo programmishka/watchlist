@@ -1,6 +1,6 @@
 # TASK-080 — Refine Fundamental Research Fields
 
-**Status:** Done  
+**Status:** Done; delivered to production and accepted by the Product Owner (2026-12-28)  
 **Target release:** 4.1.0  
 **Suggested branch:** `feature/080-refine-fundamental-research-fields`
 
@@ -152,3 +152,11 @@ acceptance are pending.
   code is unchanged since 4.0.0.
 - A retry spanning the deployment whose original request carried a Source link gets `RETRY_KEY_REUSED`
   (accepted).
+
+## Production acceptance (2026-12-28)
+
+As reported by the Product Owner: PR #48 passed GitHub CI and was merged, and release 4.1.0 was
+delivered by the automated *Production Delivery* without manual intervention or additional approval
+(the first automated delivery, [TASK-065 §20](065-automated-delivery-and-deployment.md#20-first-automated-production-delivery-phase-d)).
+The Product Owner verified the new Research fields in production, reorganized existing review content,
+saved it successfully, and **accepted release 4.1.0**. The limitations and risks above are unchanged.
